@@ -1,0 +1,27 @@
+/* MessengerNative ultra-lightweight CSS stripper
+   Active only when html has class "mn-headless" (removed during interactive login/debug). */
+
+html.mn-headless *,
+html.mn-headless *::before,
+html.mn-headless *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    filter: none !important;
+}
+
+/* Prevent video/canvas GPU compositing in hidden mode */
+html.mn-headless video,
+html.mn-headless canvas {
+    display: none !important;
+}
+
+/* Keep layout geometry intact for React virtualization & outgoing/incoming rect math,
+   but disable expensive image painting when ultra-lite mode is active */
+html.mn-headless.mn-ultra-lite img {
+    content-visibility: hidden !important;
+}
