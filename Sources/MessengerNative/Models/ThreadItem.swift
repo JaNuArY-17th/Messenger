@@ -1,0 +1,83 @@
+import Foundation
+
+public enum InboxFolder: String, CaseIterable, Identifiable, Codable, Sendable {
+    case chats
+    case marketplace
+    case requests
+    case archive
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .chats: return "Chats"
+        case .marketplace: return "Marketplace"
+        case .requests: return "Requests"
+        case .archive: return "Archive"
+        }
+    }
+
+    var icon: SolarIconName {
+        switch self {
+        case .chats: return .chatRound
+        case .marketplace: return .shop
+        case .requests: return .inboxIn
+        case .archive: return .inboxArchive
+        }
+    }
+}
+
+public struct ThreadItem: Identifiable, Codable, Hashable, Sendable {
+    public let id: String
+    public let href: String
+    public let title: String
+    public let snippet: String
+    public let timestampText: String
+    public let avatarURL: String?
+    public let isUnread: Bool
+    public let isActive: Bool
+    public let isE2EE: Bool
+    public let isMuted: Bool
+
+    public init(
+        id: String,
+        href: String,
+        title: String,
+        snippet: String,
+        timestampText: String,
+        avatarURL: String? = nil,
+        isUnread: Bool = false,
+        isActive: Bool = false,
+        isE2EE: Bool = false,
+        isMuted: Bool = false
+    ) {
+        self.id = id
+        self.href = href
+        self.title = title
+        self.snippet = snippet
+        self.timestampText = timestampText
+        self.avatarURL = avatarURL
+        self.isUnread = isUnread
+        self.isActive = isActive
+        self.isE2EE = isE2EE
+        self.isMuted = isMuted
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, href, title, snippet, timestampText, avatarURL, isUnread, isActive, isE2EE, isMuted
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        href = try c.decode(String.self, forKey: .href)
+        title = try c.decode(String.self, forKey: .title)
+        snippet = try c.decodeIfPresent(String.self, forKey: .snippet) ?? ""
+        timestampText = try c.decodeIfPresent(String.self, forKey: .timestampText) ?? ""
+        avatarURL = try c.decodeIfPresent(String.self, forKey: .avatarURL)
+        isUnread = try c.decodeIfPresent(Bool.self, forKey: .isUnread) ?? false
+        isActive = try c.decodeIfPresent(Bool.self, forKey: .isActive) ?? false
+        isE2EE = try c.decodeIfPresent(Bool.self, forKey: .isE2EE) ?? false
+        isMuted = try c.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
+    }
+}
