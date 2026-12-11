@@ -123,8 +123,7 @@ struct RestoreMessagesSheet: View {
                     }
                     .shadow(color: accent.opacity(0.38), radius: 10, y: 4)
 
-                Image(systemName: "lock.shield.fill")
-                    .font(.system(size: 20, weight: .semibold))
+                SolarIcon(name: .shieldLock, size: 20)
                     .foregroundStyle(.white)
             }
 
@@ -142,8 +141,7 @@ struct RestoreMessagesSheet: View {
                 store.showRestoreSheet = false
                 dismiss()
             } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
+                SolarIcon(name: .close, size: 12)
                     .foregroundStyle(.secondary)
                     .padding(7)
                     .liquidGlassPill(accent: accent)
@@ -261,7 +259,7 @@ struct RestoreMessagesSheet: View {
                         recoveryCode = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
                     }
                 } label: {
-                    Label("Paste", systemImage: "doc.on.clipboard")
+                    Label { Text("Paste") } icon: { SolarIcon(name: .clipboardPaste, size: 13) }
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(accent)
                         .padding(.horizontal, 9)
@@ -324,7 +322,7 @@ struct RestoreMessagesSheet: View {
             Button {
                 store.engine.openE2EERestore()
             } label: {
-                Label("Open Prompt in Engine", systemImage: "arrow.triangle.2.circlepath")
+                Label { Text("Open Prompt in Engine") } icon: { SolarIcon(name: .refresh, size: 14) }
             }
             .buttonStyle(LiquidGlassSecondaryButtonStyle())
             .disabled(store.isSubmittingRestore)
@@ -333,8 +331,7 @@ struct RestoreMessagesSheet: View {
 
     private func errorBanner(_ message: String) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 13))
+            SolarIcon(name: .dangerTriangle, size: 13)
                 .foregroundStyle(.red)
             Text(message)
                 .font(.system(size: 12, weight: .medium))

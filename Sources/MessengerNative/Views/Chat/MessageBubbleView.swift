@@ -15,6 +15,7 @@ struct MessageBubbleView: View {
     let incomingAvatarURL: String?
     let incomingTitle: String
     let accentColor: Color
+    var chatTheme: ChatTheme? = nil
     let fontSize: Double
     let cornerRadius: Double
     let isCompact: Bool
@@ -71,11 +72,8 @@ struct MessageBubbleView: View {
         VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 2) {
             if let sectionTime = message.sectionTimestamp, !sectionTime.isEmpty {
                 Text(sectionTime)
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 3)
-                    .liquidGlassPill(accent: accentColor)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 10)
             }
@@ -110,7 +108,11 @@ struct MessageBubbleView: View {
                     // Reply quote squircle card
                     if let reply = message.replyTo {
                         VStack(alignment: .leading, spacing: 2) {
-                            Label(reply.senderName, systemImage: "arrowshape.turn.up.left.fill")
+                            Label {
+                                Text(reply.senderName)
+                            } icon: {
+                                SolarIcon(name: .reply, size: 11)
+                            }
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(.secondary)
                             Text(reply.snippet)
@@ -160,7 +162,7 @@ struct MessageBubbleView: View {
                         if let url = URL(string: link.url) {
                             Link(destination: url) {
                                 HStack(spacing: 6) {
-                                    Image(systemName: "link")
+                                    SolarIcon(name: .link, size: 13)
                                     Text(link.title ?? link.url)
                                         .lineLimit(1)
                                 }
@@ -230,12 +232,16 @@ struct MessageBubbleView: View {
                 }
                 .contextMenu {
                     if !message.text.isEmpty {
-                        Button("Copy Text", systemImage: "doc.on.doc") {
+                        Button {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(message.text, forType: .string)
+                        } label: {
+                            Label { Text("Copy Text") } icon: { SolarIcon(name: .clipboardCopy, size: 14) }
                         }
                     }
-                    Button("Reply", systemImage: "arrowshape.turn.up.left", action: onReply)
+                    Button(action: onReply) {
+                        Label { Text("Reply") } icon: { SolarIcon(name: .reply, size: 14) }
+                    }
                     Menu("React") {
                         ForEach(quickEmojis, id: \.self) { emoji in
                             Button(emoji) { onReact(emoji) }
@@ -260,11 +266,38 @@ struct MessageBubbleView: View {
         }
     }
 
+    private var outgoingColors: [Color] {
+        let scraped = chatTheme?.resolvedOutgoingBubbleColors ?? []
+        if scraped.count >= 2 {
+            return scraped
+        }
+        if let single = scraped.first {
+            return [single, single]
+        }
+        return [accentColor.opacity(0.92), accentColor]
+    }
+
+    private var outgoingTextColor: Color {
+        if chatTheme?.resolvedOutgoingBubbleColors.isEmpty == false,
+           let text = chatTheme?.resolvedOutgoingTextColor {
+            return text
+        }
+        return .white
+    }
+
+    private var incomingTextColor: Color {
+        if chatTheme?.resolvedIncomingBubbleColor != nil,
+           let text = chatTheme?.resolvedIncomingTextColor {
+            return text
+        }
+        return .primary
+    }
+
     private var textBubble: some View {
         Text(message.text)
             .font(.system(size: fontSize))
             .textSelection(.enabled)
-            .foregroundStyle(message.isOutgoing ? Color.white : Color.primary)
+            .foregroundStyle(message.isOutgoing ? outgoingTextColor : incomingTextColor)
             .padding(.horizontal, isCompact ? 12 : 14)
             .padding(.vertical, isCompact ? 7 : 9)
             .background {
@@ -272,10 +305,7 @@ struct MessageBubbleView: View {
                     bubbleShape
                         .fill(
                             LinearGradient(
-                                colors: [
-                                    accentColor.opacity(0.92),
-                                    accentColor
-                                ],
+                                colors: outgoingColors,
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
@@ -283,7 +313,11 @@ struct MessageBubbleView: View {
                 } else {
                     ZStack {
                         bubbleShape.fill(.thinMaterial)
-                        bubbleShape.fill(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.025))
+                        if let incomingColor = chatTheme?.resolvedIncomingBubbleColor {
+                            bubbleShape.fill(incomingColor.opacity(0.78))
+                        } else {
+                            bubbleShape.fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.03))
+                        }
                     }
                 }
             }
@@ -343,25 +377,45 @@ struct MessageBubbleView: View {
             }
 
             HStack(spacing: 2) {
-                Button {
-                    showReactionPicker.toggle()
+                Menu {
+                    if !message.text.isEmpty {
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(message.text, forType: .string)
+                        } label: {
+                            Label { Text("Copy Text") } icon: { SolarIcon(name: .clipboardCopy, size: 14) }
+                        }
+                    }
+                    Button(action: onReply) {
+                        Label { Text("Reply") } icon: { SolarIcon(name: .reply, size: 14) }
+                    }
                 } label: {
-                    Image(systemName: "face.smiling")
-                        .font(.system(size: 12))
+                    SolarIcon(name: .menuDots, size: 12)
                         .foregroundStyle(.secondary)
                         .frame(width: 24, height: 24)
                 }
-                .buttonStyle(.plain)
-                .help("React")
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: 24, height: 24)
+                .help("More")
 
                 Button(action: onReply) {
-                    Image(systemName: "arrowshape.turn.up.left")
-                        .font(.system(size: 12))
+                    SolarIcon(name: .reply, size: 12)
                         .foregroundStyle(.secondary)
                         .frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
                 .help("Reply")
+
+                Button {
+                    showReactionPicker.toggle()
+                } label: {
+                    SolarIcon(name: .smileCircle, size: 12)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .help("React")
             }
             .padding(.horizontal, 4)
             .padding(.vertical, 2)

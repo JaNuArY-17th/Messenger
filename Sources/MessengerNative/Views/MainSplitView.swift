@@ -20,6 +20,8 @@ struct MainSplitView: View {
                         .ignoresSafeArea(.container, edges: .top)
 
                     HStack(spacing: 12) {
+                        NavigationRailView(store: store)
+
                         SidebarView(store: store)
                             .frame(width: 300)
                             .liquidGlassSurface(cornerRadius: 22)
@@ -33,16 +35,38 @@ struct MainSplitView: View {
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .frostedSquircleSurface(cornerRadius: 22)
+
+                        if store.showThreadInfo, (store.selectedThreadID != nil || store.activeHeader != nil) {
+                            ThreadInfoView(store: store)
+                                .frame(width: 296)
+                                .frostedSquircleSurface(cornerRadius: 22)
+                                .transition(.move(edge: .trailing).combined(with: .opacity))
+                        }
                     }
-                    .padding(.top, 34)
                     .padding([.horizontal, .bottom], 12)
+                    .animation(.easeInOut(duration: 0.2), value: store.showThreadInfo)
                 }
                 .transition(.opacity)
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 6) {
+                    MessengerBubbleLogo(size: 18)
+                    Text("Messenger")
+                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                }
+                .accessibilityElement(children: .combine)
             }
         }
         .animation(.easeInOut(duration: 0.22), value: store.authState == .ready)
         .sheet(isPresented: $store.showQuickSwitcher) {
             QuickSwitcherView(store: store)
+        }
+        .sheet(isPresented: $store.showNewChatSheet, onDismiss: {
+            store.finishNewChatSheetDismissal()
+        }) {
+            NewChatSheet(store: store)
         }
         .sheet(isPresented: $store.showRestoreSheet) {
             RestoreMessagesSheet(store: store)
@@ -57,15 +81,18 @@ struct MainSplitView: View {
 
                     VStack(spacing: 12) {
                         HStack {
-                            Label("Photo Preview", systemImage: "photo")
+                            Label {
+                                Text("Photo Preview")
+                            } icon: {
+                                SolarIcon(name: .gallery, size: 14)
+                            }
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Button {
                                 store.previewImageURL = nil
                             } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 12, weight: .semibold))
+                                SolarIcon(name: .close, size: 12)
                                     .padding(7)
                                     .liquidGlassPill(accent: store.accentTheme.color)
                             }
@@ -88,40 +115,15 @@ struct MainSplitView: View {
     }
 
     private var emptyDetailState: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(store.accentTheme.color.opacity(0.14))
-                    .frame(width: 64, height: 64)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .strokeBorder(store.accentTheme.color.opacity(0.28), lineWidth: 0.9)
-                    }
-                Image(systemName: "bubble.left.and.bubble.right.fill")
-                    .font(.system(size: 26, weight: .semibold))
-                    .foregroundStyle(store.accentTheme.color)
-            }
+        VStack(spacing: 30) {
+            SolarIcon(name: .chatRoundDots, size: 84)
+                .foregroundStyle(store.accentTheme.color)
+                .accessibilityHidden(true)
 
-            VStack(spacing: 4) {
-                Text("Select a Conversation")
-                    .font(.system(size: 18, weight: .bold, design: .rounded))
-                Text("Choose a chat from the sidebar or press ⌘K to jump.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-            }
-
-            Button {
-                store.showQuickSwitcher = true
-            } label: {
-                Label("Quick Switcher (⌘K)", systemImage: "magnifyingglass")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .liquidGlassPill(selected: true, accent: store.accentTheme.color)
-            }
-            .buttonStyle(.plain)
-            .padding(.top, 4)
+            Text("Chưa chọn đoạn chat nào")
+                .font(.system(size: 20, weight: .bold))
+                .multilineTextAlignment(.center)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(16)
     }
 }

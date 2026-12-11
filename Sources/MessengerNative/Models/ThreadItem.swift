@@ -17,12 +17,12 @@ public enum InboxFolder: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
-    public var systemImage: String {
+    var icon: SolarIconName {
         switch self {
-        case .chats: return "bubble.left.and.bubble.right"
-        case .marketplace: return "storefront"
-        case .requests: return "tray.and.arrow.down"
-        case .archive: return "archivebox"
+        case .chats: return .chatRound
+        case .marketplace: return .shop
+        case .requests: return .inboxIn
+        case .archive: return .inboxArchive
         }
     }
 }

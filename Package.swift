@@ -14,7 +14,8 @@ let package = Package(
             name: "MessengerNative",
             resources: [
                 .copy("Resources/bridge.js"),
-                .copy("Resources/strip.css")
+                .copy("Resources/strip.css"),
+                .copy("Resources/Icons")
             ]
         ),
         .testTarget(

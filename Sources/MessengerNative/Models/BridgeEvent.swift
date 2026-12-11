@@ -34,6 +34,40 @@ public enum AuthState: Equatable, Sendable {
     case ready
 }
 
+public struct ChatTheme: Codable, Equatable, Sendable {
+    public let backgroundColorHex: String?
+    public let backgroundGradientHexes: [String]
+    public let backgroundImageURL: String?
+    public let outgoingBubbleHexes: [String]
+    public let outgoingTextHex: String?
+    public let incomingBubbleHex: String?
+    public let incomingTextHex: String?
+    public let accentHex: String?
+    public let quickReactionEmoji: String?
+
+    public init(
+        backgroundColorHex: String? = nil,
+        backgroundGradientHexes: [String] = [],
+        backgroundImageURL: String? = nil,
+        outgoingBubbleHexes: [String] = [],
+        outgoingTextHex: String? = nil,
+        incomingBubbleHex: String? = nil,
+        incomingTextHex: String? = nil,
+        accentHex: String? = nil,
+        quickReactionEmoji: String? = nil
+    ) {
+        self.backgroundColorHex = backgroundColorHex
+        self.backgroundGradientHexes = backgroundGradientHexes
+        self.backgroundImageURL = backgroundImageURL
+        self.outgoingBubbleHexes = outgoingBubbleHexes
+        self.outgoingTextHex = outgoingTextHex
+        self.incomingBubbleHex = incomingBubbleHex
+        self.incomingTextHex = incomingTextHex
+        self.accentHex = accentHex
+        self.quickReactionEmoji = quickReactionEmoji
+    }
+}
+
 public struct ActiveThreadHeader: Codable, Equatable, Sendable {
     public let threadId: String
     public let href: String
@@ -41,6 +75,7 @@ public struct ActiveThreadHeader: Codable, Equatable, Sendable {
     public let subtitle: String
     public let avatarURL: String?
     public let isE2EE: Bool
+    public let theme: ChatTheme?
 
     public init(
         threadId: String,
@@ -48,7 +83,8 @@ public struct ActiveThreadHeader: Codable, Equatable, Sendable {
         title: String,
         subtitle: String = "",
         avatarURL: String? = nil,
-        isE2EE: Bool = false
+        isE2EE: Bool = false,
+        theme: ChatTheme? = nil
     ) {
         self.threadId = threadId
         self.href = href
@@ -56,6 +92,7 @@ public struct ActiveThreadHeader: Codable, Equatable, Sendable {
         self.subtitle = subtitle
         self.avatarURL = avatarURL
         self.isE2EE = isE2EE
+        self.theme = theme
     }
 }
 
@@ -106,6 +143,16 @@ public struct RemoteSearchResult: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+public struct MessengerProfile: Codable, Equatable, Sendable {
+    public let name: String
+    public let avatarURL: String?
+
+    public init(name: String, avatarURL: String? = nil) {
+        self.name = name
+        self.avatarURL = avatarURL
+    }
+}
+
 public struct BridgePayload: Codable, Sendable {
     public let type: String
     public let authStatus: String?
@@ -114,6 +161,7 @@ public struct BridgePayload: Codable, Sendable {
     public let unreadTitleCount: Int?
     public let threads: [ThreadItem]?
     public let searchResults: [RemoteSearchResult]?
+    public let profile: MessengerProfile?
     public let activeHeader: ActiveThreadHeader?
     public let messages: [ChatMessage]?
     public let isTyping: Bool?

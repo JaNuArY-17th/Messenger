@@ -319,6 +319,10 @@ public final class MessengerWebEngine: NSObject {
         webView.evaluateJavaScript("window.__MessengerBridge && window.__MessengerBridge.sendQuickReaction();", completionHandler: nil)
     }
 
+    public func startCall(video: Bool) {
+        webView.evaluateJavaScript("window.__MessengerBridge && window.__MessengerBridge.startCall(\(video ? "true" : "false"));", completionHandler: nil)
+    }
+
     public func sendFile(data: Data, filename: String, mimeType: String) {
         let base64 = data.base64EncodedString()
         guard let b64 = encodeJSONString(base64),
@@ -516,6 +520,7 @@ extension MessengerWebEngine: WKNavigationDelegate {
                 unreadTitleCount: nil,
                 threads: nil,
                 searchResults: nil,
+                profile: nil,
                 activeHeader: nil,
                 messages: nil,
                 isTyping: nil,

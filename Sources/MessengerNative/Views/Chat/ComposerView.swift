@@ -7,7 +7,13 @@ struct ComposerView: View {
     @State private var composerHeight: CGFloat = 34
 
     private var accent: Color {
-        store.accentTheme.color
+        store.activeChatTheme?.resolvedAccentColor ?? store.accentTheme.color
+    }
+
+    private var quickReactionEmoji: String? {
+        guard let emoji = store.activeChatTheme?.quickReactionEmoji?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !emoji.isEmpty else { return nil }
+        return emoji
     }
 
     var body: some View {
@@ -33,8 +39,7 @@ struct ComposerView: View {
                     Button {
                         store.cancelReply()
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 15))
+                        SolarIcon(name: .closeCircle, size: 15)
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
@@ -46,27 +51,36 @@ struct ComposerView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            // Floating Liquid Glass Composer Dock (20pt squircle)
+            // Web-Matched Liquid Glass Composer Bar
             HStack(alignment: .bottom, spacing: 10) {
-                // Attach file button
-                Button {
-                    pickAndSendFile()
-                } label: {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 21))
-                        .foregroundStyle(accent)
+                HStack(spacing: 8) {
+                    Button {
+                        pickAndSendFile()
+                    } label: {
+                        SolarIcon(name: .addCircle, size: 19)
+                            .foregroundStyle(accent)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Đính kèm tệp")
+
+                    Button {
+                        pickAndSendFile()
+                    } label: {
+                        SolarIcon(name: .gallery, size: 17)
+                            .foregroundStyle(accent)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Gửi ảnh")
                 }
-                .buttonStyle(.plain)
-                .help("Attach image or file")
-                .padding(.bottom, 5)
+                .padding(.bottom, 6)
 
                 // Native macOS text input (full Telex/VNI IME + Enter to send + Shift+Enter newline + auto-focus)
                 ZStack(alignment: .leading) {
                     if store.currentDraft.isEmpty {
-                        Text("Message…")
+                        Text("Tin nhắn")
                             .font(.system(size: 13.5))
                             .foregroundStyle(.tertiary)
-                            .padding(.leading, 5)
+                            .padding(.leading, 6)
                             .allowsHitTesting(false)
                     }
 
@@ -76,7 +90,7 @@ struct ComposerView: View {
                             set: { store.currentDraft = $0 }
                         ),
                         dynamicHeight: $composerHeight,
-                        placeholder: "Aa",
+                        placeholder: "Tin nhắn",
                         focusTrigger: store.composerFocusTrigger,
                         onSubmit: {
                             store.sendCurrentDraft()
@@ -92,39 +106,47 @@ struct ComposerView: View {
                     )
                     .frame(height: composerHeight)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .liquidGlassInputContainer(cornerRadius: 14, accent: accent)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 3)
+                .liquidGlassInputContainer(cornerRadius: 18, accent: accent)
 
-                // Send or Quick Like button
+                // Send or Quick Reaction button
                 if store.currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Button {
                         store.sendQuickReaction()
                     } label: {
-                        Image(systemName: "hand.thumbsup.fill")
-                            .font(.system(size: 19))
-                            .foregroundStyle(accent)
+                        if let emoji = quickReactionEmoji {
+                            Text(emoji)
+                                .font(.system(size: 20))
+                        } else {
+                            SolarIcon(name: .like, size: 19)
+                                .foregroundStyle(accent)
+                        }
                     }
                     .buttonStyle(.plain)
-                    .help("Send quick reaction")
-                    .padding(.bottom, 6)
+                    .help("Gửi cảm xúc nhanh")
+                    .padding(.bottom, 5)
                 } else {
                     Button {
                         store.sendCurrentDraft()
                     } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 23))
+                        SolarIcon(name: .arrowUp, size: 23)
                             .foregroundStyle(accent)
                             .shadow(color: accent.opacity(0.35), radius: 5, y: 2)
                     }
                     .buttonStyle(.plain)
-                    .help("Send (Return)")
+                    .help("Gửi (Return)")
                     .padding(.bottom, 4)
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 14)
             .padding(.vertical, 9)
-            .liquidGlassSurface(cornerRadius: 20, shadowRadius: 14, shadowY: 6)
+            .background(.ultraThinMaterial)
+            .overlay(alignment: .top) {
+                Rectangle()
+                    .fill(Color.white.opacity(0.08))
+                    .frame(height: 0.5)
+            }
         }
         .animation(.easeOut(duration: 0.18), value: store.replyingToMessage?.id)
     }

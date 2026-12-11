@@ -7,12 +7,20 @@ struct SettingsView: View {
         TabView {
             appearanceTab
                 .tabItem {
-                    Label("Appearance", systemImage: "paintbrush")
+                    Label {
+                        Text("Appearance")
+                    } icon: {
+                        SolarIcon(name: .paintBrush, size: 15)
+                    }
                 }
 
             engineTab
                 .tabItem {
-                    Label("Engine", systemImage: "cpu")
+                    Label {
+                        Text("Engine")
+                    } icon: {
+                        SolarIcon(name: .cpu, size: 15)
+                    }
                 }
         }
         .frame(width: 480, height: 370)
@@ -48,6 +56,11 @@ struct SettingsView: View {
                 Slider(value: $store.bubbleCornerRadius, in: 14...24, step: 1) {
                     Text("Squircle Roundness (\(Int(store.bubbleCornerRadius)) pt)")
                 }
+            }
+
+            Section("Icon Credits") {
+                Text("Solar Icons by 480 Design")
+                Link("Creative Commons Attribution 4.0", destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
             }
         }
         .formStyle(.grouped)

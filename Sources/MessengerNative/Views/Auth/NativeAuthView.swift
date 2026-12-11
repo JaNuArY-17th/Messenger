@@ -101,23 +101,22 @@ struct NativeAuthView: View {
                 }
                 .shadow(color: accent.opacity(0.40), radius: 14, y: 6)
 
-            Image(systemName: badgeIconName)
-                .font(.system(size: 25, weight: .semibold))
+            SolarIcon(name: badgeIconName, size: 25)
                 .foregroundStyle(.white)
         }
     }
 
-    private var badgeIconName: String {
+    private var badgeIconName: SolarIconName {
         if case .needsAuth(let prompt) = store.authState {
             switch prompt.stage {
-            case "e2eePin": return "lock.shield.fill"
-            case "twoFactor": return "checkmark.shield.fill"
-            case "continueAs": return "person.crop.circle.fill"
-            case "error": return "exclamationmark.triangle.fill"
-            default: return "bubble.left.and.bubble.right.fill"
+            case "e2eePin": return .shieldLock
+            case "twoFactor": return .shield
+            case "continueAs": return .userCircle
+            case "error": return .dangerTriangle
+            default: return .chatRound
             }
         }
-        return "bubble.left.and.bubble.right.fill"
+        return .chatRound
     }
 
     // MARK: - Stage Router
@@ -178,7 +177,7 @@ struct NativeAuthView: View {
                     showReloadHint = false
                     store.engine.reload()
                 } label: {
-                    Label("Reload Engine", systemImage: "arrow.clockwise")
+                    Label { Text("Reload Engine") } icon: { SolarIcon(name: .refresh, size: 14) }
                 }
                 .buttonStyle(LiquidGlassSecondaryButtonStyle())
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -264,8 +263,7 @@ struct NativeAuthView: View {
 
             VStack(spacing: 10) {
                 HStack(spacing: 8) {
-                    Image(systemName: "envelope.fill")
-                        .font(.system(size: 13))
+                    SolarIcon(name: .letter, size: 13)
                         .foregroundStyle(.secondary)
                         .frame(width: 18)
                     TextField("Email address or phone number", text: $email)
@@ -281,8 +279,7 @@ struct NativeAuthView: View {
                 .liquidGlassInputContainer(cornerRadius: 14, isFocused: focusedField == .email, accent: accent)
 
                 HStack(spacing: 8) {
-                    Image(systemName: "key.fill")
-                        .font(.system(size: 13))
+                    SolarIcon(name: .key, size: 13)
                         .foregroundStyle(.secondary)
                         .frame(width: 18)
                     Group {
@@ -302,8 +299,7 @@ struct NativeAuthView: View {
                     Button {
                         showPassword.toggle()
                     } label: {
-                        Image(systemName: showPassword ? "eye.slash.fill" : "eye.fill")
-                            .font(.system(size: 12.5))
+                        SolarIcon(name: showPassword ? .eyeOff : .eye, size: 13)
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
@@ -334,8 +330,7 @@ struct NativeAuthView: View {
                 store.useFacebookFirstPartyLogin()
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "arrow.up.right.square")
-                        .font(.system(size: 11.5))
+                    SolarIcon(name: .arrowToTopRight, size: 12)
                     Text("Try Facebook First-Party Login")
                         .font(.system(size: 12, weight: .medium))
                 }
@@ -416,7 +411,7 @@ struct NativeAuthView: View {
                 Button {
                     pasteCookiesFromClipboard()
                 } label: {
-                    Label("Paste from Clipboard", systemImage: "doc.on.clipboard")
+                    Label { Text("Paste from Clipboard") } icon: { SolarIcon(name: .clipboardPaste, size: 13) }
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(accent)
                 }
@@ -448,8 +443,7 @@ struct NativeAuthView: View {
             } else {
                 VStack(spacing: 10) {
                     HStack(spacing: 8) {
-                        Image(systemName: "person.text.rectangle.fill")
-                            .font(.system(size: 12.5))
+                        SolarIcon(name: .userID, size: 13)
                             .foregroundStyle(.secondary)
                             .frame(width: 18)
                         TextField("c_user", text: $cUserInput)
@@ -465,8 +459,7 @@ struct NativeAuthView: View {
                     .liquidGlassInputContainer(cornerRadius: 14, isFocused: focusedField == .cUser, accent: accent)
 
                     HStack(spacing: 8) {
-                        Image(systemName: "lock.rectangle.fill")
-                            .font(.system(size: 12.5))
+                        SolarIcon(name: .lock, size: 13)
                             .foregroundStyle(.secondary)
                             .frame(width: 18)
                         SecureField("xs", text: $xsInput)
@@ -655,7 +648,7 @@ struct NativeAuthView: View {
                 Button {
                     store.engine.forceSync()
                 } label: {
-                    Label("Check Status", systemImage: "arrow.clockwise")
+                    Label { Text("Check Status") } icon: { SolarIcon(name: .refresh, size: 14) }
                 }
                 .buttonStyle(LiquidGlassSecondaryButtonStyle())
 
@@ -784,7 +777,7 @@ struct NativeAuthView: View {
                 cookieValidationError = nil
                 store.runBrowserCookieGrabber(mode: "--from-browser")
             } label: {
-                Label("Auto-Import from Browser", systemImage: "safari.fill")
+                Label { Text("Auto-Import from Browser") } icon: { SolarIcon(name: .global, size: 14) }
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(LiquidGlassSecondaryButtonStyle())
@@ -794,7 +787,7 @@ struct NativeAuthView: View {
                 cookieValidationError = nil
                 store.runBrowserCookieGrabber(mode: "--login")
             } label: {
-                Label("Open Web Login & Auto-Capture", systemImage: "globe.badge.chevron.backward")
+                Label { Text("Open Web Login & Auto-Capture") } icon: { SolarIcon(name: .global, size: 14) }
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(LiquidGlassSecondaryButtonStyle())
@@ -836,9 +829,8 @@ struct NativeAuthView: View {
             }
 
             HStack(spacing: 8) {
-                Image(systemName: "info.circle.fill")
+                SolarIcon(name: .infoCircle, size: 13)
                     .foregroundStyle(.secondary)
-                    .font(.system(size: 13))
                 Text(explanation)
                     .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
@@ -900,9 +892,8 @@ struct NativeAuthView: View {
 
     private func errorBanner(_ message: String) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
+            SolarIcon(name: .dangerTriangle, size: 13)
                 .foregroundStyle(.red)
-                .font(.system(size: 13))
             Text(message)
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(.primary)

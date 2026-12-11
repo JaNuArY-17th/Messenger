@@ -15,7 +15,11 @@ struct MenuBarContentView: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Label("MessengerNative", systemImage: "bubble.left.and.bubble.right.fill")
+                    Label {
+                        Text("MessengerNative")
+                    } icon: {
+                        SolarIcon(name: .chatRound, size: 16)
+                    }
                         .font(.system(size: 13.5, weight: .bold, design: .rounded))
                     Spacer()
                     if store.unreadTotalCount > 0 {
@@ -71,8 +75,7 @@ struct MenuBarContentView: View {
                     Button {
                         store.engine.forceSync()
                     } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 11.5, weight: .medium))
+                        SolarIcon(name: .refresh, size: 12)
                             .frame(width: 26, height: 26)
                             .liquidGlassPill(accent: accent)
                     }

@@ -23,8 +23,7 @@ struct QuickSwitcherView: View {
 
             VStack(spacing: 12) {
                 HStack(spacing: 9) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 14, weight: .medium))
+                    SolarIcon(name: .magnifier, size: 14)
                         .foregroundStyle(.secondary)
 
                     TextField("Jump to conversation…", text: $query)
@@ -53,7 +52,7 @@ struct QuickSwitcherView: View {
                 .padding(.vertical, 10)
                 .liquidGlassInputContainer(cornerRadius: 14, isFocused: isFocused, accent: accent)
 
-                ScrollView {
+                CustomScrollView {
                     LazyVStack(spacing: 4) {
                         if matches.isEmpty {
                             Text("No matching conversations")

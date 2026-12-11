@@ -39,11 +39,12 @@ ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
 rm -rf "$ICONSET_DIR"
 mkdir -p "$ICONSET_DIR"
 
-swift - "$ICONSET_DIR" <<'SWIFT'
+swift - "$ICONSET_DIR" "$ROOT_DIR/Sources/MessengerNative/Resources/Icons/chat-round.svg" <<'SWIFT'
 import AppKit
 import Foundation
 
 let outDir = CommandLine.arguments[1]
+let chatIconPath = CommandLine.arguments[2]
 let sizes = [16, 32, 64, 128, 256, 512, 1024]
 
 func renderIcon(size: Int) -> Data? {
@@ -76,32 +77,16 @@ func renderIcon(size: Int) -> Data? {
     ])!
     gradient.draw(in: bgPath, angle: -45)
 
-    // Chat bubble glyph
+    // Solar Bold chat glyph, recolored white for the existing gradient app icon.
     let s = CGFloat(size)
-    let bubbleRect = NSRect(x: s * 0.22, y: s * 0.27, width: s * 0.56, height: s * 0.48)
-    let bubble = NSBezierPath(ovalIn: bubbleRect)
-    NSColor.white.setFill()
-    bubble.fill()
-
-    // Tail
-    let tail = NSBezierPath()
-    tail.move(to: NSPoint(x: s * 0.30, y: s * 0.34))
-    tail.line(to: NSPoint(x: s * 0.26, y: s * 0.19))
-    tail.line(to: NSPoint(x: s * 0.44, y: s * 0.29))
-    tail.close()
-    tail.fill()
-
-    // Lightning bolt inside bubble
-    let bolt = NSBezierPath()
-    bolt.move(to: NSPoint(x: s * 0.35, y: s * 0.46))
-    bolt.line(to: NSPoint(x: s * 0.48, y: s * 0.58))
-    bolt.line(to: NSPoint(x: s * 0.52, y: s * 0.51))
-    bolt.line(to: NSPoint(x: s * 0.65, y: s * 0.57))
-    bolt.line(to: NSPoint(x: s * 0.52, y: s * 0.44))
-    bolt.line(to: NSPoint(x: s * 0.48, y: s * 0.51))
-    bolt.close()
-    NSColor(calibratedRed: 0.16, green: 0.44, blue: 0.98, alpha: 1.0).setFill()
-    bolt.fill()
+    let bubbleRect = NSRect(x: s * 0.20, y: s * 0.20, width: s * 0.60, height: s * 0.60)
+    guard let svg = try? String(contentsOfFile: chatIconPath, encoding: .utf8),
+          let data = svg.replacingOccurrences(of: "fill=\"black\"", with: "fill=\"#FFFFFF\"").data(using: .utf8),
+          let chatImage = NSImage(data: data) else {
+        NSGraphicsContext.restoreGraphicsState()
+        return nil
+    }
+    chatImage.draw(in: bubbleRect)
 
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])

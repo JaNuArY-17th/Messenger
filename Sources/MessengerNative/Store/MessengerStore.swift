@@ -56,21 +56,31 @@ public final class MessengerStore {
 
     // Data
     public var selectedFolder: InboxFolder = .chats
+    public var messengerProfile: MessengerProfile?
     public var threads: [ThreadItem] = []
     public var remoteSearchResults: [RemoteSearchResult] = []
+    public var newChatSearchResults: [RemoteSearchResult] = []
+    public var newChatSearchHasCompleted = false
     public var selectedThreadID: String?
     public var activeHeader: ActiveThreadHeader?
     public var messagesByThread: [String: [ChatMessage]] = [:]
+    public private(set) var isLoadingOlderMessages = false
+    public var themeByThread: [String: ChatTheme] = [:]
     public var draftsByThread: [String: String] = [:]
     public var replyingToMessage: ChatMessage?
     public var isOtherTyping: Bool = false
     private var pendingThreadSwitchID: String?
     private var pendingThreadSwitchAt: Date?
+    private var olderMessagesLoadTimeout: Task<Void, Never>?
+    private var isNewChatSearchActive = false
 
     // UI state
     public var searchQuery: String = ""
     public var showUnreadOnly: Bool = false
     public var showQuickSwitcher: Bool = false
+    public var showThreadInfo: Bool = false
+    public var showNewChatSheet: Bool = false
+    public var newChatSearchQuery: String = ""
     public var previewImageURL: String?
     public var unreadTotalCount: Int = 0
     public var metrics: EngineMetrics = .empty
@@ -108,6 +118,11 @@ public final class MessengerStore {
     public var activeThread: ThreadItem? {
         guard let tid = selectedThreadID ?? activeHeader?.threadId else { return nil }
         return threads.first(where: { $0.id == tid })
+    }
+
+    public var activeChatTheme: ChatTheme? {
+        guard let tid = selectedThreadID ?? activeHeader?.threadId else { return activeHeader?.theme }
+        return themeByThread[tid] ?? activeHeader?.theme
     }
 
     public var currentDraft: String {
@@ -223,6 +238,9 @@ public final class MessengerStore {
             if let header = payload.activeHeader {
                 if !shouldIgnoreStaleHeader(header) {
                     activeHeader = header
+                    if let theme = header.theme {
+                        themeByThread[header.threadId] = theme
+                    }
                     if selectedThreadID == nil || selectedThreadID != header.threadId {
                         selectedThreadID = header.threadId
                     }
@@ -233,15 +251,33 @@ public final class MessengerStore {
             if let header = payload.activeHeader {
                 if !shouldIgnoreStaleHeader(header) {
                     activeHeader = header
+                    if let theme = header.theme {
+                        themeByThread[header.threadId] = theme
+                    }
                 }
             }
             if let incoming = payload.messages {
                 let tid = payload.activeHeader?.threadId ?? selectedThreadID ?? activeHeader?.threadId ?? "active"
-                messagesByThread[tid] = Self.reconcileMessages(existing: messagesByThread[tid] ?? [], incoming: incoming)
+                let existing = messagesByThread[tid] ?? []
+                let reconciled = Self.reconcileMessages(existing: existing, incoming: incoming)
+                messagesByThread[tid] = reconciled
+                if isLoadingOlderMessages,
+                   reconciled.count > existing.count,
+                   reconciled.first?.id != existing.first?.id {
+                    finishLoadingOlderMessages()
+                }
             }
 
         case "searchResults":
-            remoteSearchResults = payload.searchResults ?? []
+            if isNewChatSearchActive {
+                newChatSearchResults = payload.searchResults ?? []
+                newChatSearchHasCompleted = true
+            } else {
+                remoteSearchResults = payload.searchResults ?? []
+            }
+
+        case "profile":
+            messengerProfile = payload.profile
 
         case "typing":
             isOtherTyping = payload.isTyping ?? false
@@ -633,6 +669,10 @@ public final class MessengerStore {
         engine.sendQuickReaction()
     }
 
+    public func startCall(video: Bool) {
+        engine.startCall(video: video)
+    }
+
     public func sendFile(at url: URL) {
         guard let data = try? Data(contentsOf: url) else { return }
         let filename = url.lastPathComponent
@@ -665,10 +705,68 @@ public final class MessengerStore {
     }
 
     public func loadOlderMessages() {
+        guard !isLoadingOlderMessages else { return }
+        isLoadingOlderMessages = true
         engine.loadOlderMessages()
+        olderMessagesLoadTimeout?.cancel()
+        olderMessagesLoadTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.finishLoadingOlderMessages()
+        }
+    }
+
+    private func finishLoadingOlderMessages() {
+        olderMessagesLoadTimeout?.cancel()
+        olderMessagesLoadTimeout = nil
+        isLoadingOlderMessages = false
     }
 
     public func triggerRemoteSearch() {
+        engine.searchThreads(searchQuery)
+    }
+
+    public func openNewChat() {
+        isNewChatSearchActive = true
+        newChatSearchQuery = ""
+        newChatSearchResults = []
+        newChatSearchHasCompleted = false
+        showNewChatSheet = true
+        engine.searchThreads("")
+    }
+
+    public func searchNewChatRecipients(_ query: String) {
+        newChatSearchQuery = query
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else {
+            newChatSearchResults = []
+            newChatSearchHasCompleted = false
+            engine.searchThreads("")
+            return
+        }
+        newChatSearchHasCompleted = false
+        engine.searchThreads(query)
+    }
+
+    public func selectNewChatRecipient(_ result: RemoteSearchResult) {
+        engine.selectSearchResult(index: result.index)
+        showNewChatSheet = false
+        isNewChatSearchActive = false
+        newChatSearchQuery = ""
+        newChatSearchResults = []
+        newChatSearchHasCompleted = false
+        remoteSearchResults = []
+    }
+
+    public func closeNewChat() {
+        showNewChatSheet = false
+    }
+
+    public func finishNewChatSheetDismissal() {
+        isNewChatSearchActive = false
+        newChatSearchQuery = ""
+        newChatSearchResults = []
+        newChatSearchHasCompleted = false
         engine.searchThreads(searchQuery)
     }
 }

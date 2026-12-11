@@ -16,41 +16,23 @@ struct SidebarView: View {
                     Text(store.selectedFolder.title)
                         .font(.system(size: 20, weight: .bold, design: .rounded))
                     Spacer()
-
-                    // Floating Liquid Glass icon folder switcher
-                    HStack(spacing: 2) {
-                        ForEach(InboxFolder.allCases) { folder in
-                            let isSelected = store.selectedFolder == folder
-                            Button {
-                                store.switchFolder(folder)
-                            } label: {
-                                Image(systemName: folder.systemImage)
-                                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
-                                    .foregroundStyle(isSelected ? accent : .secondary)
-                                    .frame(width: 28, height: 26)
-                                    .background {
-                                        if isSelected {
-                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                .fill(accent.opacity(0.18))
-                                                .overlay {
-                                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                        .strokeBorder(accent.opacity(0.35), lineWidth: 0.7)
-                                                }
-                                        }
-                                    }
-                            }
-                            .buttonStyle(.plain)
-                            .help(folder.title)
-                        }
+                    Button {
+                        store.openNewChat()
+                    } label: {
+                        SolarIcon(name: .penNewSquare, size: 15)
+                            .foregroundStyle(accent)
+                            .frame(width: 34, height: 34)
+                            .background(accent.opacity(0.14), in: Circle())
+                            .overlay(Circle().strokeBorder(accent.opacity(0.28), lineWidth: 0.8))
                     }
-                    .padding(3)
-                    .liquidGlassPill(accent: accent)
+                    .buttonStyle(.plain)
+                    .help("New chat")
+                    .accessibilityLabel("New chat")
                 }
 
                 // Squircle Liquid Glass Search Bar (14pt continuous)
                 HStack(spacing: 7) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12.5, weight: .medium))
+                    SolarIcon(name: .magnifier, size: 13)
                         .foregroundStyle(.secondary)
 
                     TextField("Search Messenger", text: $store.searchQuery)
@@ -75,8 +57,7 @@ struct SidebarView: View {
                             store.remoteSearchResults = []
                             store.triggerRemoteSearch()
                         } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 13))
+                            SolarIcon(name: .closeCircle, size: 13)
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
@@ -114,8 +95,8 @@ struct SidebarView: View {
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.top, 24)
-            .padding(.bottom, 10)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
 
             Rectangle()
                 .fill(Color.primary.opacity(0.08))
@@ -124,8 +105,7 @@ struct SidebarView: View {
 
             if store.filteredThreads.isEmpty && store.remoteSearchResults.isEmpty {
                 VStack(spacing: 10) {
-                    Image(systemName: "bubble.left.and.bubble.right")
-                        .font(.system(size: 28, weight: .light))
+                    SolarIcon(name: .chatRoundDots, size: 28)
                         .foregroundStyle(.secondary)
                     Text(store.authState == .ready ? "No Conversations" : "Connecting…")
                         .font(.system(size: 14, weight: .semibold, design: .rounded))
@@ -137,7 +117,7 @@ struct SidebarView: View {
                 .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
+                CustomScrollView {
                     LazyVStack(spacing: 4) {
                         // Remote search results from Messenger's [role="listbox"] portal
                         if !store.searchQuery.isEmpty && !store.remoteSearchResults.isEmpty {
@@ -207,8 +187,7 @@ private struct RemoteSearchRowView: View {
                 .font(.system(size: 13, weight: .medium))
                 .lineLimit(1)
             Spacer()
-            Image(systemName: "arrow.up.right")
-                .font(.system(size: 10.5, weight: .semibold))
+            SolarIcon(name: .arrowToTopRight, size: 11)
                 .foregroundStyle(.tertiary)
         }
         .padding(.horizontal, 10)
@@ -257,8 +236,7 @@ struct ThreadRowView: View {
                         .lineLimit(1)
 
                     if thread.isE2EE {
-                        Image(systemName: "lock.fill")
-                            .font(.system(size: 8.5))
+                        SolarIcon(name: .lock, size: 9)
                             .foregroundStyle(.tertiary)
                             .help("End-to-end encrypted")
                     }
@@ -281,8 +259,7 @@ struct ThreadRowView: View {
                     Spacer(minLength: 4)
 
                     if thread.isMuted {
-                        Image(systemName: "bell.slash.fill")
-                            .font(.system(size: 10))
+                        SolarIcon(name: .bellOff, size: 10)
                             .foregroundStyle(.tertiary)
                             .help("Muted")
                     }

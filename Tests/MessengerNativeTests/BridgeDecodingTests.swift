@@ -750,4 +750,43 @@ final class BridgeDecodingTests: XCTestCase {
         XCTAssertEqual(store.activeHeader?.threadId, "222")
         XCTAssertEqual(store.activeHeader?.title, "Thread B")
     }
+
+    @MainActor
+    func testDecodeChatThemeAndStoreThemeCaching() throws {
+        let json = """
+        {
+          "type": "activeHeader",
+          "activeHeader": {
+            "threadId": "999",
+            "href": "/e2ee/t/999/",
+            "title": "Meep Morp",
+            "subtitle": "phoi.loitoi.18",
+            "isE2EE": true,
+            "theme": {
+              "backgroundColorHex": "#331c20",
+              "backgroundGradientHexes": [],
+              "backgroundImageURL": "https://example.com/bg.jpg",
+              "outgoingBubbleHexes": ["#f4ece8"],
+              "outgoingTextHex": "#1c1e21",
+              "incomingBubbleHex": "#ffffff1f",
+              "incomingTextHex": "#ffffff",
+              "accentHex": "#f4ece8",
+              "quickReactionEmoji": "🍌"
+            }
+          }
+        }
+        """.data(using: .utf8)!
+
+        let payload = try JSONDecoder().decode(BridgePayload.self, from: json)
+        let theme = try XCTUnwrap(payload.activeHeader?.theme)
+        XCTAssertEqual(theme.backgroundColorHex, "#331c20")
+        XCTAssertEqual(theme.outgoingBubbleHexes, ["#f4ece8"])
+        XCTAssertEqual(theme.outgoingTextHex, "#1c1e21")
+        XCTAssertEqual(theme.quickReactionEmoji, "🍌")
+
+        let store = MessengerStore(autoStart: false)
+        store.handleBridgePayload(payload)
+        XCTAssertEqual(store.activeChatTheme, theme)
+        XCTAssertEqual(store.themeByThread["999"], theme)
+    }
 }

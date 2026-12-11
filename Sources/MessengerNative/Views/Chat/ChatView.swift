@@ -4,31 +4,29 @@ import UniformTypeIdentifiers
 struct ChatView: View {
     @Bindable var store: MessengerStore
     @State private var isDropTargeted = false
+    @State private var isOlderLoadArmed = true
 
     private var accent: Color {
-        store.accentTheme.color
+        store.activeChatTheme?.resolvedAccentColor ?? store.accentTheme.color
     }
 
     var body: some View {
         VStack(spacing: 0) {
             chatHeader
-                .padding(.horizontal, 12)
-                .padding(.top, 12)
-                .padding(.bottom, 4)
 
             if store.e2eeRestoreAvailable {
                 e2eeRestoreBanner
                     .padding(.horizontal, 12)
-                    .padding(.bottom, 4)
+                    .padding(.vertical, 6)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
 
             messageList
 
             ComposerView(store: store)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 12)
-                .padding(.top, 4)
+        }
+        .background {
+            chatThemeBackdrop
         }
         .overlay {
             if isDropTargeted {
@@ -41,8 +39,7 @@ struct ChatView: View {
                         .strokeBorder(accent.opacity(0.85), style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
 
                     VStack(spacing: 10) {
-                        Image(systemName: "arrow.up.doc.fill")
-                            .font(.system(size: 30, weight: .semibold))
+                        SolarIcon(name: .fileSend, size: 30)
                             .foregroundStyle(accent)
                         Text("Drop file to send")
                             .font(.system(size: 15, weight: .semibold, design: .rounded))
@@ -69,37 +66,61 @@ struct ChatView: View {
         }
     }
 
-    // MARK: - Floating Liquid Glass Chat Header (18pt squircle)
+    // MARK: - Chat Theme Backdrop
+
+    @ViewBuilder
+    private var chatThemeBackdrop: some View {
+        if let theme = store.activeChatTheme {
+            ZStack {
+                if let bgColor = theme.resolvedBackgroundColor {
+                    bgColor.opacity(0.86)
+                }
+                let gradColors = theme.resolvedBackgroundGradientColors
+                if gradColors.count >= 2 {
+                    LinearGradient(
+                        colors: gradColors.map { $0.opacity(0.86) },
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+                if let urlString = theme.backgroundImageURL,
+                   let url = URL(string: urlString) {
+                    AsyncImage(url: url) { phase in
+                        if case .success(let image) = phase {
+                            image
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                                .opacity(0.90)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            .clipped()
+        }
+    }
+
+    // MARK: - Web-Matched Liquid Glass Chat Header
 
     private var chatHeader: some View {
         HStack(spacing: 11) {
             let title = store.activeHeader?.title ?? store.activeThread?.title ?? "Messenger"
             let avatar = store.activeHeader?.avatarURL ?? store.activeThread?.avatarURL
-            let isE2EE = store.activeHeader?.isE2EE ?? store.activeThread?.isE2EE ?? false
 
-            CachedAvatarView(urlString: avatar, title: title, size: 36)
+            CachedAvatarView(urlString: avatar, title: title, size: 34)
 
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(title)
-                        .font(.system(size: 14.5, weight: .semibold, design: .rounded))
-                        .lineLimit(1)
-
-                    if isE2EE {
-                        Label("E2EE", systemImage: "lock.fill")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2.5)
-                            .liquidGlassPill(accent: accent)
-                    }
-                }
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(title)
+                    .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                    .lineLimit(1)
 
                 if store.isOtherTyping {
-                    Text("Typing…")
+                    Text("Đang nhập…")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(accent)
-                } else if let subtitle = store.activeHeader?.subtitle, !subtitle.isEmpty {
+                } else if let subtitle = store.activeHeader?.subtitle,
+                          !subtitle.isEmpty,
+                          subtitle != "End-to-end encrypted" {
                     Text(subtitle)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -108,51 +129,61 @@ struct ChatView: View {
 
             Spacer()
 
-            Button {
-                store.openRestoreMessagesSheet()
-            } label: {
-                Image(systemName: "lock.shield")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(store.e2eeRestoreAvailable ? accent : .secondary)
-                    .frame(width: 28, height: 28)
-                    .liquidGlassPill(selected: store.e2eeRestoreAvailable, accent: accent)
-            }
-            .buttonStyle(.plain)
-            .help("Restore Encrypted Messages")
+            HStack(spacing: 6) {
+                Button {
+                    store.startCall(video: false)
+                } label: {
+                    SolarIcon(name: .phone, size: 14)
+                        .foregroundStyle(accent)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Gọi thoại")
 
-            Button {
-                store.showQuickSwitcher = true
-            } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
-                    .liquidGlassPill(accent: accent)
-            }
-            .buttonStyle(.plain)
-            .help("Quick Switcher (⌘K)")
+                Button {
+                    store.startCall(video: true)
+                } label: {
+                    SolarIcon(name: .videoCamera, size: 14)
+                        .foregroundStyle(accent)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Gọi video")
 
-            Button {
-                store.engine.forceSync()
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
-                    .liquidGlassPill(accent: accent)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        store.showThreadInfo.toggle()
+                    }
+                } label: {
+                    SolarIcon(name: .infoCircle, size: 16)
+                        .foregroundStyle(store.showThreadInfo ? .primary : accent)
+                        .frame(width: 30, height: 30)
+                        .background {
+                            if store.showThreadInfo {
+                                Circle().fill(Color.primary.opacity(0.14))
+                            }
+                        }
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Thông tin về cuộc trò chuyện")
             }
-            .buttonStyle(.plain)
-            .help("Sync Messages (⌘R)")
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .liquidGlassSurface(cornerRadius: 18, shadowRadius: 10, shadowY: 4)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.white.opacity(0.08))
+                .frame(height: 0.5)
+        }
     }
 
     private var e2eeRestoreBanner: some View {
         HStack(spacing: 10) {
-            Image(systemName: "lock.shield.fill")
-                .font(.system(size: 14, weight: .semibold))
+            SolarIcon(name: .shieldLock, size: 14)
                 .foregroundStyle(accent)
 
             Text(
@@ -191,21 +222,20 @@ struct ChatView: View {
         let headerAvatar = store.activeHeader?.avatarURL ?? store.activeThread?.avatarURL
 
         return ScrollViewReader { proxy in
-            ScrollView {
+            CustomScrollView(onUserScrollOffsetChange: { offset in
+                guard !messages.isEmpty else { return }
+                if offset > 72 {
+                    isOlderLoadArmed = true
+                } else if isOlderLoadArmed {
+                    isOlderLoadArmed = false
+                    store.loadOlderMessages()
+                }
+            }) {
                 LazyVStack(spacing: 1) {
-                    if !messages.isEmpty {
-                        Button {
-                            store.loadOlderMessages()
-                        } label: {
-                            Label("Load older messages", systemImage: "arrow.up.circle")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 5)
-                                .liquidGlassPill(accent: accent)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.bottom, 8)
+                    if store.isLoadingOlderMessages {
+                        ProgressView()
+                            .controlSize(.small)
+                            .padding(.vertical, 8)
                     }
 
                     ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
@@ -236,6 +266,7 @@ struct ChatView: View {
                             incomingAvatarURL: headerAvatar,
                             incomingTitle: headerTitle,
                             accentColor: accent,
+                            chatTheme: store.activeChatTheme,
                             fontSize: store.messageFontSize,
                             cornerRadius: max(store.bubbleCornerRadius, 14),
                             isCompact: store.bubbleDensity == .compact,
@@ -262,15 +293,17 @@ struct ChatView: View {
                 scrollToLatest(using: proxy)
             }
             .onChange(of: store.selectedThreadID) { _, _ in
+                isOlderLoadArmed = true
                 scrollToLatest(using: proxy)
             }
             .onChange(of: messages.last?.id) { _, _ in
                 scrollToLatest(using: proxy)
             }
-            .onChange(of: messages.count) { _, _ in
-                scrollToLatest(using: proxy)
+            .onChange(of: messages.first?.id) { _, _ in
+                isOlderLoadArmed = true
             }
             .onChange(of: store.activeHeader?.threadId) { _, _ in
+                isOlderLoadArmed = true
                 scrollToLatest(using: proxy)
             }
             .onChange(of: store.isOtherTyping) { _, typing in

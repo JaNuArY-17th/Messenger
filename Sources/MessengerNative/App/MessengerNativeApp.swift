@@ -8,7 +8,7 @@ struct MessengerNativeApp: App {
     var body: some Scene {
         WindowGroup("MessengerNative", id: "main") {
             MainSplitView(store: store)
-                .frame(minWidth: 860, minHeight: 580)
+                .frame(minWidth: 1060, minHeight: 580)
                 .tint(store.accentTheme.color)
                 .onOpenURL { url in
                     _ = store.handleIncomingURL(url)
@@ -16,7 +16,8 @@ struct MessengerNativeApp: App {
         }
         .handlesExternalEvents(matching: ["import"])
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1120, height: 760)
+        .windowToolbarStyle(.unifiedCompact)
+        .defaultSize(width: 1260, height: 760)
         .commands {
             CommandGroup(after: .sidebar) {
                 Button("Quick Switcher...") {
@@ -53,7 +54,7 @@ struct MessengerNativeApp: App {
             MenuBarContentView(store: store)
         } label: {
             HStack(spacing: 3) {
-                Image(systemName: store.unreadTotalCount > 0 ? "message.badge.filled.fill" : "message.fill")
+                SolarIcon(name: store.unreadTotalCount > 0 ? .chatRoundUnread : .chatRound, size: 16)
                 if store.unreadTotalCount > 0 {
                     Text("\(store.unreadTotalCount)")
                         .font(.caption2.monospacedDigit())

@@ -137,40 +137,16 @@ struct SquircleGlassModifier: ViewModifier {
     let shadowRadius: CGFloat
     let shadowY: CGFloat
 
-    @Environment(\.colorScheme) private var colorScheme
-
     func body(content: Content) -> some View {
-        let style = SquircleSurfaceStyle(cornerRadius: cornerRadius, colorScheme: colorScheme)
-        let shape = style.shape
-
-        if #available(macOS 26.0, *) {
-            content
-                .background {
-                    if let tint {
-                        shape.fill(tint.opacity(colorScheme == .dark ? 0.14 : 0.10))
-                    }
-                }
-                .glassEffect(isInteractive ? .regular.interactive() : .regular, in: shape)
-                .overlay {
-                    shape.strokeBorder(style.rimGradient, lineWidth: 0.75)
-                        .allowsHitTesting(false)
-                }
-                .shadow(
-                    color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.10),
-                    radius: shadowRadius,
-                    y: shadowY
+        content
+            .modifier(
+                FrostedSquircleModifier(
+                    cornerRadius: cornerRadius,
+                    tint: tint,
+                    shadowRadius: shadowRadius,
+                    shadowY: shadowY
                 )
-        } else {
-            content
-                .modifier(
-                    FrostedSquircleModifier(
-                        cornerRadius: cornerRadius,
-                        tint: tint,
-                        shadowRadius: shadowRadius,
-                        shadowY: shadowY
-                    )
-                )
-        }
+            )
     }
 }
 
@@ -187,38 +163,23 @@ struct LiquidGlassPillModifier: ViewModifier {
             ? accent.opacity(colorScheme == .dark ? 0.55 : 0.40)
             : Color.white.opacity(colorScheme == .dark ? 0.18 : 0.45)
 
-        if #available(macOS 26.0, *) {
-            content
-                .background {
+        content
+            .background {
+                ZStack {
+                    Capsule().fill(.ultraThinMaterial)
                     if selected {
                         Capsule().fill(accent.opacity(colorScheme == .dark ? 0.24 : 0.16))
+                    } else {
+                        Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.03))
                     }
                 }
-                .glassEffect(.regular, in: Capsule())
-                .overlay {
-                    Capsule()
-                        .strokeBorder(strokeColor, lineWidth: 0.75)
-                        .allowsHitTesting(false)
-                }
-        } else {
-            content
-                .background {
-                    ZStack {
-                        Capsule().fill(.ultraThinMaterial)
-                        if selected {
-                            Capsule().fill(accent.opacity(colorScheme == .dark ? 0.24 : 0.16))
-                        } else {
-                            Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.03))
-                        }
-                    }
-                }
-                .clipShape(Capsule())
-                .overlay {
-                    Capsule()
-                        .strokeBorder(strokeColor, lineWidth: 0.75)
-                        .allowsHitTesting(false)
-                }
-        }
+            }
+            .clipShape(Capsule())
+            .overlay {
+                Capsule()
+                    .strokeBorder(strokeColor, lineWidth: 0.75)
+                    .allowsHitTesting(false)
+            }
     }
 }
 
