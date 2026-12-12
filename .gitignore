@@ -1,0 +1,13 @@
+# SwiftPM build outputs and local app bundles
+.build/
+.swiftpm/
+/build/
+
+# macOS and editor metadata
+.DS_Store
+.vscode/
+*.xcuserstate
+
+# Python runtime artifacts
+__pycache__/
+*.py[cod]

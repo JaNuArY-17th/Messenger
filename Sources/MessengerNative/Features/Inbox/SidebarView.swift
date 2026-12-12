@@ -1,0 +1,308 @@
+import SwiftUI
+
+struct SidebarView: View {
+    @Bindable var store: MessengerStore
+    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @FocusState private var isSearchFocused: Bool
+
+    private var accent: Color {
+        store.accentTheme.color
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Liquid Glass Sidebar Header
+            VStack(spacing: 10) {
+                HStack(alignment: .center, spacing: 8) {
+                    Text(store.selectedFolder.title)
+                        .font(.googleSans(size: 20, weight: .bold))
+                    Spacer()
+                    Button {
+                        store.openNewChat()
+                    } label: {
+                        SolarIcon(name: .penNewSquare, size: 15)
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(Color(nsColor: .systemGray), in: Circle())
+                            .overlay(Circle().fill(.ultraThinMaterial).opacity(liquidGlassEnabled ? 0.28 : 0))
+                    }
+                    .buttonStyle(.plain)
+                    .help("New chat")
+                    .accessibilityLabel("New chat")
+                }
+
+                // Squircle Liquid Glass Search Bar (14pt continuous)
+                HStack(spacing: 7) {
+                    SolarIcon(name: .magnifier, size: 13)
+                        .foregroundStyle(.secondary)
+
+                    TextField("Search Messenger", text: $store.searchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.googleSans(size: 12))
+                        .focused($isSearchFocused)
+                        .onChange(of: store.searchQuery) { _, newValue in
+                            if newValue.trimmingCharacters(in: .whitespaces).count >= 2 {
+                                store.triggerRemoteSearch()
+                            } else if newValue.isEmpty {
+                                store.remoteSearchResults = []
+                                store.triggerRemoteSearch()
+                            }
+                        }
+                        .onSubmit {
+                            store.triggerRemoteSearch()
+                        }
+
+                    if !store.searchQuery.isEmpty {
+                        Button {
+                            store.searchQuery = ""
+                            store.remoteSearchResults = []
+                            store.triggerRemoteSearch()
+                        } label: {
+                            SolarIcon(name: .closeCircle, size: 13)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Button {
+                            store.showQuickSwitcher = true
+                        } label: {
+                            Text("⌘K")
+                                .font(.googleSans(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Quick Switcher (⌘K)")
+                    }
+                }
+                .padding(.horizontal, 11)
+                .liquidGlassSingleLineInput(cornerRadius: 14, isFocused: isSearchFocused, accent: accent)
+
+                // All / Unread Liquid Glass pills
+                HStack(spacing: 7) {
+                    filterPill(title: "All", isSelected: !store.showUnreadOnly) {
+                        store.showUnreadOnly = false
+                    }
+                    filterPill(
+                        title: store.unreadTotalCount > 0 ? "Unread (\(store.unreadTotalCount))" : "Unread",
+                        isSelected: store.showUnreadOnly
+                    ) {
+                        store.showUnreadOnly = true
+                    }
+                    Spacer()
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(height: 0.5)
+                .padding(.horizontal, 14)
+
+            if store.filteredThreads.isEmpty && store.remoteSearchResults.isEmpty {
+                VStack(spacing: 10) {
+                    SolarIcon(name: .chatRoundDots, size: 28)
+                        .foregroundStyle(.secondary)
+                    Text(store.authState == .ready ? "No Conversations" : "Connecting…")
+                        .font(.googleSans(size: 14, weight: .semibold))
+                    Text(store.authState == .ready ? "Try another search or filter." : "Waiting for Messenger session.")
+                        .font(.googleSans(size: 12))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                CustomScrollView {
+                    LazyVStack(spacing: 4) {
+                        // Remote search results from Messenger's [role="listbox"] portal
+                        if !store.searchQuery.isEmpty && !store.remoteSearchResults.isEmpty {
+                            HStack {
+                                Text("MESSENGER RESULTS")
+                                    .font(.googleSans(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.top, 6)
+                            .padding(.bottom, 2)
+
+                            ForEach(store.remoteSearchResults) { result in
+                                RemoteSearchRowView(result: result, accentColor: accent) {
+                                    store.selectRemoteSearchResult(result)
+                                }
+                            }
+                        }
+
+                        ForEach(store.filteredThreads) { thread in
+                            ThreadRowView(
+                                thread: thread,
+                                isSelected: store.selectedThreadID == thread.id,
+                                accentColor: accent,
+                                isCompact: store.bubbleDensity == .compact
+                            )
+                            .onTapGesture {
+                                store.selectThread(thread)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                }
+            }
+        }
+        .onChange(of: store.searchFocusTrigger) { _, _ in
+            isSearchFocused = true
+        }
+    }
+
+    private func filterPill(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.googleSans(size: 11.5, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? accent : .secondary)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5)
+                .liquidGlassPill(selected: isSelected, accent: accent)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct RemoteSearchRowView: View {
+    let result: RemoteSearchResult
+    let accentColor: Color
+    let onTap: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            CachedAvatarView(urlString: result.avatarURL, title: result.title, size: 34)
+            Text(result.title)
+                .font(.googleSans(size: 13, weight: .medium))
+                .lineLimit(1)
+            Spacer()
+            SolarIcon(name: .arrowToTopRight, size: 11)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            isHovering ? Color.primary.opacity(0.06) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .onHover { isHovering = $0 }
+        .onTapGesture(perform: onTap)
+    }
+}
+
+struct ThreadRowView: View {
+    let thread: ThreadItem
+    let isSelected: Bool
+    let accentColor: Color
+    let isCompact: Bool
+
+    @State private var isHovering = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+
+    private var rowShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+    }
+
+    var body: some View {
+        HStack(spacing: 11) {
+            CachedAvatarView(
+                urlString: thread.avatarURL,
+                title: thread.title,
+                size: isCompact ? 36 : 44
+            )
+            .overlay {
+                if liquidGlassEnabled && thread.isUnread {
+                    Circle()
+                        .strokeBorder(accentColor.opacity(0.65), lineWidth: 1.5)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Text(thread.title)
+                        .font(.googleSans(size: isCompact ? 13 : 13.5, weight: thread.isUnread ? .bold : .semibold))
+                        .foregroundStyle(isSelected && !liquidGlassEnabled ? Color.white : Color.primary)
+                        .lineLimit(1)
+
+                    if thread.isE2EE {
+                        SolarIcon(name: .lock, size: 9)
+                            .foregroundStyle(.tertiary)
+                            .help("End-to-end encrypted")
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if !thread.timestampText.isEmpty {
+                        Text(thread.timestampText)
+                            .font(.googleSans(size: 11, weight: thread.isUnread ? .semibold : .regular))
+                            .foregroundStyle(isSelected && !liquidGlassEnabled ? Color.white : (thread.isUnread ? accentColor : .secondary))
+                    }
+                }
+
+                HStack(spacing: 5) {
+                    Text(thread.snippet.isEmpty ? "Tap to open" : thread.snippet)
+                        .font(.googleSans(size: 12, weight: thread.isUnread ? .medium : .regular))
+                        .foregroundStyle(isSelected && !liquidGlassEnabled ? Color.white.opacity(0.84) : (thread.isUnread ? Color.primary : Color.secondary))
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    if thread.isMuted {
+                        SolarIcon(name: .bellOff, size: 10)
+                            .foregroundStyle(.tertiary)
+                            .help("Muted")
+                    }
+
+                    if thread.isUnread {
+                        Circle()
+                            .fill(accentColor)
+                            .frame(width: 9, height: 9)
+                            .shadow(color: accentColor.opacity(0.65), radius: 5, y: 0)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, isCompact ? 6 : 8)
+        .background {
+            if isSelected {
+                rowShape
+                    .fill(liquidGlassEnabled ? accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14) : accentColor)
+                    .overlay {
+                        if liquidGlassEnabled {
+                            rowShape.strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        accentColor.opacity(0.45),
+                                        Color.white.opacity(colorScheme == .dark ? 0.16 : 0.45)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 0.85
+                            )
+                        }
+                    }
+            } else if isHovering {
+                rowShape
+                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.045))
+            }
+        }
+        .contentShape(rowShape)
+        .onHover { isHovering = $0 }
+        .animation(.easeOut(duration: 0.14), value: isSelected)
+    }
+}

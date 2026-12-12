@@ -1,0 +1,155 @@
+import Foundation
+
+/// Pure reconciliation of server DOM rows with the native message window and local sends.
+enum MessageReconciler {
+    static func normalizeMessageText(_ text: String) -> String {
+        text.components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    private static func replacingLocalSendProvenance(
+        of message: ChatMessage,
+        createdAt: Date?,
+        baselineCount: Int?
+    ) -> ChatMessage {
+        ChatMessage(
+            id: message.id,
+            domIndex: message.domIndex,
+            senderName: message.senderName,
+            senderAvatarURL: message.senderAvatarURL,
+            isOutgoing: message.isOutgoing,
+            text: message.text,
+            timestampText: message.timestampText,
+            sectionTimestamp: message.sectionTimestamp,
+            attachments: message.attachments,
+            reactions: message.reactions,
+            replyTo: message.replyTo,
+            deliveryStatus: message.deliveryStatus,
+            seenByAvatars: message.seenByAvatars,
+            isOptimistic: message.isOptimistic,
+            optimisticCreatedAt: createdAt,
+            optimisticBaselineCount: baselineCount
+        )
+    }
+
+    /// Reconciles optimistic locally-sent messages with confirmed DOM messages from Messenger.
+    static func reconcileMessages(existing: [ChatMessage], incoming: [ChatMessage]) -> [ChatMessage] {
+        let now = Date()
+        let recentOptimistic = existing.filter { message in
+            guard message.isOptimistic else { return false }
+            guard let createdAt = message.optimisticCreatedAt else { return true }
+            return now.timeIntervalSince(createdAt) <= 12
+        }
+        let recentConfirmedEchoes = existing.filter { message in
+            guard !message.isOptimistic,
+                  message.optimisticBaselineCount != nil,
+                  let createdAt = message.optimisticCreatedAt else { return false }
+            return now.timeIntervalSince(createdAt) <= 12
+        }
+        let pendingByText = Dictionary(grouping: recentOptimistic, by: { normalizeMessageText($0.text) })
+        let confirmedByText = Dictionary(grouping: recentConfirmedEchoes, by: { normalizeMessageText($0.text) })
+        let localSendsByText = Dictionary(grouping: recentOptimistic + recentConfirmedEchoes, by: { normalizeMessageText($0.text) })
+        var expectedOutgoingCounts = confirmedByText.mapValues { echoes in
+            echoes.compactMap(\.optimisticBaselineCount).map { $0 + 1 }.max() ?? 0
+        }
+        for (key, pending) in pendingByText {
+            let baseline = pending.compactMap(\.optimisticBaselineCount).min() ?? 0
+            expectedOutgoingCounts[key] = max(expectedOutgoingCounts[key, default: 0], baseline + pending.count)
+        }
+
+        // Messenger can expose a just-sent bubble through more than one fallback DOM row.
+        // Keep that count bounded for a short window after optimistic confirmation as well.
+        // Historical identical messages remain untouched once the local-send marker expires.
+        let recentStartIndex = max(0, incoming.count - 10)
+        var acceptedOutgoingCounts: [String: Int] = [:]
+        let reconciledIncoming = incoming.enumerated().compactMap { index, message -> ChatMessage? in
+            guard index >= recentStartIndex, message.isOutgoing else { return message }
+            let key = normalizeMessageText(message.text)
+            guard let expectedCount = expectedOutgoingCounts[key] else { return message }
+            let acceptedCount = acceptedOutgoingCounts[key, default: 0]
+            guard acceptedCount < expectedCount else { return nil }
+            acceptedOutgoingCounts[key] = acceptedCount + 1
+            return message
+        }
+
+        var lastLocalEchoIndex: [String: Int] = [:]
+        for (index, message) in reconciledIncoming.enumerated() where index >= recentStartIndex && message.isOutgoing {
+            let key = normalizeMessageText(message.text)
+            if localSendsByText[key] != nil {
+                lastLocalEchoIndex[key] = index
+            }
+        }
+        let annotatedIncoming = reconciledIncoming.enumerated().map { index, message in
+            let key = normalizeMessageText(message.text)
+            guard message.isOutgoing, let localSends = localSendsByText[key],
+                  let expectedCount = expectedOutgoingCounts[key] else { return message }
+            guard lastLocalEchoIndex[key] == index else {
+                return replacingLocalSendProvenance(of: message, createdAt: nil, baselineCount: nil)
+            }
+            let latestSendAt = localSends.compactMap(\.optimisticCreatedAt).max() ?? now
+            return replacingLocalSendProvenance(
+                of: message,
+                createdAt: latestSendAt,
+                baselineCount: max(0, expectedCount - 1)
+            )
+        }
+
+        let recentIncoming = reconciledIncoming.suffix(10)
+        var incomingCounts: [String: Int] = [:]
+        for msg in recentIncoming where msg.isOutgoing {
+            incomingCounts[normalizeMessageText(msg.text), default: 0] += 1
+        }
+
+        var consumedCounts: [String: Int] = [:]
+        let pendingOptimistic = existing.filter { opt in
+            guard opt.isOptimistic else { return false }
+            if let createdAt = opt.optimisticCreatedAt, now.timeIntervalSince(createdAt) > 12 {
+                return false
+            }
+            let optNormalized = normalizeMessageText(opt.text)
+            let incomingCount = incomingCounts[optNormalized, default: 0]
+            let baseline = opt.optimisticBaselineCount ?? 0
+            let consumed = consumedCounts[optNormalized, default: 0]
+            let requiredCount = max(baseline, consumed) + 1
+            if incomingCount >= requiredCount {
+                consumedCounts[optNormalized] = requiredCount
+                return false
+            }
+            return true
+        }
+        return annotatedIncoming + pendingOptimistic
+    }
+
+    /// Insert each new run next to a shared message and refresh rows already in the cache.
+    static func mergeMessageWindow(existing: [ChatMessage], incoming: [ChatMessage]) -> [ChatMessage] {
+        let confirmed = existing.filter { !$0.isOptimistic }
+        let updates = Dictionary(incoming.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        let existingIDs = Set(confirmed.map(\.id))
+        guard !confirmed.isEmpty else {
+            var seen = Set<String>()
+            return incoming.filter { seen.insert($0.id).inserted }
+        }
+        guard incoming.contains(where: { existingIDs.contains($0.id) }) else { return confirmed }
+
+        var insertBefore: [String: [ChatMessage]] = [:]
+        var insertAfter: [String: [ChatMessage]] = [:]
+        var pending: [ChatMessage] = []
+        var seen = Set<String>()
+        var lastShared: String?
+        for message in incoming where seen.insert(message.id).inserted {
+            if existingIDs.contains(message.id) {
+                if !pending.isEmpty { insertBefore[message.id] = pending }
+                pending.removeAll(keepingCapacity: true)
+                lastShared = message.id
+            } else {
+                pending.append(message)
+            }
+        }
+        if let lastShared, !pending.isEmpty { insertAfter[lastShared] = pending }
+        return confirmed.flatMap { message in
+            (insertBefore[message.id] ?? []) + [updates[message.id] ?? message] + (insertAfter[message.id] ?? [])
+        }
+    }
+
+}
