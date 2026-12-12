@@ -8,12 +8,21 @@ struct ThreadInfoView: View {
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
 
     private enum InfoSection: String, CaseIterable, Identifiable {
-        case chatInfo = "Thông tin về đoạn chat"
-        case customize = "Tùy chỉnh đoạn chat"
-        case mediaAndFiles = "File phương tiện và file"
-        case privacyAndSupport = "Quyền riêng tư và hỗ trợ"
+        case chatInfo
+        case customize
+        case mediaAndFiles
+        case privacyAndSupport
 
         var id: String { rawValue }
+
+        func title(_ l10n: L10n) -> String {
+            switch self {
+            case .chatInfo: l10n.infoChatSection
+            case .customize: l10n.customizeSection
+            case .mediaAndFiles: l10n.mediaSection
+            case .privacyAndSupport: l10n.privacySection
+            }
+        }
     }
 
     private var accent: Color {
@@ -36,7 +45,7 @@ struct ThreadInfoView: View {
         if let sub = store.activeHeader?.subtitle, !sub.isEmpty, sub != "End-to-end encrypted" {
             return sub
         }
-        return store.activeThread?.isMuted == true ? "Đã tắt thông báo" : ""
+        return store.activeThread?.isMuted == true ? store.l10n.mutedBadge : ""
     }
 
     private var sharedImages: [MessageAttachment] {
@@ -70,7 +79,7 @@ struct ThreadInfoView: View {
 
                     if isE2EE {
                         Label {
-                            Text("Được mã hóa đầu cuối")
+                            Text(store.l10n.e2eeBadge)
                         } icon: {
                             SolarIcon(name: .lock, size: 13)
                         }
@@ -88,7 +97,7 @@ struct ThreadInfoView: View {
                 HStack(spacing: 22) {
                     quickActionButton(
                         icon: .userCircle,
-                        label: "Trang cá nhân"
+                        label: store.l10n.profileButton
                     ) {
                         if let href = store.activeHeader?.href,
                            let url = URL(string: "https://www.messenger.com\(href)") {
@@ -98,14 +107,14 @@ struct ThreadInfoView: View {
 
                     quickActionButton(
                         icon: store.activeThread?.isMuted == true ? .bellOff : .bell,
-                        label: store.activeThread?.isMuted == true ? "Bật thông báo" : "Tắt thông báo"
+                        label: store.activeThread?.isMuted == true ? store.l10n.unmuteButton : store.l10n.muteButton
                     ) {
-                        store.engine.forceSync()
+                        store.toggleMuteActiveThread()
                     }
 
                     quickActionButton(
                         icon: .magnifier,
-                        label: "Tìm kiếm"
+                        label: store.l10n.search
                     ) {
                         store.showQuickSwitcher = true
                     }
@@ -167,7 +176,7 @@ struct ThreadInfoView: View {
                 }
             } label: {
                 HStack {
-                    Text(section.rawValue)
+                    Text(section.title(store.l10n))
                         .font(.googleSans(size: 13.5, weight: .semibold))
                         .foregroundStyle(.primary)
                     Spacer()
@@ -221,7 +230,7 @@ struct ThreadInfoView: View {
                                     Circle().strokeBorder(Color.white.opacity(0.4), lineWidth: 0.75)
                                 }
                             }
-                        Text("Chủ đề đoạn chat đang áp dụng")
+                        Text(store.l10n.themeApplied)
                             .font(.googleSans(size: 12, weight: .regular))
                             .foregroundStyle(.secondary)
                     }
@@ -229,13 +238,13 @@ struct ThreadInfoView: View {
                         HStack(spacing: 8) {
                             Text(emoji)
                                 .font(.googleSans(size: 14, weight: .regular))
-                            Text("Biểu tượng cảm xúc nhanh")
+                            Text(store.l10n.quickEmojiLabel)
                                 .font(.googleSans(size: 12, weight: .regular))
                                 .foregroundStyle(.secondary)
                         }
                     }
                 } else {
-                    Text("Sử dụng giao diện mặc định")
+                    Text(store.l10n.defaultThemeLabel)
                         .font(.googleSans(size: 12, weight: .regular))
                         .foregroundStyle(.secondary)
                 }
@@ -243,7 +252,7 @@ struct ThreadInfoView: View {
 
         case .mediaAndFiles:
             if sharedImages.isEmpty && sharedLinks.isEmpty {
-                Text("Chưa có file phương tiện nào trong đoạn chat này.")
+                Text(store.l10n.noSharedMedia)
                     .font(.googleSans(size: 12, weight: .regular))
                     .foregroundStyle(.secondary)
             } else {
@@ -281,7 +290,7 @@ struct ThreadInfoView: View {
                     store.openRestoreMessagesSheet()
                 } label: {
                     Label {
-                        Text("Khôi phục tin nhắn đã mã hóa")
+                        Text(store.l10n.restoreEncrypted)
                     } icon: {
                         SolarIcon(name: .shieldLock, size: 14)
                     }
@@ -294,7 +303,7 @@ struct ThreadInfoView: View {
                     store.engine.forceSync()
                 } label: {
                     Label {
-                        Text("Đồng bộ lại đoạn chat")
+                        Text(store.l10n.resyncChat)
                     } icon: {
                         SolarIcon(name: .refresh, size: 14)
                     }

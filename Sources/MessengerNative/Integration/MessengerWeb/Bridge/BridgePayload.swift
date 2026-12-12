@@ -36,7 +36,7 @@ public struct BridgePayload: Codable, Sendable {
         switch event {
         case .authState:
             missing = authStatus == nil && authPrompt == nil ? "authStatus or authPrompt" : nil
-        case .fileSendState:
+        case .fileSendState, .textSendState:
             missing = fileSendStatus == nil ? "status" : nil
         case .threads:
             missing = threads == nil ? "threads" : nil

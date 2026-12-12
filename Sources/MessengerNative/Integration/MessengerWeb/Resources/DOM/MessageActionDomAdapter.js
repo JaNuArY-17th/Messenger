@@ -9,6 +9,7 @@
       return message ? articles[message.domIndex] : null;
     }
     return articles.find(article =>
+      article.getAttribute("data-message-id") === messageId ||
       article.querySelector(META_SELECTORS.element_data_scope_messages_table)?.getAttribute("data-message-id") === messageId
     ) ?? null;
   }
@@ -17,6 +18,10 @@
   function hoverArticle(messageId, threadId) {
     const article = findMessageArticle(messageId, threadId);
     if (!article) return null;
+
+    try {
+      article.scrollIntoView({ block: "center", behavior: "instant" });
+    } catch (_) {}
 
     const target =
       article.querySelector(META_SELECTORS.element_data_scope_messages_table_dir_auto) ||
@@ -29,11 +34,15 @@
       clientX: rect.left + rect.width / 2,
       clientY: rect.top + rect.height / 2
     };
-    target.dispatchEvent(new PointerEvent("pointerover", opts));
-    target.dispatchEvent(new PointerEvent("pointerenter", opts));
-    target.dispatchEvent(new MouseEvent("mouseover", opts));
-    target.dispatchEvent(new MouseEvent("mouseenter", opts));
-    target.dispatchEvent(new MouseEvent("mousemove", opts));
+    const row = article.closest("[role=\"row\"]");
+    const hoverTargets = [target, article, row].filter((el, idx, arr) => el && arr.indexOf(el) === idx);
+    for (const el of hoverTargets) {
+      el.dispatchEvent(new PointerEvent("pointerover", opts));
+      el.dispatchEvent(new PointerEvent("pointerenter", opts));
+      el.dispatchEvent(new MouseEvent("mouseover", opts));
+      el.dispatchEvent(new MouseEvent("mouseenter", opts));
+      el.dispatchEvent(new MouseEvent("mousemove", opts));
+    }
     return article;
   }
 

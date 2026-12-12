@@ -21,9 +21,12 @@
 
   function scheduleSidebarScan() {
     if (sidebarTimer) clearTimeout(sidebarTimer);
-    sidebarTimer = setTimeout(() => scanNow(false), 110);
+    sidebarTimer = setTimeout(() => scanNow(false), 220);
   }
 
   function startPeriodicScanning() {
-    setInterval(() => scanNow(false), 4000);
+    setInterval(() => {
+      if (document.hidden) return;
+      scanNow(false);
+    }, 4000);
   }

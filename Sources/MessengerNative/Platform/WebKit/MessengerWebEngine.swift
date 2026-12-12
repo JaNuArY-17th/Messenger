@@ -320,9 +320,34 @@ public final class MessengerWebEngine: NSObject {
         webView.evaluateJavaScript(BridgeCommand.selectThread.statement(arguments: [encoded]), completionHandler: nil)
     }
 
-    public func sendText(_ text: String) {
-        guard let encoded = encodeJSONString(text) else { return }
-        webView.evaluateJavaScript(BridgeCommand.sendText.statement(arguments: [encoded]), completionHandler: nil)
+    public func sendText(_ text: String, completion: (@MainActor (Bool) -> Void)? = nil) {
+        guard let encoded = encodeJSONString(text) else {
+            if let completion {
+                Task { @MainActor in completion(false) }
+            }
+            return
+        }
+        webView.evaluateJavaScript(BridgeCommand.sendText.booleanStatement(arguments: [encoded])) { result, error in
+            let ok = (error == nil) && ((result as? Bool) == true)
+            if let completion {
+                Task { @MainActor in completion(ok) }
+            }
+        }
+    }
+
+    public func toggleMuteThread(threadID: String, completion: (@MainActor (Bool) -> Void)? = nil) {
+        guard let encoded = encodeJSONString(threadID) else {
+            if let completion {
+                Task { @MainActor in completion(false) }
+            }
+            return
+        }
+        webView.evaluateJavaScript(BridgeCommand.toggleMuteThread.booleanStatement(arguments: [encoded])) { result, error in
+            let ok = (error == nil) && ((result as? Bool) == true)
+            if let completion {
+                Task { @MainActor in completion(ok) }
+            }
+        }
     }
 
     public func sendQuickReaction() {
@@ -349,12 +374,21 @@ public final class MessengerWebEngine: NSObject {
     }
 
     func replyToMessage(messageID: String, threadID: String) async -> Bool {
-        let result = try? await webView.callAsyncJavaScript(
-            BridgeCommand.replyToMessage.asyncReturn(arguments: ["messageID", "threadID"]),
-            arguments: ["messageID": messageID, "threadID": threadID],
-            in: nil, contentWorld: .page
-        )
-        return result as? Bool == true
+        do {
+            let result = try await webView.callAsyncJavaScript(
+                BridgeCommand.replyToMessage.asyncReturn(arguments: ["messageID", "threadID"]),
+                arguments: ["messageID": messageID, "threadID": threadID],
+                in: nil, contentWorld: .page
+            )
+            let ok = (result as? Bool) == true
+            if !ok {
+                Self.logger.warning("replyToMessage returned false for messageID=\(messageID, privacy: .public)")
+            }
+            return ok
+        } catch {
+            Self.logger.error("replyToMessage failed: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
     }
 
     public func cancelReply() {

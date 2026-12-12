@@ -4,6 +4,7 @@ struct NewChatSheet: View {
     @Bindable var store: MessengerStore
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
     @FocusState private var isSearchFocused: Bool
+    @State private var searchDebounceTask: Task<Void, Never>?
 
     private var accent: Color { store.accentTheme.color }
     private var trimmedQuery: String {
@@ -44,7 +45,17 @@ struct NewChatSheet: View {
                         .font(.googleSans(size: 12))
                         .focused($isSearchFocused)
                         .onChange(of: store.newChatSearchQuery) { _, query in
-                            store.searchNewChatRecipients(query)
+                            searchDebounceTask?.cancel()
+                            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if trimmed.count < 2 {
+                                store.searchNewChatRecipients(query)
+                            } else {
+                                searchDebounceTask = Task {
+                                    try? await Task.sleep(for: .milliseconds(280))
+                                    guard !Task.isCancelled else { return }
+                                    store.searchNewChatRecipients(query)
+                                }
+                            }
                         }
                     if !store.newChatSearchQuery.isEmpty {
                         Button {

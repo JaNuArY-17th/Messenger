@@ -38,9 +38,9 @@ struct ComposerView: View {
                         .frame(width: 3, height: 28)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Replying to \(reply.isOutgoing ? "yourself" : (reply.senderName.isEmpty ? "message" : reply.senderName))")
+                        Text(store.l10n.replyingTo(reply.isOutgoing ? store.l10n.yourself : (reply.senderName.isEmpty ? store.l10n.messageWord : reply.senderName)))
                             .font(.googleSans(size: 12, weight: .semibold))
-                        Text(reply.text.isEmpty ? "Attachment" : reply.text)
+                        Text(reply.text.isEmpty ? store.l10n.attachmentLabel : reply.text)
                             .font(.googleSans(size: 12))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -73,7 +73,8 @@ struct ComposerView: View {
                             .foregroundStyle(accent)
                     }
                     .buttonStyle(.plain)
-                    .help("Đính kèm tệp")
+                    .help(store.l10n.attachFile)
+                    .accessibilityLabel(store.l10n.attachFile)
                     .disabled(store.isSendingFile)
 
                     Button {
@@ -83,7 +84,8 @@ struct ComposerView: View {
                             .foregroundStyle(accent)
                     }
                     .buttonStyle(.plain)
-                    .help("Gửi ảnh")
+                    .help(store.l10n.sendPhoto)
+                    .accessibilityLabel(store.l10n.sendPhoto)
                     .disabled(store.isSendingFile)
                 }
                 .frame(height: composerRowHeight)
@@ -91,7 +93,7 @@ struct ComposerView: View {
                 // Native macOS text input (full Telex/VNI IME + Enter to send + Shift+Enter newline + auto-focus)
                 ZStack(alignment: .leading) {
                     if store.currentDraft.isEmpty {
-                        Text("Tin nhắn")
+                        Text(store.l10n.messagePlaceholder)
                             .font(.googleSans(size: 13.5, weight: .regular))
                             .foregroundStyle(.tertiary)
                             .padding(.leading, 6)
@@ -104,7 +106,7 @@ struct ComposerView: View {
                             set: { store.currentDraft = $0 }
                         ),
                         dynamicHeight: $composerHeight,
-                        placeholder: "Tin nhắn",
+                        placeholder: store.l10n.messagePlaceholder,
                         focusTrigger: store.composerFocusTrigger,
                         onSubmit: {
                             store.sendCurrentDraft()
@@ -134,8 +136,8 @@ struct ComposerView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("Insert emoji")
-                    .accessibilityLabel("Insert emoji")
+                    .help(store.l10n.insertEmoji)
+                    .accessibilityLabel(store.l10n.insertEmoji)
                     .popover(isPresented: $isEmojiPickerPresented, arrowEdge: .bottom) {
                         emojiPicker
                     }
@@ -156,7 +158,8 @@ struct ComposerView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .help("Gửi cảm xúc nhanh")
+                    .help(store.l10n.sendQuickReaction)
+                    .accessibilityLabel(store.l10n.sendQuickReaction)
                     .frame(width: composerRowHeight, height: composerRowHeight)
                 } else {
                     Button {
@@ -166,7 +169,8 @@ struct ComposerView: View {
                             .foregroundStyle(accent)
                     }
                     .buttonStyle(.plain)
-                    .help("Gửi (Return)")
+                    .help(store.l10n.sendShortcut)
+                    .accessibilityLabel(store.l10n.sendShortcut)
                     .frame(width: composerRowHeight, height: composerRowHeight)
                 }
             }
@@ -186,7 +190,7 @@ struct ComposerView: View {
 
     private var emojiPicker: some View {
         EmojiPickerView { emoji in
-            store.currentDraft += emoji
+            NotificationCenter.default.post(name: .composerInsertEmoji, object: emoji)
         }
     }
 
@@ -235,6 +239,7 @@ struct NativeComposerTextView: NSViewRepresentable {
         textView.onSubmit = onSubmit
         textView.onCancel = onCancel
         textView.onPasteImage = onPasteImage
+        context.coordinator.textView = textView
 
         scrollView.documentView = textView
         return scrollView
@@ -243,7 +248,8 @@ struct NativeComposerTextView: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let textView = scrollView.documentView as? ComposerNSTextView else { return }
-        if textView.string != text {
+        context.coordinator.textView = textView
+        if !textView.hasMarkedText(), textView.string != text {
             textView.string = text
         }
         textView.onSubmit = onSubmit
@@ -263,8 +269,31 @@ struct NativeComposerTextView: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: NativeComposerTextView
         var lastFocusTrigger: Int = 0
+        weak var textView: ComposerNSTextView?
+        nonisolated(unsafe) private var emojiObserver: NSObjectProtocol?
+
         init(_ parent: NativeComposerTextView) {
             self.parent = parent
+            super.init()
+            emojiObserver = NotificationCenter.default.addObserver(
+                forName: .composerInsertEmoji,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let emoji = notification.object as? String else { return }
+                Task { @MainActor in
+                    guard let self, let tv = self.textView else { return }
+                    tv.insertText(emoji, replacementRange: tv.selectedRange())
+                    self.parent.text = tv.string
+                    self.recalculateHeight(for: tv, in: tv.enclosingScrollView)
+                }
+            }
+        }
+
+        deinit {
+            if let emojiObserver {
+                NotificationCenter.default.removeObserver(emojiObserver)
+            }
         }
         func textDidChange(_ notification: Notification) {
             guard let tv = notification.object as? NSTextView else { return }
@@ -326,4 +355,8 @@ final class ComposerNSTextView: NSTextView {
         }
         super.paste(sender)
     }
+}
+
+private extension Notification.Name {
+    static let composerInsertEmoji = Notification.Name("MessengerNative.ComposerInsertEmoji")
 }

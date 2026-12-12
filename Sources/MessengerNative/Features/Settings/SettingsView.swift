@@ -15,7 +15,7 @@ struct SettingsView: View {
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Settings")
+                Text(store.l10n.settings)
                     .font(.googleSans(size: 19, weight: .bold))
                     .padding(.horizontal, 12)
                     .padding(.top, 8)
@@ -26,7 +26,7 @@ struct SettingsView: View {
                         selectedSection = section
                     } label: {
                         Label {
-                            Text(section.title)
+                            Text(section.title(store.l10n))
                                 .font(.googleSans(size: 13, weight: selectedSection == section ? .semibold : .medium))
                         } icon: {
                             SolarIcon(name: section.icon, size: 15)
@@ -61,9 +61,9 @@ struct SettingsView: View {
             VStack(spacing: 0) {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(selectedSection.title)
+                        Text(selectedSection.title(store.l10n))
                             .font(.googleSans(size: 18, weight: .bold))
-                        Text(selectedSection.subtitle)
+                        Text(selectedSection.subtitle(store.l10n))
                             .font(.googleSans(size: 11.5))
                             .foregroundStyle(.secondary)
                     }
@@ -110,15 +110,21 @@ struct SettingsView: View {
 
     private var appearanceContent: some View {
         Form {
-            Section("Appearance") {
-                Picker("Color Scheme", selection: $appearanceColorScheme) {
+            Section(store.l10n.appearanceTitle) {
+                Picker(store.l10n.languageLabel, selection: $store.appLanguage) {
+                    ForEach(AppLanguage.allCases) { lang in
+                        Text(lang.title(for: store.appLanguage)).tag(lang)
+                    }
+                }
+
+                Picker(store.l10n.colorSchemeLabel, selection: $appearanceColorScheme) {
                     ForEach(AppearanceColorScheme.allCases) { mode in
                         Text(mode.title).tag(mode.rawValue)
                     }
                 }
                 .pickerStyle(.segmented)
 
-                Toggle("Liquid Glass", isOn: $liquidGlassEnabled)
+                Toggle(store.l10n.liquidGlassLabel, isOn: $liquidGlassEnabled)
 
                 Text(liquidGlassEnabled
                      ? "Translucent materials, highlights and glass edges are enabled throughout the app."
@@ -166,6 +172,13 @@ struct SettingsView: View {
 
     private var engineContent: some View {
         Form {
+            Section(store.l10n.notificationsSection) {
+                Toggle(store.l10n.enableNotificationsLabel, isOn: $store.notificationsEnabled)
+                Text(store.l10n.notificationsHint)
+                    .font(.googleSans(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Headless Native Engine") {
                 Toggle("Ultra-Lite Mode (block hidden fonts, video & image paint)", isOn: $store.ultraLiteMode)
 
@@ -202,11 +215,16 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
     case engine
 
     var id: String { rawValue }
-    var title: String { rawValue.capitalized }
-    var subtitle: String {
+    func title(_ l10n: L10n) -> String {
         switch self {
-        case .appearance: "Color scheme, glass and chat styling"
-        case .engine: "Connection, sync and maintenance"
+        case .appearance: l10n.appearanceTitle
+        case .engine: l10n.engineTitle
+        }
+    }
+    func subtitle(_ l10n: L10n) -> String {
+        switch self {
+        case .appearance: l10n.appearanceSubtitle
+        case .engine: l10n.engineSubtitle
         }
     }
     var icon: SolarIconName {

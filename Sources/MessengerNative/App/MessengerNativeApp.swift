@@ -28,7 +28,7 @@ struct MessengerNativeApp: App {
                 .environment(\.liquidGlassEnabled, liquidGlassEnabled)
                 .preferredColorScheme(preferredColorScheme)
                 .onOpenURL { url in
-                    _ = store.handleIncomingURL(url)
+                    _ = store.stageIncomingURLForConfirmation(url)
                 }
         }
         .handlesExternalEvents(matching: ["import"])

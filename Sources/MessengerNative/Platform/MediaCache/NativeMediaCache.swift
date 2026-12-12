@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ImageIO
 
 @MainActor
 public final class NativeMediaCache {
@@ -10,7 +11,7 @@ public final class NativeMediaCache {
     private let session: URLSession
 
     private init() {
-        cache.countLimit = 200
+        cache.countLimit = 250
         cache.totalCostLimit = 80 * 1024 * 1024 // 80 MB
         let config = URLSessionConfiguration.default
         config.httpCookieStorage = HTTPCookieStorage.shared
@@ -25,15 +26,23 @@ public final class NativeMediaCache {
         }
     }
 
-    public func cachedImage(for urlString: String) -> NSImage? {
-        cache.object(forKey: urlString as NSString)
+    private func cacheKey(for urlString: String, maxPixelSize: CGFloat?) -> String {
+        if let maxPixelSize {
+            return "\(urlString)#px\(Int(maxPixelSize))"
+        }
+        return urlString
     }
 
-    public func loadImage(from urlString: String) async -> NSImage? {
-        if let existing = cache.object(forKey: urlString as NSString) {
+    public func cachedImage(for urlString: String, maxPixelSize: CGFloat? = nil) -> NSImage? {
+        cache.object(forKey: cacheKey(for: urlString, maxPixelSize: maxPixelSize) as NSString)
+    }
+
+    public func loadImage(from urlString: String, maxPixelSize: CGFloat? = nil) async -> NSImage? {
+        let key = cacheKey(for: urlString, maxPixelSize: maxPixelSize)
+        if let existing = cache.object(forKey: key as NSString) {
             return existing
         }
-        if let task = inFlight[urlString] {
+        if let task = inFlight[key] {
             return await task.value
         }
         guard let url = URL(string: urlString) else { return nil }
@@ -44,19 +53,44 @@ public final class NativeMediaCache {
                 var request = URLRequest(url: url)
                 request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", forHTTPHeaderField: "User-Agent")
                 let (data, _) = try await sessionRef.data(for: request)
-                return NSImage(data: data)
+                return Self.decodeImage(from: data, maxPixelSize: maxPixelSize)
             } catch {
                 return nil
             }
         }
-        inFlight[urlString] = task
+        inFlight[key] = task
         let image = await task.value
-        inFlight.removeValue(forKey: urlString)
+        inFlight.removeValue(forKey: key)
 
         if let image {
-            cache.setObject(image, forKey: urlString as NSString)
+            cache.setObject(image, forKey: key as NSString, cost: Self.estimatedCost(of: image))
         }
         return image
+    }
+
+    private nonisolated static func decodeImage(from data: Data, maxPixelSize: CGFloat?) -> NSImage? {
+        if let maxPixelSize, maxPixelSize > 0,
+           let source = CGImageSourceCreateWithData(data as CFData, nil) {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: Int(ceil(maxPixelSize))
+            ]
+            if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+            }
+        }
+        return NSImage(data: data)
+    }
+
+    private nonisolated static func estimatedCost(of image: NSImage) -> Int {
+        if let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            return max(1, cgImage.bytesPerRow * cgImage.height)
+        }
+        let w = max(1, Int(image.size.width))
+        let h = max(1, Int(image.size.height))
+        return w * h * 4
     }
 
     public func clear() {

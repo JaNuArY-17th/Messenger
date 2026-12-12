@@ -1,7 +1,7 @@
 // Scan orchestration and bridge event emission.
   let lastProfileKey = null;
   function scanMessagesOnly(force) {
-    const header = scrapeActiveHeader();
+    const header = scrapeActiveHeader(force);
     if (header) {
       const hKey = JSON.stringify(header);
       if (force || hKey !== lastHeaderKey) {
@@ -95,7 +95,7 @@
 
     const profile = scrapeProfile();
     const profileKey = JSON.stringify(profile);
-    if (force || profileKey !== lastProfileKey) {
+    if (profile && (force || profileKey !== lastProfileKey)) {
       lastProfileKey = profileKey;
       post({ type: "profile", profile });
     }

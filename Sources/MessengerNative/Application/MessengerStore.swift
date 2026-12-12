@@ -79,12 +79,14 @@ public final class MessengerStore {
     public var replyingToMessage: ChatMessage?
     public private(set) var isSendingFile = false
     public var fileSendErrorMessage: String?
+    private var pendingFileQueue: [(data: Data, filename: String, mimeType: String)] = []
     public var isOtherTyping: Bool = false
     private var pendingThreadSwitchID: String?
     private var pendingThreadSwitchAt: Date?
     private var historyRequest: UUID?
     private(set) var historyLoadNeedsRetry = false
     private var isNewChatSearchActive = false
+    public private(set) var groupingByThread: [String: [MessageGroupInfo]] = [:]
 
     // UI state
     public var searchQuery: String = ""
@@ -94,20 +96,53 @@ public final class MessengerStore {
     public var showNewChatSheet: Bool = false
     public var newChatSearchQuery: String = ""
     public var previewImageURL: String?
+    public var pendingCookieImportRaw: String?
     public var unreadTotalCount: Int = 0
     public var metrics: EngineMetrics = .empty
     public var composerFocusTrigger: Int = 0
     public var searchFocusTrigger: Int = 0
 
+    private enum PrefKey {
+        static let accentTheme = "messenger.pref.accentTheme"
+        static let bubbleDensity = "messenger.pref.bubbleDensity"
+        static let messageFontSize = "messenger.pref.messageFontSize"
+        static let bubbleCornerRadius = "messenger.pref.bubbleCornerRadius"
+        static let ultraLiteMode = "messenger.pref.ultraLiteMode"
+        static let appLanguage = "messenger.pref.appLanguage"
+        static let notificationsEnabled = "messenger.pref.notificationsEnabled"
+    }
+
     // Customizable Native Preferences
-    public var accentTheme: AccentTheme = .messengerBlue
-    public var bubbleDensity: BubbleDensity = .comfortable
-    public var messageFontSize: Double = 14.0
-    public var bubbleCornerRadius: Double = 18.0
-    public var ultraLiteMode: Bool = true {
+    public var accentTheme: AccentTheme {
+        didSet { UserDefaults.standard.set(accentTheme.rawValue, forKey: PrefKey.accentTheme) }
+    }
+    public var bubbleDensity: BubbleDensity {
+        didSet { UserDefaults.standard.set(bubbleDensity.rawValue, forKey: PrefKey.bubbleDensity) }
+    }
+    public var messageFontSize: Double {
+        didSet { UserDefaults.standard.set(messageFontSize, forKey: PrefKey.messageFontSize) }
+    }
+    public var bubbleCornerRadius: Double {
+        didSet { UserDefaults.standard.set(bubbleCornerRadius, forKey: PrefKey.bubbleCornerRadius) }
+    }
+    public var ultraLiteMode: Bool {
         didSet {
+            UserDefaults.standard.set(ultraLiteMode, forKey: PrefKey.ultraLiteMode)
             engine.setUltraLite(ultraLiteMode)
         }
+    }
+    public var appLanguage: AppLanguage {
+        didSet { UserDefaults.standard.set(appLanguage.rawValue, forKey: PrefKey.appLanguage) }
+    }
+    public var notificationsEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(notificationsEnabled, forKey: PrefKey.notificationsEnabled)
+            NotificationManager.shared.isEnabled = notificationsEnabled
+        }
+    }
+
+    public var l10n: L10n {
+        L10n(language: appLanguage)
     }
 
     public var filteredThreads: [ThreadItem] {
@@ -125,6 +160,14 @@ public final class MessengerStore {
     public var activeMessages: [ChatMessage] {
         guard let tid = selectedThreadID ?? activeHeader?.threadId else { return [] }
         return messagesByThread[tid] ?? []
+    }
+
+    public var activeMessageGrouping: [MessageGroupInfo] {
+        guard let tid = selectedThreadID ?? activeHeader?.threadId else { return [] }
+        if let cached = groupingByThread[tid], cached.count == (messagesByThread[tid]?.count ?? 0) {
+            return cached
+        }
+        return MessageGrouping.compute(for: messagesByThread[tid] ?? [])
     }
 
     public var activeThread: ThreadItem? {
@@ -151,6 +194,29 @@ public final class MessengerStore {
     public init(engine: MessengerWebEngine = MessengerWebEngine(), autoStart: Bool = true) {
         self.engine = engine
 
+        let defaults = UserDefaults.standard
+        self.accentTheme = defaults.string(forKey: PrefKey.accentTheme).flatMap(AccentTheme.init(rawValue:)) ?? .messengerBlue
+        self.bubbleDensity = defaults.string(forKey: PrefKey.bubbleDensity).flatMap(BubbleDensity.init(rawValue:)) ?? .comfortable
+        let savedFontSize = defaults.double(forKey: PrefKey.messageFontSize)
+        self.messageFontSize = savedFontSize > 0 ? savedFontSize : 14.0
+        let savedRadius = defaults.double(forKey: PrefKey.bubbleCornerRadius)
+        self.bubbleCornerRadius = savedRadius > 0 ? savedRadius : 18.0
+        self.ultraLiteMode = defaults.object(forKey: PrefKey.ultraLiteMode) as? Bool ?? true
+        self.appLanguage = defaults.string(forKey: PrefKey.appLanguage).flatMap(AppLanguage.init(rawValue:)) ?? .system
+        self.notificationsEnabled = defaults.object(forKey: PrefKey.notificationsEnabled) as? Bool ?? true
+
+        engine.setUltraLite(ultraLiteMode)
+        NotificationManager.shared.isEnabled = notificationsEnabled
+        NotificationManager.shared.onOpenThread = { [weak self] threadId in
+            guard let self else { return }
+            if let thread = self.threads.first(where: { $0.id == threadId }) {
+                self.selectThread(thread)
+            } else {
+                self.selectedThreadID = threadId
+                self.engine.selectThread(href: "/t/\(threadId)/")
+            }
+        }
+
         engine.onPayload = { [weak self] payload in
             self?.handleBridgePayload(payload)
         }
@@ -171,11 +237,19 @@ public final class MessengerStore {
             case "submitted":
                 isSendingFile = false
                 fileSendErrorMessage = nil
+                drainNextQueuedFile()
             case "failed":
                 isSendingFile = false
                 fileSendErrorMessage = payload.error ?? "Messenger could not send the attachment."
+                drainNextQueuedFile()
             default:
                 break
+            }
+
+        case .textSendState:
+            if payload.fileSendStatus == "failed" {
+                let tid = selectedThreadID ?? activeHeader?.threadId ?? "active"
+                markLatestOptimisticAsFailed(in: tid)
             }
 
         case .authState:
@@ -290,8 +364,11 @@ public final class MessengerStore {
             if let incoming = payload.messages,
                let tid = payload.activeHeader?.threadId {
                 let existing = messagesByThread[tid] ?? []
-                let confirmed = MessageReconciler.mergeMessageWindow(existing: existing, incoming: incoming)
-                messagesByThread[tid] = MessageReconciler.reconcileMessages(existing: existing, incoming: confirmed)
+                let failed = existing.filter { $0.id.hasPrefix("failed_") }
+                let nonFailed = existing.filter { !$0.id.hasPrefix("failed_") }
+                let confirmed = MessageReconciler.mergeMessageWindow(existing: nonFailed, incoming: incoming)
+                let reconciled = MessageReconciler.reconcileMessages(existing: nonFailed, incoming: confirmed) + failed
+                setMessages(reconciled, for: tid)
             }
 
         case .searchResults:
@@ -303,7 +380,10 @@ public final class MessengerStore {
             }
 
         case .profile:
-            messengerProfile = payload.profile
+            if let profile = payload.profile,
+               !profile.name.isEmpty || profile.avatarURL != nil || profile.username != nil || profile.nickname != nil {
+                messengerProfile = profile
+            }
 
         case .typing:
             isOtherTyping = payload.isTyping ?? false
@@ -338,9 +418,9 @@ public final class MessengerStore {
     }
 
     private func notifyIfNewUnread(oldThreads: [ThreadItem], newThreads: [ThreadItem]) {
-        guard !oldThreads.isEmpty else { return }
-        let oldByID = Dictionary(uniqueKeysWithValues: oldThreads.map { ($0.id, $0) })
-        for thread in newThreads where thread.isUnread {
+        guard notificationsEnabled, !oldThreads.isEmpty else { return }
+        let oldByID = Dictionary(oldThreads.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for thread in newThreads where thread.isUnread && !thread.isMuted {
             let prev = oldByID[thread.id]
             if prev == nil || !prev!.isUnread || prev!.snippet != thread.snippet {
                 if thread.id != selectedThreadID || !NSApp.isActive {
@@ -486,16 +566,45 @@ public final class MessengerStore {
 
     @discardableResult
     public func handleIncomingURL(_ url: URL) -> Bool {
+        guard let decoded = Self.extractValidatedCookiePayload(from: url) else {
+            return false
+        }
+        return importSessionCookies(rawInput: decoded)
+    }
+
+    @discardableResult
+    public func stageIncomingURLForConfirmation(_ url: URL) -> Bool {
+        guard let decoded = Self.extractValidatedCookiePayload(from: url) else {
+            return false
+        }
+        pendingCookieImportRaw = decoded
+        return true
+    }
+
+    private static func extractValidatedCookiePayload(from url: URL) -> String? {
         guard url.scheme?.lowercased() == "messengernative",
               url.host?.lowercased() == "import",
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let rawData = components.queryItems?.first(where: { $0.name == "data" })?.value,
               !rawData.isEmpty else {
-            return false
+            return nil
         }
 
-        let decoded = Self.decodeBase64URL(rawData) ?? rawData
-        return importSessionCookies(rawInput: decoded)
+        let decoded = decodeBase64URL(rawData) ?? rawData
+        let parsed = MessengerWebEngine.parseSessionCookies(from: decoded)
+        let hasCUser = parsed.contains { $0.name == "c_user" && !$0.value.isEmpty }
+        let hasXs = parsed.contains { $0.name == "xs" && !$0.value.isEmpty }
+        return (hasCUser && hasXs) ? decoded : nil
+    }
+
+    public func confirmPendingCookieImport() {
+        guard let raw = pendingCookieImportRaw else { return }
+        pendingCookieImportRaw = nil
+        _ = importSessionCookies(rawInput: raw)
+    }
+
+    public func cancelPendingCookieImport() {
+        pendingCookieImportRaw = nil
     }
 
     private static func decodeBase64URL(_ input: String) -> String? {
@@ -530,28 +639,7 @@ public final class MessengerStore {
 
         Task { [weak self] in
             let result = await Task.detached(priority: .userInitiated) { () -> (Int32, String, String) in
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-                process.arguments = ["python3", scriptURL.path, mode, "--print-only"]
-
-                let stdoutPipe = Pipe()
-                let stderrPipe = Pipe()
-                process.standardOutput = stdoutPipe
-                process.standardError = stderrPipe
-
-                do {
-                    try process.run()
-                } catch {
-                    return (-1, "", error.localizedDescription)
-                }
-
-                let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-                let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-
-                let outStr = String(data: outData, encoding: .utf8) ?? ""
-                let errStr = String(data: errData, encoding: .utf8) ?? ""
-                return (process.terminationStatus, outStr, errStr)
+                Self.runCookieGrabberProcess(scriptURL: scriptURL, mode: mode)
             }.value
 
             guard let self else { return }
@@ -572,6 +660,50 @@ public final class MessengerStore {
                     : trimmedErr
             }
         }
+    }
+
+    private nonisolated static func runCookieGrabberProcess(scriptURL: URL, mode: String) -> (Int32, String, String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["python3", scriptURL.path, mode, "--print-only"]
+
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
+
+        do {
+            try process.run()
+        } catch {
+            return (-1, "", error.localizedDescription)
+        }
+
+        final class DataBox: @unchecked Sendable {
+            var data = Data()
+        }
+        let outBox = DataBox()
+        let errBox = DataBox()
+        let outHandle = stdoutPipe.fileHandleForReading
+        let errHandle = stderrPipe.fileHandleForReading
+        let group = DispatchGroup()
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            outBox.data = outHandle.readDataToEndOfFile()
+            group.leave()
+        }
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            errBox.data = errHandle.readDataToEndOfFile()
+            group.leave()
+        }
+
+        process.waitUntilExit()
+        group.wait()
+
+        let outStr = String(data: outBox.data, encoding: .utf8) ?? ""
+        let errStr = String(data: errBox.data, encoding: .utf8) ?? ""
+        return (process.terminationStatus, outStr, errStr)
     }
 
     private static func locateCookieGrabberScript() -> URL? {
@@ -621,18 +753,56 @@ public final class MessengerStore {
 
     public func switchFolder(_ folder: InboxFolder) {
         selectedFolder = folder
+        pendingThreadSwitchID = nil
+        pendingThreadSwitchAt = nil
         engine.switchFolder(folder)
+    }
+
+    private func setMessages(_ messages: [ChatMessage], for threadID: String) {
+        messagesByThread[threadID] = messages
+        groupingByThread[threadID] = MessageGrouping.compute(for: messages)
+    }
+
+    private func markMessageAsFailed(id messageID: String, in threadID: String) {
+        guard var list = messagesByThread[threadID],
+              let idx = list.firstIndex(where: { $0.id == messageID && $0.isOptimistic }) else { return }
+        let old = list[idx]
+        list[idx] = ChatMessage(
+            id: "failed_\(old.id)",
+            domIndex: old.domIndex,
+            senderName: old.senderName,
+            senderAvatarURL: old.senderAvatarURL,
+            isOutgoing: true,
+            text: old.text,
+            timestampText: old.timestampText,
+            sectionTimestamp: old.sectionTimestamp,
+            attachments: old.attachments,
+            reactions: old.reactions,
+            replyTo: old.replyTo,
+            deliveryStatus: "Failed",
+            seenByAvatars: old.seenByAvatars,
+            isOptimistic: false
+        )
+        setMessages(list, for: threadID)
+    }
+
+    private func markLatestOptimisticAsFailed(in threadID: String) {
+        guard let opt = (messagesByThread[threadID] ?? []).last(where: { $0.isOptimistic }) else { return }
+        markMessageAsFailed(id: opt.id, in: threadID)
     }
 
     public func sendCurrentDraft() {
         let text = currentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        sendTextMessage(text, clearDraft: true)
+    }
 
+    private func sendTextMessage(_ text: String, clearDraft: Bool) {
         let tid = selectedThreadID ?? activeHeader?.threadId ?? "active"
         let existingMessages = messagesByThread[tid] ?? []
         let normalized = MessageReconciler.normalizeMessageText(text)
         let confirmedMatches = existingMessages
-            .filter { !$0.isOptimistic }
+            .filter { !$0.isOptimistic && !$0.id.hasPrefix("failed_") }
             .suffix(10)
             .filter { $0.isOutgoing && MessageReconciler.normalizeMessageText($0.text) == normalized }
             .count
@@ -643,8 +813,9 @@ public final class MessengerStore {
         let replyPreview: ReplyPreview? = replyingToMessage.map {
             ReplyPreview(senderName: $0.isOutgoing ? "You" : $0.senderName, snippet: $0.text)
         }
+        let optID = "opt_\(UUID().uuidString)"
         let optimistic = ChatMessage(
-            id: "opt_\(UUID().uuidString)",
+            id: optID,
             domIndex: existingMessages.count,
             senderName: "You",
             isOutgoing: true,
@@ -656,10 +827,41 @@ public final class MessengerStore {
             optimisticCreatedAt: Date(),
             optimisticBaselineCount: baselineCount
         )
-        messagesByThread[tid, default: []].append(optimistic)
-        currentDraft = ""
-        replyingToMessage = nil
-        engine.sendText(text)
+        setMessages(existingMessages + [optimistic], for: tid)
+        if clearDraft {
+            currentDraft = ""
+            replyingToMessage = nil
+        }
+
+        engine.sendText(text) { [weak self] accepted in
+            guard let self else { return }
+            if !accepted {
+                self.markMessageAsFailed(id: optID, in: tid)
+            }
+        }
+
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(12))
+            guard !Task.isCancelled else { return }
+            self?.markMessageAsFailed(id: optID, in: tid)
+        }
+    }
+
+    public func retryFailedMessage(_ message: ChatMessage) {
+        deleteFailedMessage(message)
+        sendTextMessage(message.text, clearDraft: false)
+    }
+
+    public func deleteFailedMessage(_ message: ChatMessage) {
+        let tid = selectedThreadID ?? activeHeader?.threadId ?? "active"
+        guard var list = messagesByThread[tid] else { return }
+        list.removeAll { $0.id == message.id }
+        setMessages(list, for: tid)
+    }
+
+    public func toggleMuteActiveThread() {
+        guard let tid = selectedThreadID ?? activeHeader?.threadId else { return }
+        engine.toggleMuteThread(threadID: tid)
     }
 
     public func sendQuickReaction() {
@@ -676,14 +878,24 @@ public final class MessengerStore {
     }
 
     public func sendFile(data: Data, filename: String, mimeType: String) {
-        guard !isSendingFile else { return }
+        if isSendingFile {
+            pendingFileQueue.append((data: data, filename: filename, mimeType: mimeType))
+            return
+        }
         isSendingFile = true
         fileSendErrorMessage = nil
         engine.sendFile(data: data, filename: filename, mimeType: mimeType) { [weak self] started in
             guard let self, !started else { return }
             isSendingFile = false
             fileSendErrorMessage = "Messenger could not prepare the attachment."
+            drainNextQueuedFile()
         }
+    }
+
+    private func drainNextQueuedFile() {
+        guard !isSendingFile, !pendingFileQueue.isEmpty else { return }
+        let next = pendingFileQueue.removeFirst()
+        sendFile(data: next.data, filename: next.filename, mimeType: next.mimeType)
     }
 
     private func mimeType(for url: URL) -> String {

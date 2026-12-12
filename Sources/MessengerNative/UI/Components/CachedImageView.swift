@@ -9,6 +9,7 @@ struct CachedAvatarView: View {
     @State private var image: NSImage?
 
     var body: some View {
+        let pixelTarget = size * 2
         Group {
             if let image {
                 Image(nsImage: image)
@@ -37,11 +38,11 @@ struct CachedAvatarView: View {
                 image = nil
                 return
             }
-            if let cached = NativeMediaCache.shared.cachedImage(for: urlString) {
+            if let cached = NativeMediaCache.shared.cachedImage(for: urlString, maxPixelSize: pixelTarget) {
                 image = cached
                 return
             }
-            image = await NativeMediaCache.shared.loadImage(from: urlString)
+            image = await NativeMediaCache.shared.loadImage(from: urlString, maxPixelSize: pixelTarget)
         }
     }
 
@@ -60,12 +61,13 @@ struct CachedPhotoView: View {
     @State private var image: NSImage?
 
     var body: some View {
+        let pixelTarget: CGFloat? = maxWidth < 800 ? maxWidth * 2 : nil
         Group {
             if let image {
                 Image(nsImage: image)
                     .resizable()
                     .scaledToFit()
-                    .frame(maxWidth: maxWidth, maxHeight: 280)
+                    .frame(maxWidth: maxWidth, maxHeight: maxWidth >= 800 ? 640 : 280)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .onTapGesture(perform: onTap)
             } else {
@@ -77,6 +79,32 @@ struct CachedPhotoView: View {
                     }
             }
         }
+        .task(id: urlString) {
+            if let cached = NativeMediaCache.shared.cachedImage(for: urlString, maxPixelSize: pixelTarget) {
+                image = cached
+                return
+            }
+            image = await NativeMediaCache.shared.loadImage(from: urlString, maxPixelSize: pixelTarget)
+        }
+    }
+}
+
+struct CachedBackdropImageView: View {
+    let urlString: String
+    let opacity: Double
+
+    @State private var image: NSImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .opacity(opacity)
+            }
+        }
+        .allowsHitTesting(false)
         .task(id: urlString) {
             if let cached = NativeMediaCache.shared.cachedImage(for: urlString) {
                 image = cached

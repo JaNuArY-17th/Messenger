@@ -7,7 +7,7 @@
 
   function emitMetrics(threadCount, messageCount) {
     const now = Date.now();
-    if (now - lastMetricsAt < 3000) return;
+    if (now - lastMetricsAt < 15000) return;
     lastMetricsAt = now;
     post({
       type: "metrics",

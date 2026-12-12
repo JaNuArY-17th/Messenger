@@ -4,6 +4,7 @@ struct SidebarView: View {
     @Bindable var store: MessengerStore
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
     @FocusState private var isSearchFocused: Bool
+    @State private var searchDebounceTask: Task<Void, Never>?
 
     private var accent: Color {
         store.accentTheme.color
@@ -14,7 +15,7 @@ struct SidebarView: View {
             // Liquid Glass Sidebar Header
             VStack(spacing: 10) {
                 HStack(alignment: .center, spacing: 8) {
-                    Text(store.selectedFolder.title)
+                    Text(store.l10n.folderTitle(store.selectedFolder))
                         .font(.googleSans(size: 20, weight: .bold))
                     Spacer()
                     Button {
@@ -27,8 +28,8 @@ struct SidebarView: View {
                             .overlay(Circle().fill(.ultraThinMaterial).opacity(liquidGlassEnabled ? 0.28 : 0))
                     }
                     .buttonStyle(.plain)
-                    .help("New chat")
-                    .accessibilityLabel("New chat")
+                    .help(store.l10n.newChat)
+                    .accessibilityLabel(store.l10n.newChat)
                 }
 
                 // Squircle Liquid Glass Search Bar (14pt continuous)
@@ -36,24 +37,32 @@ struct SidebarView: View {
                     SolarIcon(name: .magnifier, size: 13)
                         .foregroundStyle(.secondary)
 
-                    TextField("Search Messenger", text: $store.searchQuery)
+                    TextField(store.l10n.searchMessenger, text: $store.searchQuery)
                         .textFieldStyle(.plain)
                         .font(.googleSans(size: 12))
                         .focused($isSearchFocused)
                         .onChange(of: store.searchQuery) { _, newValue in
-                            if newValue.trimmingCharacters(in: .whitespaces).count >= 2 {
-                                store.triggerRemoteSearch()
+                            searchDebounceTask?.cancel()
+                            let trimmed = newValue.trimmingCharacters(in: .whitespaces)
+                            if trimmed.count >= 2 {
+                                searchDebounceTask = Task {
+                                    try? await Task.sleep(for: .milliseconds(280))
+                                    guard !Task.isCancelled else { return }
+                                    store.triggerRemoteSearch()
+                                }
                             } else if newValue.isEmpty {
                                 store.remoteSearchResults = []
                                 store.triggerRemoteSearch()
                             }
                         }
                         .onSubmit {
+                            searchDebounceTask?.cancel()
                             store.triggerRemoteSearch()
                         }
 
                     if !store.searchQuery.isEmpty {
                         Button {
+                            searchDebounceTask?.cancel()
                             store.searchQuery = ""
                             store.remoteSearchResults = []
                             store.triggerRemoteSearch()
@@ -62,6 +71,7 @@ struct SidebarView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(store.l10n.close)
                     } else {
                         Button {
                             store.showQuickSwitcher = true
@@ -82,11 +92,11 @@ struct SidebarView: View {
 
                 // All / Unread Liquid Glass pills
                 HStack(spacing: 7) {
-                    filterPill(title: "All", isSelected: !store.showUnreadOnly) {
+                    filterPill(title: store.l10n.filterAll, isSelected: !store.showUnreadOnly) {
                         store.showUnreadOnly = false
                     }
                     filterPill(
-                        title: store.unreadTotalCount > 0 ? "Unread (\(store.unreadTotalCount))" : "Unread",
+                        title: store.l10n.filterUnread(store.unreadTotalCount),
                         isSelected: store.showUnreadOnly
                     ) {
                         store.showUnreadOnly = true
@@ -107,9 +117,9 @@ struct SidebarView: View {
                 VStack(spacing: 10) {
                     SolarIcon(name: .chatRoundDots, size: 28)
                         .foregroundStyle(.secondary)
-                    Text(store.authState == .ready ? "No Conversations" : "Connecting…")
+                    Text(store.authState == .ready ? store.l10n.noConversations : store.l10n.connecting)
                         .font(.googleSans(size: 14, weight: .semibold))
-                    Text(store.authState == .ready ? "Try another search or filter." : "Waiting for Messenger session.")
+                    Text(store.authState == .ready ? store.l10n.tryAnotherFilter : store.l10n.waitingSession)
                         .font(.googleSans(size: 12))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -122,7 +132,7 @@ struct SidebarView: View {
                         // Remote search results from Messenger's [role="listbox"] portal
                         if !store.searchQuery.isEmpty && !store.remoteSearchResults.isEmpty {
                             HStack {
-                                Text("MESSENGER RESULTS")
+                                Text(store.l10n.remoteResultsHeader)
                                     .font(.googleSans(size: 10.5, weight: .semibold))
                                     .foregroundStyle(.secondary)
                                 Spacer()
@@ -143,10 +153,29 @@ struct SidebarView: View {
                                 thread: thread,
                                 isSelected: store.selectedThreadID == thread.id,
                                 accentColor: accent,
-                                isCompact: store.bubbleDensity == .compact
+                                isCompact: store.bubbleDensity == .compact,
+                                tapToOpenText: store.l10n.tapToOpen
                             )
                             .onTapGesture {
                                 store.selectThread(thread)
+                            }
+                            .contextMenu {
+                                Button {
+                                    store.selectThread(thread)
+                                    store.toggleMuteActiveThread()
+                                } label: {
+                                    Label(
+                                        thread.isMuted ? store.l10n.unmuteButton : store.l10n.muteButton,
+                                        systemImage: thread.isMuted ? "bell" : "bell.slash"
+                                    )
+                                }
+                                if let url = URL(string: "https://www.messenger.com\(thread.href)") {
+                                    Button {
+                                        NSWorkspace.shared.open(url)
+                                    } label: {
+                                        Label("Messenger Web", systemImage: "safari")
+                                    }
+                                }
                             }
                         }
                     }
@@ -207,6 +236,7 @@ struct ThreadRowView: View {
     let isSelected: Bool
     let accentColor: Color
     let isCompact: Bool
+    var tapToOpenText: String = "Tap to open"
 
     @State private var isHovering = false
     @Environment(\.colorScheme) private var colorScheme
@@ -253,7 +283,7 @@ struct ThreadRowView: View {
                 }
 
                 HStack(spacing: 5) {
-                    Text(thread.snippet.isEmpty ? "Tap to open" : thread.snippet)
+                    Text(thread.snippet.isEmpty ? tapToOpenText : thread.snippet)
                         .font(.googleSans(size: 12, weight: thread.isUnread ? .medium : .regular))
                         .foregroundStyle(isSelected && !liquidGlassEnabled ? Color.white.opacity(0.84) : (thread.isUnread ? Color.primary : Color.secondary))
                         .lineLimit(1)
@@ -280,7 +310,7 @@ struct ThreadRowView: View {
         .background {
             if isSelected {
                 rowShape
-                    .fill(liquidGlassEnabled ? accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14) : accentColor)
+                    .fill(liquidGlassEnabled ? accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14) : accentColor.opacity(colorScheme == .dark ? 0.18 : 0.12))
                     .overlay {
                         if liquidGlassEnabled {
                             rowShape.strokeBorder(

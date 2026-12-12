@@ -46,7 +46,7 @@ struct ChatView: View {
                     VStack(spacing: 10) {
                         SolarIcon(name: .fileSend, size: 30)
                             .foregroundStyle(accent)
-                        Text("Drop file to send")
+                        Text(store.l10n.dropFileToSend)
                             .font(.googleSans(size: 15, weight: .semibold))
                     }
                     .padding(.horizontal, 24)
@@ -88,17 +88,11 @@ struct ChatView: View {
                         endPoint: .bottom
                     )
                 }
-                if let urlString = theme.backgroundImageURL,
-                   let url = URL(string: urlString) {
-                    AsyncImage(url: url) { phase in
-                        if case .success(let image) = phase {
-                            image
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                                .opacity(liquidGlassEnabled ? 0.90 : 1)
-                        }
-                    }
-                    .allowsHitTesting(false)
+                if let urlString = theme.backgroundImageURL {
+                    CachedBackdropImageView(
+                        urlString: urlString,
+                        opacity: liquidGlassEnabled ? 0.90 : 1
+                    )
                 }
                 if theme.resolvedBackgroundColor == nil,
                    theme.resolvedBackgroundGradientColors.isEmpty,
@@ -148,7 +142,7 @@ struct ChatView: View {
                     .lineLimit(1)
 
                 if store.isOtherTyping {
-                    Text("Đang nhập…")
+                    Text(store.l10n.typingIndicator)
                         .font(.googleSans(size: 11, weight: .semibold))
                         .foregroundStyle(accent)
                 } else if let subtitle = store.activeHeader?.subtitle,
@@ -172,7 +166,8 @@ struct ChatView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .help("Gọi thoại")
+                .help(store.l10n.audioCall)
+                .accessibilityLabel(store.l10n.audioCall)
 
                 Button {
                     store.startCall(video: true)
@@ -183,7 +178,8 @@ struct ChatView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .help("Gọi video")
+                .help(store.l10n.videoCall)
+                .accessibilityLabel(store.l10n.videoCall)
 
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) {
@@ -201,7 +197,8 @@ struct ChatView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .help("Thông tin về cuộc trò chuyện")
+                .help(store.l10n.threadInfoHelp)
+                .accessibilityLabel(store.l10n.threadInfoHelp)
             }
         }
         .padding(.horizontal, 16)
@@ -256,89 +253,120 @@ struct ChatView: View {
         let headerTitle = store.activeHeader?.title ?? store.activeThread?.title ?? ""
         let headerAvatar = store.activeHeader?.avatarURL ?? store.activeThread?.avatarURL
 
-        return ScrollViewReader { proxy in
-            CustomScrollView(onUserScrollOffsetChange: { offset, maxOffset in
-                guard !messages.isEmpty else { return }
-                isNearLatest = maxOffset - offset <= 96
-                if offset <= 72 && maxOffset > 72 {
+        return GeometryReader { viewportGeo in
+            let maxBubbleWidth = max(220, min((viewportGeo.size.width - 32) * 0.52, 560))
+
+            ScrollViewReader { proxy in
+                CustomScrollView(onUserScrollOffsetChange: { offset, maxOffset in
+                    guard !messages.isEmpty else { return }
+                    isNearLatest = maxOffset - offset <= 96
+                    if offset <= 72 && maxOffset > 72 {
+                        store.loadOlderMessages()
+                    }
+                }, onScrollTowardHistory: {
                     store.loadOlderMessages()
-                }
-            }, onScrollTowardHistory: {
-                store.loadOlderMessages()
-            }) {
-                LazyVStack(spacing: 0) {
-                    if !messages.isEmpty {
-                        Group {
-                            if store.isLoadingOlderMessages {
-                                ProgressView().controlSize(.small)
-                            } else if store.historyLoadNeedsRetry {
-                                Button("Thử tải tin nhắn cũ") { store.loadOlderMessages() }
-                                    .buttonStyle(.plain)
-                                    .font(.googleSans(size: 12))
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                Color.clear.accessibilityHidden(true)
+                }) {
+                    LazyVStack(spacing: 0) {
+                        if !messages.isEmpty {
+                            Group {
+                                if store.isLoadingOlderMessages {
+                                    ProgressView().controlSize(.small)
+                                } else if store.historyLoadNeedsRetry {
+                                    Button(store.l10n.retryLoadOlder) { store.loadOlderMessages() }
+                                        .buttonStyle(.plain)
+                                        .font(.googleSans(size: 12))
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Color.clear.accessibilityHidden(true)
+                                }
                             }
+                            .frame(height: 24)
                         }
-                        .frame(height: 24)
-                    }
 
-                    let grouping = MessageGrouping.compute(for: messages)
-                    ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
-                        let item = grouping[idx]
+                        let grouping = store.activeMessageGrouping
+                        ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
+                            let item = idx < grouping.count ? grouping[idx] : MessageGroupInfo(position: .single, samePrev: false, sameNext: false)
 
-                        MessageBubbleView(
-                            message: msg,
-                            groupPosition: item.position,
-                            showSenderLabel: !item.samePrev,
-                            topSpacing: idx == 0 ? 0 : (item.samePrev ? 2 : 10),
-                            incomingAvatarURL: headerAvatar,
-                            incomingTitle: headerTitle,
-                            accentColor: accent,
-                            chatTheme: store.activeChatTheme,
-                            fontSize: store.messageFontSize,
-                            cornerRadius: max(store.bubbleCornerRadius, 14),
-                            isCompact: store.bubbleDensity == .compact,
-                            onReply: { store.startReply(to: msg) },
-                            onReact: { emoji in store.react(to: msg, emoji: emoji) },
-                            onPreviewImage: { url in store.previewImageURL = url }
-                        )
-                        .id(msg.id)
-                    }
+                            MessageBubbleView(
+                                message: msg,
+                                groupPosition: item.position,
+                                showSenderLabel: !item.samePrev,
+                                topSpacing: idx == 0 ? 0 : (item.samePrev ? 2 : 10),
+                                maxBubbleWidth: maxBubbleWidth,
+                                incomingAvatarURL: headerAvatar,
+                                incomingTitle: headerTitle,
+                                accentColor: accent,
+                                chatTheme: store.activeChatTheme,
+                                fontSize: store.messageFontSize,
+                                cornerRadius: max(store.bubbleCornerRadius, 14),
+                                isCompact: store.bubbleDensity == .compact,
+                                l10n: store.l10n,
+                                onReply: { store.startReply(to: msg) },
+                                onReact: { emoji in store.react(to: msg, emoji: emoji) },
+                                onPreviewImage: { url in store.previewImageURL = url },
+                                onRetry: msg.id.hasPrefix("failed_") ? { store.retryFailedMessage(msg) } : nil,
+                                onDelete: msg.id.hasPrefix("failed_") ? { store.deleteFailedMessage(msg) } : nil
+                            )
+                            .id(msg.id)
+                        }
 
-                    if store.isOtherTyping {
-                        TypingIndicatorBubble(avatarURL: headerAvatar, title: headerTitle, accent: accent)
-                            .id("typing_indicator")
+                        if store.isOtherTyping {
+                            TypingIndicatorBubble(avatarURL: headerAvatar, title: headerTitle, accent: accent)
+                                .id("typing_indicator")
+                        }
+                        Color.clear
+                            .frame(height: 1)
+                            .id("chat_bottom")
                     }
-                    Color.clear
-                        .frame(height: 1)
-                        .id("chat_bottom")
+                    .scrollTargetLayout()
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
                 }
-                .scrollTargetLayout()
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-            }
-            .scrollPosition(id: $visibleMessageID, anchor: .top)
-            .onAppear {
-                scrollToLatest(using: proxy)
-            }
-            .onChange(of: store.selectedThreadID) { _, _ in
-                isNearLatest = true
-                scrollToLatest(using: proxy)
-            }
-            .onChange(of: messages.last?.id) { _, _ in
-                if isNearLatest {
+                .scrollPosition(id: $visibleMessageID, anchor: .top)
+                .onAppear {
                     scrollToLatest(using: proxy)
                 }
-            }
-            .onChange(of: store.activeHeader?.threadId) { _, _ in
-                isNearLatest = true
-                scrollToLatest(using: proxy)
-            }
-            .onChange(of: store.isOtherTyping) { _, typing in
-                if typing && isNearLatest {
+                .onChange(of: store.selectedThreadID) { _, _ in
+                    isNearLatest = true
                     scrollToLatest(using: proxy)
+                }
+                .onChange(of: messages.last?.id) { _, _ in
+                    if isNearLatest {
+                        scrollToLatest(using: proxy)
+                    }
+                }
+                .onChange(of: store.activeHeader?.threadId) { _, _ in
+                    isNearLatest = true
+                    scrollToLatest(using: proxy)
+                }
+                .onChange(of: store.isOtherTyping) { _, typing in
+                    if typing && isNearLatest {
+                        scrollToLatest(using: proxy)
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if !isNearLatest && !messages.isEmpty {
+                        Button {
+                            isNearLatest = true
+                            scrollToLatest(using: proxy)
+                        } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 34, height: 34)
+                                .background(
+                                    colorScheme == .dark ? Color(white: 0.26) : Color(white: 0.92),
+                                    in: Circle()
+                                )
+                                .shadow(color: Color.black.opacity(0.22), radius: 8, y: 3)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.bottom, 12)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .help(store.l10n.scrollToLatest)
+                        .accessibilityLabel(store.l10n.scrollToLatest)
+                    }
                 }
             }
         }

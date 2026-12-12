@@ -5,6 +5,7 @@
       let touchedOther = false;
       for (const mutation of mutations) {
         const target = mutation.target.nodeType === Node.ELEMENT_NODE ? mutation.target : mutation.target.parentElement;
+        if (isIgnoredMutation(target)) continue;
         if (isMessageLogMutation(target)) touchedLog = true;
         else touchedOther = true;
       }

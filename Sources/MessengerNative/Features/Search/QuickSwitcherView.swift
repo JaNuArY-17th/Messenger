@@ -3,6 +3,7 @@ import SwiftUI
 struct QuickSwitcherView: View {
     @Bindable var store: MessengerStore
     @State private var query = ""
+    @State private var selectedIndex = 0
     @FocusState private var isFocused: Bool
 
     private var accent: Color {
@@ -30,11 +31,15 @@ struct QuickSwitcherView: View {
                         .textFieldStyle(.plain)
                         .font(.googleSans(size: 12))
                         .focused($isFocused)
+                        .onChange(of: query) { _, _ in
+                            selectedIndex = 0
+                        }
                         .onSubmit {
-                            if let first = matches.first {
-                                store.selectThread(first)
-                                store.showQuickSwitcher = false
-                            }
+                            let list = matches
+                            guard !list.isEmpty else { return }
+                            let idx = min(max(0, selectedIndex), list.count - 1)
+                            store.selectThread(list[idx])
+                            store.showQuickSwitcher = false
                         }
 
                     Button("Esc") {
@@ -59,8 +64,8 @@ struct QuickSwitcherView: View {
                                 .foregroundStyle(.secondary)
                                 .padding(.vertical, 32)
                         } else {
-                            ForEach(matches) { thread in
-                                QuickSwitcherRow(thread: thread, accent: accent) {
+                            ForEach(Array(matches.enumerated()), id: \.element.id) { idx, thread in
+                                QuickSwitcherRow(thread: thread, isHighlighted: idx == selectedIndex, accent: accent) {
                                     store.selectThread(thread)
                                     store.showQuickSwitcher = false
                                 }
@@ -75,7 +80,16 @@ struct QuickSwitcherView: View {
             .padding(12)
         }
         .frame(width: 468)
+        .onKeyPress(.upArrow) {
+            if selectedIndex > 0 { selectedIndex -= 1 }
+            return .handled
+        }
+        .onKeyPress(.downArrow) {
+            if selectedIndex + 1 < matches.count { selectedIndex += 1 }
+            return .handled
+        }
         .onAppear {
+            selectedIndex = 0
             isFocused = true
         }
     }
@@ -83,6 +97,7 @@ struct QuickSwitcherView: View {
 
 private struct QuickSwitcherRow: View {
     let thread: ThreadItem
+    var isHighlighted: Bool = false
     let accent: Color
     let onSelect: () -> Void
 
@@ -114,7 +129,12 @@ private struct QuickSwitcherRow: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(isHovering ? (liquidGlassEnabled ? Color.primary.opacity(0.07) : Color(nsColor: .controlBackgroundColor)) : Color.clear, in: shape)
+        .background(
+            (isHighlighted || isHovering)
+                ? (liquidGlassEnabled ? accent.opacity(isHighlighted ? 0.16 : 0.08) : Color(nsColor: .controlBackgroundColor))
+                : Color.clear,
+            in: shape
+        )
         .contentShape(shape)
         .onHover { isHovering = $0 }
         .onTapGesture(perform: onSelect)

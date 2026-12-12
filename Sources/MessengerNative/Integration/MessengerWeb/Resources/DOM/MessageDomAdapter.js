@@ -1,5 +1,21 @@
 // DOM reads for active conversation, messages, and history scroll ownership.
-  function scrapeActiveHeader() {
+  let cachedThemeThreadId = null;
+  let cachedThemeValue = null;
+  let cachedThemeAt = 0;
+
+  function getCachedChatTheme(main, threadId, force) {
+    const now = Date.now();
+    if (!force && threadId && threadId === cachedThemeThreadId && (now - cachedThemeAt) < 10000) {
+      return cachedThemeValue;
+    }
+    const theme = scrapeChatTheme(main);
+    cachedThemeThreadId = threadId;
+    cachedThemeValue = theme;
+    cachedThemeAt = now;
+    return theme;
+  }
+
+  function scrapeActiveHeader(forceTheme) {
     const main = document.querySelector(META_SELECTORS.main);
     if (!main) return null;
 
@@ -40,7 +56,7 @@
       subtitle: href.includes("/e2ee/") ? "End-to-end encrypted" : "",
       avatarURL,
       isE2EE: href.includes("/e2ee/"),
-      theme: scrapeChatTheme(main)
+      theme: getCachedChatTheme(main, threadId, !!forceTheme)
     };
   }
 

@@ -51,7 +51,7 @@ struct NavigationRailView: View {
                     }
 
                 if isExpanded {
-                    Text(folder.title)
+                    Text(store.l10n.folderTitle(folder))
                         .font(.googleSans(size: 14, weight: selected ? .semibold : .medium))
                         .lineLimit(1)
                     Spacer(minLength: 4)
@@ -78,8 +78,8 @@ struct NavigationRailView: View {
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
-        .help(folder.title)
-        .accessibilityLabel(folder.title)
+        .help(store.l10n.folderTitle(folder))
+        .accessibilityLabel(store.l10n.folderTitle(folder))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -92,9 +92,18 @@ struct NavigationRailView: View {
                         Text(profileName)
                             .font(.googleSans(size: 12.5, weight: .semibold))
                             .lineLimit(1)
-                        Text("Account")
-                            .font(.googleSans(size: 11, weight: .regular))
-                            .foregroundStyle(.secondary)
+                        if let username = store.messengerProfile?.username, !username.isEmpty {
+                            Text(username)
+                                .font(.googleSans(size: 11, weight: .regular))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        if let nickname = store.messengerProfile?.nickname, !nickname.isEmpty {
+                            Text(nickname)
+                                .font(.googleSans(size: 10, weight: .regular))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
                     }
                     Spacer(minLength: 0)
                     collapseButton
@@ -116,7 +125,8 @@ struct NavigationRailView: View {
             isProfileMenuPresented.toggle()
         } label: {
             Group {
-                if let profile = store.messengerProfile, !profile.name.isEmpty || profile.avatarURL != nil {
+                if let profile = store.messengerProfile,
+                   !profile.name.isEmpty || profile.avatarURL != nil || profile.username != nil || profile.nickname != nil {
                     CachedAvatarView(urlString: profile.avatarURL, title: profile.name, size: size)
                 } else {
                     SolarIcon(name: .userCircle, size: size)
@@ -135,16 +145,23 @@ struct NavigationRailView: View {
                     Text(profileName)
                         .font(.googleSans(size: 13, weight: .semibold))
                         .lineLimit(1)
-                    Text("Messenger account")
-                        .font(.googleSans(size: 11))
-                        .foregroundStyle(.secondary)
+                    if let username = store.messengerProfile?.username, !username.isEmpty {
+                        Text(username)
+                            .font(.googleSans(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    if let nickname = store.messengerProfile?.nickname, !nickname.isEmpty {
+                        Text(nickname)
+                            .font(.googleSans(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 Button {
                     isProfileMenuPresented = false
                     onOpenSettings()
                 } label: {
-                    Label("Settings", systemImage: "gearshape")
+                    Label(store.l10n.settings, systemImage: "gearshape")
                         .font(.googleSans(size: 12, weight: .medium))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -156,7 +173,7 @@ struct NavigationRailView: View {
                     isProfileMenuPresented = false
                     store.engine.clearSessionData()
                 } label: {
-                    Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
+                    Label(store.l10n.signOut, systemImage: "rectangle.portrait.and.arrow.right")
                         .font(.googleSans(size: 12, weight: .medium))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }

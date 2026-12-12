@@ -9,6 +9,7 @@ public enum BridgeEvent: String, Codable, Sendable {
     case metrics
     case profile
     case searchResults
+    case textSendState
     case threads
     case typing
 }
@@ -63,9 +64,13 @@ public struct RemoteSearchResult: Identifiable, Codable, Hashable, Sendable {
 public struct MessengerProfile: Codable, Equatable, Sendable {
     public let name: String
     public let avatarURL: String?
+    public let username: String?
+    public let nickname: String?
 
-    public init(name: String, avatarURL: String? = nil) {
+    public init(name: String, avatarURL: String? = nil, username: String? = nil, nickname: String? = nil) {
         self.name = name
         self.avatarURL = avatarURL
+        self.username = username
+        self.nickname = nickname
     }
 }

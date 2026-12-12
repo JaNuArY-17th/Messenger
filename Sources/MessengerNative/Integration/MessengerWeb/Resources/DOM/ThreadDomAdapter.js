@@ -100,7 +100,10 @@
     const controls = Array.from(nav.querySelectorAll(META_SELECTORS.button_or_role_button_or_link));
     const accountControl = controls.find((el) => {
       const label = cleanText((el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || ""));
-      return /account|profile|tài khoản|hồ sơ/i.test(label);
+      return /account|profile|tài khoản|hồ sơ/i.test(label) && el.querySelector(META_SELECTORS.img);
+    }) || controls.find((el) => {
+      const img = el.querySelector(META_SELECTORS.img);
+      return img && (img.getAttribute("alt") || "").trim().length > 0;
     });
     const avatar = accountControl?.querySelector(META_SELECTORS.img) || null;
     const label = cleanText(
@@ -112,6 +115,51 @@
       .replace(/\b(your|account|profile|tài khoản|hồ sơ)\b/gi, "")
       .replace(/[,:·]+/g, " ")
       .trim();
-    if (!name && !avatar) return null;
-    return { name, avatarURL: avatar?.getAttribute("src") || null };
+
+    const usernameFromHref = (href) => {
+      if (!href) return null;
+      try {
+        const url = new URL(href, location.href);
+        if (!/(^|\.)facebook\.com$/i.test(url.hostname)) return null;
+        const id = url.searchParams.get("id");
+        if (id && /^\d+$/.test(id)) return id;
+        const parts = url.pathname.split("/").filter(Boolean);
+        const reserved = /^(profile\.php|settings|help|messages|groups|watch|marketplace|events|friends|photo\.php|people)$/i;
+        const candidate = parts[0];
+        return candidate && !reserved.test(candidate) && !/^\d+$/.test(candidate) ? candidate : null;
+      } catch (_) {
+        return null;
+      }
+    };
+
+    let username = null;
+    const usernameNode = accountControl?.querySelector('[data-username], [data-user-id], a[href*="facebook.com/"]');
+    if (usernameNode) {
+      const explicit = usernameNode.getAttribute("data-username") || usernameNode.getAttribute("data-user-id");
+      username = explicit || usernameFromHref(usernameNode.getAttribute("href"));
+    }
+    if (!username) {
+      const profileLink = Array.from(nav.querySelectorAll('a[href*="facebook.com/"]'))
+        .map((link) => usernameFromHref(link.getAttribute("href")))
+        .find(Boolean);
+      username = profileLink || null;
+    }
+    if (!username) {
+      const explicit = accountControl?.getAttribute("data-username") || accountControl?.getAttribute("data-user-id");
+      username = explicit || null;
+    }
+
+    let nickname = accountControl?.getAttribute("data-other-name") || accountControl?.getAttribute("data-nickname") || null;
+    const nicknameLabel = Array.from(nav.querySelectorAll("[data-other-name], [data-nickname], [aria-label], [title]"))
+      .find((el) => /other name|nickname|tên khác|biệt danh/i.test(
+        cleanText((el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || ""))
+      ) || el.hasAttribute("data-other-name") || el.hasAttribute("data-nickname"));
+    if (!nickname && nicknameLabel) {
+      nickname = cleanText(nicknameLabel.getAttribute("data-other-name") || nicknameLabel.getAttribute("data-nickname") || nicknameLabel.getAttribute("data-value") || nicknameLabel.textContent || "");
+      nickname = nickname.replace(/^(?:other name|nickname|tên khác|biệt danh)\s*[:：-]?\s*/i, "").trim();
+      if (!nickname || /^(?:other name|nickname|tên khác|biệt danh)$/i.test(nickname)) nickname = null;
+    }
+
+    if (!name && !avatar && !username && !nickname) return null;
+    return { name, avatarURL: avatar?.getAttribute("src") || null, username, nickname };
   }

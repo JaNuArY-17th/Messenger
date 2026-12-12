@@ -3,6 +3,39 @@ import XCTest
 @testable import MessengerNative
 
 final class BridgeDecodingTests: XCTestCase {
+    func testDecodeProfileMetadataAndLegacyProfilePayload() throws {
+        let fullJSON = """
+        {
+          "type": "profile",
+          "profile": {
+            "name": "Long",
+            "avatarURL": "https://example.com/avatar.jpg",
+            "username": "NHL0000L",
+            "nickname": "Long Nguyễn"
+          }
+        }
+        """.data(using: .utf8)!
+
+        let fullPayload = try JSONDecoder().decode(BridgePayload.self, from: fullJSON)
+        let fullProfile = try XCTUnwrap(fullPayload.profile)
+        XCTAssertEqual(fullProfile.name, "Long")
+        XCTAssertEqual(fullProfile.avatarURL, "https://example.com/avatar.jpg")
+        XCTAssertEqual(fullProfile.username, "NHL0000L")
+        XCTAssertEqual(fullProfile.nickname, "Long Nguyễn")
+
+        let legacyJSON = """
+        {
+          "type": "profile",
+          "profile": { "name": "Long", "avatarURL": null }
+        }
+        """.data(using: .utf8)!
+        let legacyPayload = try JSONDecoder().decode(BridgePayload.self, from: legacyJSON)
+        let legacyProfile = try XCTUnwrap(legacyPayload.profile)
+        XCTAssertEqual(legacyProfile.name, "Long")
+        XCTAssertNil(legacyProfile.username)
+        XCTAssertNil(legacyProfile.nickname)
+    }
+
     func testDecodeThreadsPayload() throws {
         let json = """
         {

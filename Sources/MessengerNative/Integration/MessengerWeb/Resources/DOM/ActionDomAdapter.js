@@ -529,27 +529,43 @@
       return requestId;
     },
 
-    // Scoped strictly to article toolbar so we NEVER hit inert buttons on other rows
+    // Scoped strictly to article/row toolbar so we NEVER hit inert buttons on other rows
     async replyToMessage(messageId, threadId) {
       const article = hoverArticle(messageId, threadId);
       if (!article) return false;
 
-      await new Promise(resolve => setTimeout(resolve, 80));
-      if (findMessageArticle(messageId, threadId) !== article) return false;
-      const toolbar = article.querySelector(META_SELECTORS.toolbar);
       const replyLabel = /reply|trả lời/i;
-      const findReplyButton = root => Array.from(root.querySelectorAll(META_SELECTORS.button_or_aria_control))
-        .find(button => {
-          const label = `${button.getAttribute("aria-label") || ""} ${button.getAttribute("title") || ""} ${cleanText(button.textContent)}`;
-          return replyLabel.test(label) &&
-            !/replied|original|jump|tin nhắn gốc/i.test(label) &&
-            button.getAttribute("aria-disabled") !== "true" &&
-            !button.closest(META_SELECTORS.inert_contents);
-        });
-      const replyBtn = (toolbar && findReplyButton(toolbar)) || findReplyButton(article);
-      if (!replyBtn) return false;
-      replyBtn.click();
-      return true;
+      const findReplyButton = (root, excludeOtherArticles) => {
+        if (!root) return null;
+        return Array.from(root.querySelectorAll(META_SELECTORS.button_or_aria_control))
+          .find(button => {
+            if (excludeOtherArticles) {
+              const ownerArticle = button.closest(META_SELECTORS.article);
+              if (ownerArticle && ownerArticle !== article) return false;
+            }
+            const label = `${button.getAttribute("aria-label") || ""} ${button.getAttribute("title") || ""} ${cleanText(button.textContent)}`;
+            return replyLabel.test(label) &&
+              !/replied|original|jump|tin nhắn gốc|đã trả lời/i.test(label) &&
+              button.getAttribute("aria-disabled") !== "true" &&
+              !button.closest(META_SELECTORS.inert_contents);
+          }) || null;
+      };
+
+      const row = article.closest("[role=\"row\"]");
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 80));
+        if (!article.isConnected || extractThreadId(location.pathname) !== threadId) return false;
+        const toolbar = article.querySelector(META_SELECTORS.toolbar) || (row && row.querySelector(META_SELECTORS.toolbar));
+        const replyBtn =
+          (toolbar && findReplyButton(toolbar, false)) ||
+          findReplyButton(article, false) ||
+          findReplyButton(row, true);
+        if (replyBtn) {
+          replyBtn.click();
+          return true;
+        }
+      }
+      return false;
     },
 
     // Exact cancel button in sibling banner before composer region
@@ -733,6 +749,79 @@
             btn.click();
             return true;
           }
+        }
+      }
+      return false;
+    },
+
+    toggleMuteThread(threadId) {
+      const clickMuteInScope = (scope) => {
+        if (!scope) return false;
+        const candidates = Array.from(scope.querySelectorAll(META_SELECTORS.button_menuitem));
+        const btn = candidates.find((el) => {
+          if (isVisuallyHidden(el)) return false;
+          const label = cleanText((el.getAttribute("aria-label") || "") + " " + (el.textContent || ""));
+          return /^(tắt thông báo|bật thông báo|mute|unmute|mute notifications|unmute notifications|tắt thông báo về cuộc trò chuyện|bật thông báo về cuộc trò chuyện)/i.test(label);
+        });
+        if (!btn) return false;
+        btn.click();
+
+        setTimeout(() => {
+          const dialog = Array.from(document.querySelectorAll(META_SELECTORS.dialog)).find((d) => !isVisuallyHidden(d));
+          if (dialog) {
+            const radios = Array.from(dialog.querySelectorAll("[role=\"radio\"], input[type=\"radio\"]"));
+            const untilBackOn = radios.find((r) => {
+              const t = cleanText((r.getAttribute("aria-label") || "") + " " + (r.textContent || "") + " " + (r.closest("label")?.textContent || ""));
+              return /cho đến khi|until i turn it back on/i.test(t);
+            });
+            if (untilBackOn) untilBackOn.click();
+
+            const confirmBtn = Array.from(dialog.querySelectorAll(META_SELECTORS.button)).find((b) => {
+              if (isVisuallyHidden(b) || b.disabled) return false;
+              const t = cleanText(b.textContent || b.getAttribute("aria-label") || "");
+              return /^(tắt thông báo|mute|xác nhận|confirm|ok|lưu|save)$/i.test(t);
+            });
+            if (confirmBtn) confirmBtn.click();
+          }
+          setTimeout(() => scanNow(true), 300);
+          setTimeout(() => scanNow(true), 800);
+        }, 180);
+        return true;
+      };
+
+      const main = document.querySelector(META_SELECTORS.main);
+      if (clickMuteInScope(main)) return true;
+
+      const infoBtn = main && Array.from(main.querySelectorAll(META_SELECTORS.button)).find((b) => {
+        const label = cleanText(b.getAttribute("aria-label") || "");
+        return /thông tin|conversation information|details/i.test(label);
+      });
+      if (infoBtn) {
+        infoBtn.click();
+        setTimeout(() => {
+          const updatedMain = document.querySelector(META_SELECTORS.main);
+          clickMuteInScope(updatedMain);
+        }, 250);
+        return true;
+      }
+
+      if (threadId) {
+        const grid = document.querySelector(META_SELECTORS.navigation_grid);
+        const rowLink = grid && Array.from(grid.querySelectorAll(META_SELECTORS.a_href_t)).find((a) =>
+          extractThreadId(a.getAttribute("href") || "") === threadId
+        );
+        const row = rowLink?.closest("[role=\"row\"]") || rowLink?.parentElement;
+        const menuBtn = row && Array.from(row.querySelectorAll(META_SELECTORS.button)).find((b) => {
+          const label = cleanText(b.getAttribute("aria-label") || "");
+          return /menu|tùy chọn|more|actions/i.test(label);
+        });
+        if (menuBtn) {
+          menuBtn.click();
+          setTimeout(() => {
+            const menu = document.querySelector(META_SELECTORS.menu_3);
+            clickMuteInScope(menu || document);
+          }, 180);
+          return true;
         }
       }
       return false;

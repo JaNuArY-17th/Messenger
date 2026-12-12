@@ -82,6 +82,7 @@ struct MessageBubbleView: View {
     let groupPosition: BubbleGroupPosition
     let showSenderLabel: Bool
     var topSpacing: CGFloat = 2
+    var maxBubbleWidth: CGFloat = 420
     let incomingAvatarURL: String?
     let incomingTitle: String
     let accentColor: Color
@@ -89,14 +90,16 @@ struct MessageBubbleView: View {
     let fontSize: Double
     let cornerRadius: Double
     let isCompact: Bool
+    let l10n: L10n
     let onReply: () -> Void
     let onReact: (String) -> Void
     let onPreviewImage: (String) -> Void
+    var onRetry: (() -> Void)? = nil
+    var onDelete: (() -> Void)? = nil
 
     @State private var isHovering = false
     @State private var isHoveringToolbar = false
     @State private var showReactionPicker = false
-    @State private var hoverActionsWidth: CGFloat = 112
     @State private var hoverResetTask: Task<Void, Never>?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
@@ -135,6 +138,10 @@ struct MessageBubbleView: View {
         }
     }
 
+    private var showHoverToolbar: Bool {
+        !message.isOptimistic && !message.id.hasPrefix("failed_") && (isHovering || isHoveringToolbar || showReactionPicker)
+    }
+
     var body: some View {
         VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 2) {
             if let sectionTime = message.sectionTimestamp, !sectionTime.isEmpty {
@@ -149,7 +156,7 @@ struct MessageBubbleView: View {
                 Text(message.senderName)
                     .font(.googleSans(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
-                    .padding(.leading, 38)
+                    .padding(.leading, 34)
                     .padding(.top, 4)
             }
 
@@ -164,18 +171,48 @@ struct MessageBubbleView: View {
                     } else {
                         Color.clear.frame(width: 26, height: 1)
                     }
-                }
-
-                if message.isOutgoing {
-                    Spacer(minLength: 48)
+                } else {
+                    Spacer(minLength: 0)
                 }
 
                 VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 3) {
                     if let reply = message.replyTo {
-                        replyPreview(reply)
+                        CappedWidthLayout(maxWidth: maxBubbleWidth) {
+                            replyPreview(reply)
+                        }
                     }
 
-                    messageBodyContent
+                    HStack(alignment: .center, spacing: 8) {
+                        if message.isOutgoing {
+                            hoverToolbarSlot
+                        }
+
+                        CappedWidthLayout(maxWidth: maxBubbleWidth) {
+                            messageBodyContent
+                        }
+                        .contextMenu {
+                                if !message.text.isEmpty {
+                                    Button {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(message.text, forType: .string)
+                                    } label: {
+                                        Label { Text(l10n.copyText) } icon: { SolarIcon(name: .clipboardCopy, size: 14) }
+                                    }
+                                }
+                                Button(action: onReply) {
+                                    Label { Text(l10n.reply) } icon: { SolarIcon(name: .reply, size: 14) }
+                                }
+                                Menu(l10n.react) {
+                                    ForEach(quickEmojis, id: \.self) { emoji in
+                                        Button(emoji) { onReact(emoji) }
+                                    }
+                                }
+                            }
+
+                        if !message.isOutgoing {
+                            hoverToolbarSlot
+                        }
+                    }
 
                     // Liquid Glass reactions chips
                     if !message.reactions.isEmpty {
@@ -195,7 +232,18 @@ struct MessageBubbleView: View {
                                     }
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 3)
-                                    .liquidGlassPill(accent: accentColor)
+                                    .background(
+                                        Capsule().fill(
+                                            liquidGlassEnabled
+                                                ? Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.08)
+                                                : Color(nsColor: .controlBackgroundColor)
+                                        )
+                                    )
+                                    .overlay {
+                                        if liquidGlassEnabled {
+                                            Capsule().strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.45), lineWidth: 0.7)
+                                        }
+                                    }
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -203,9 +251,33 @@ struct MessageBubbleView: View {
                         .offset(y: -4)
                     }
 
-                    // Delivery status
-                    if let status = message.deliveryStatus, !status.isEmpty {
-                        Text(status)
+                    // Delivery status / Failed retry
+                    if message.id.hasPrefix("failed_") {
+                        HStack(spacing: 8) {
+                            Label {
+                                Text(l10n.failedStatus)
+                            } icon: {
+                                SolarIcon(name: .dangerTriangle, size: 11)
+                            }
+                            .font(.googleSans(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.red)
+
+                            if let onRetry {
+                                Button(l10n.retry, action: onRetry)
+                                    .buttonStyle(.plain)
+                                    .font(.googleSans(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(accentColor)
+                            }
+                            if let onDelete {
+                                Button(l10n.delete, action: onDelete)
+                                    .buttonStyle(.plain)
+                                    .font(.googleSans(size: 10.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.top, 2)
+                    } else if let status = message.deliveryStatus, !status.isEmpty {
+                        Text(message.isOptimistic ? l10n.sendingStatus : status)
                             .font(.googleSans(size: 10.5, weight: .medium))
                             .foregroundStyle(.secondary)
                             .padding(.top, 1)
@@ -231,31 +303,16 @@ struct MessageBubbleView: View {
                         .padding(.top, 2)
                     }
                 }
-                .contextMenu {
-                    if !message.text.isEmpty {
-                        Button {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(message.text, forType: .string)
-                        } label: {
-                            Label { Text("Copy Text") } icon: { SolarIcon(name: .clipboardCopy, size: 14) }
-                        }
-                    }
-                    Button(action: onReply) {
-                        Label { Text("Reply") } icon: { SolarIcon(name: .reply, size: 14) }
-                    }
-                    Menu("React") {
-                        ForEach(quickEmojis, id: \.self) { emoji in
-                            Button(emoji) { onReact(emoji) }
-                        }
-                    }
-                }
 
                 if !message.isOutgoing {
-                    Spacer(minLength: 48)
+                    Spacer(minLength: 0)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: message.isOutgoing ? .trailing : .leading)
         }
         .padding(.top, topSpacing)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
         .onHover { hovering in
             isHovering = hovering
             if hovering {
@@ -264,11 +321,20 @@ struct MessageBubbleView: View {
                 scheduleHoverReset()
             }
         }
-        .onPreferenceChange(HoverActionsWidthPreferenceKey.self) { width in
-            if width > 0, abs(hoverActionsWidth - width) > 1 {
-                hoverActionsWidth = width
+    }
+
+    private var hoverToolbarSlot: some View {
+        hoverActions
+            .opacity(showHoverToolbar ? 1 : 0)
+            .allowsHitTesting(showHoverToolbar)
+            .onHover { hovering in
+                isHoveringToolbar = hovering
+                if hovering {
+                    hoverResetTask?.cancel()
+                } else {
+                    scheduleHoverReset()
+                }
             }
-        }
     }
 
     private func replyPreview(_ reply: ReplyPreview) -> some View {
@@ -289,7 +355,12 @@ struct MessageBubbleView: View {
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 8)
-        .background(liquidGlassEnabled ? AnyShapeStyle(.thinMaterial) : AnyShapeStyle(Color(nsColor: .controlBackgroundColor)), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .background(
+            liquidGlassEnabled
+                ? Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.06)
+                : Color(nsColor: .controlBackgroundColor),
+            in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+        )
         .overlay {
             if liquidGlassEnabled {
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -301,7 +372,7 @@ struct MessageBubbleView: View {
     private var messageBodyContent: some View {
         VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 3) {
             ForEach(message.attachments.filter { $0.kind == "image" }) { attachment in
-                CachedPhotoView(urlString: attachment.url, maxWidth: 280) {
+                CachedPhotoView(urlString: attachment.url, maxWidth: min(280, maxBubbleWidth)) {
                     onPreviewImage(attachment.url)
                 }
                 .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
@@ -322,6 +393,33 @@ struct MessageBubbleView: View {
                 }
             }
 
+            ForEach(message.attachments.filter { $0.kind == "file" }) { file in
+                if let url = URL(string: file.url) {
+                    Link(destination: url) {
+                        HStack(spacing: 6) {
+                            SolarIcon(name: .fileSend, size: 13)
+                            Text(file.title ?? l10n.attachmentLabel)
+                                .lineLimit(1)
+                        }
+                        .font(.googleSans(size: 12, weight: .medium))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(
+                            liquidGlassEnabled
+                                ? Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.06)
+                                : Color(nsColor: .controlBackgroundColor),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                        .overlay {
+                            if liquidGlassEnabled {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.42), lineWidth: 0.75)
+                            }
+                        }
+                    }
+                }
+            }
+
             ForEach(message.attachments.filter { $0.kind == "link" }) { link in
                 if let url = URL(string: link.url) {
                     Link(destination: url) {
@@ -333,7 +431,12 @@ struct MessageBubbleView: View {
                         .font(.googleSans(size: 12, weight: .medium))
                         .padding(.horizontal, 11)
                         .padding(.vertical, 7)
-                        .background(liquidGlassEnabled ? AnyShapeStyle(.thinMaterial) : AnyShapeStyle(Color(nsColor: .controlBackgroundColor)), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .background(
+                            liquidGlassEnabled
+                                ? Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.06)
+                                : Color(nsColor: .controlBackgroundColor),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
                         .overlay {
                             if liquidGlassEnabled {
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -344,28 +447,12 @@ struct MessageBubbleView: View {
                 }
             }
         }
-        .overlay(alignment: message.isOutgoing ? .bottomLeading : .bottomTrailing) {
-            if isHovering || isHoveringToolbar || showReactionPicker {
-                hoverActions
-                    .offset(x: message.isOutgoing ? -(hoverActionsWidth + 8) : (hoverActionsWidth + 8), y: -3)
-                    .onHover { hovering in
-                        isHoveringToolbar = hovering
-                        if hovering {
-                            hoverResetTask?.cancel()
-                        } else {
-                            scheduleHoverReset()
-                        }
-                    }
-            }
-        }
     }
 
     private func scheduleHoverReset() {
         hoverResetTask?.cancel()
         hoverResetTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled, !isHovering, !isHoveringToolbar else { return }
-            showReactionPicker = false
         }
     }
 
@@ -399,6 +486,7 @@ struct MessageBubbleView: View {
     private var textBubble: some View {
         Text(message.text)
             .font(.googleSans(size: fontSize, weight: .regular))
+            .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
             .foregroundStyle(message.isOutgoing ? outgoingTextColor : incomingTextColor)
             .padding(.horizontal, isCompact ? 12 : 14)
@@ -420,13 +508,10 @@ struct MessageBubbleView: View {
                             )
                         )
                 } else {
-                    ZStack {
-                        bubbleShape.fill(.thinMaterial)
-                        if let incomingColor = chatTheme?.resolvedIncomingBubbleColor {
-                            bubbleShape.fill(incomingColor.opacity(0.78))
-                        } else {
-                            bubbleShape.fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.03))
-                        }
+                    if let incomingColor = chatTheme?.resolvedIncomingBubbleColor {
+                        bubbleShape.fill(incomingColor.opacity(0.88))
+                    } else {
+                        bubbleShape.fill(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.065))
                     }
                 }
             }
@@ -467,9 +552,6 @@ struct MessageBubbleView: View {
     private var hoverActions: some View {
         HStack(spacing: 5) {
             if message.isOutgoing {
-                if showReactionPicker {
-                    reactionPickerBar
-                }
                 moreActionButton
                 replyActionButton
                 reactActionButton
@@ -477,19 +559,11 @@ struct MessageBubbleView: View {
                 reactActionButton
                 replyActionButton
                 moreActionButton
-                if showReactionPicker {
-                    reactionPickerBar
-                }
             }
         }
         .fixedSize(horizontal: true, vertical: false)
         .frame(height: actionButtonSize)
-        .background {
-            GeometryReader { geometry in
-                Color.clear.preference(key: HoverActionsWidthPreferenceKey.self, value: geometry.size.width)
-            }
-        }
-        .transition(.opacity)
+        .animation(.easeOut(duration: 0.12), value: showHoverToolbar)
     }
 
     private var reactionPickerBar: some View {
@@ -512,6 +586,10 @@ struct MessageBubbleView: View {
         .shadow(color: liquidGlassEnabled ? .black.opacity(0.14) : .clear, radius: 8, y: 3)
     }
 
+    private var actionButtonBackground: Color {
+        colorScheme == .dark ? Color(white: 0.25) : Color(white: 0.90)
+    }
+
     private var moreActionButton: some View {
         Menu {
             if !message.text.isEmpty {
@@ -519,72 +597,73 @@ struct MessageBubbleView: View {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(message.text, forType: .string)
                 } label: {
-                    Label { Text("Copy Text") } icon: { SolarIcon(name: .clipboardCopy, size: 14) }
+                    Label { Text(l10n.copyText) } icon: { SolarIcon(name: .clipboardCopy, size: 14) }
                 }
             }
             Button(action: onReply) {
-                Label { Text("Reply") } icon: { SolarIcon(name: .reply, size: 14) }
+                Label { Text(l10n.reply) } icon: { SolarIcon(name: .reply, size: 14) }
             }
         } label: {
-            SolarIcon(name: .menuDots, size: 13)
-                .foregroundStyle(.secondary)
+            SolarIcon(name: .menuDots, size: 15)
+                .foregroundStyle(.primary.opacity(0.88))
                 .frame(width: actionButtonSize, height: actionButtonSize)
-                .background(liquidGlassEnabled ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color(nsColor: .controlBackgroundColor)), in: Circle())
-                .overlay {
-                    if liquidGlassEnabled {
-                        Circle()
-                            .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.18 : 0.45), lineWidth: 0.75)
-                    }
-                }
+                .background(actionButtonBackground, in: Circle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .tint(.secondary)
+        .tint(.primary)
         .frame(width: actionButtonSize, height: actionButtonSize)
-        .help("More")
+        .help(l10n.more)
+        .accessibilityLabel(l10n.more)
     }
 
     private var replyActionButton: some View {
         Button(action: onReply) {
-            SolarIcon(name: .reply, size: 13)
-                .foregroundStyle(.secondary)
+            SolarIcon(name: .reply, size: 16.5)
+                .foregroundStyle(.primary.opacity(0.88))
                 .frame(width: actionButtonSize, height: actionButtonSize)
-                .background(liquidGlassEnabled ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color(nsColor: .controlBackgroundColor)), in: Circle())
-                .overlay {
-                    if liquidGlassEnabled {
-                        Circle()
-                            .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.18 : 0.45), lineWidth: 0.75)
-                    }
-                }
+                .background(actionButtonBackground, in: Circle())
         }
         .buttonStyle(.plain)
-        .help("Reply")
+        .help(l10n.reply)
+        .accessibilityLabel(l10n.reply)
     }
 
     private var reactActionButton: some View {
         Button {
             showReactionPicker.toggle()
         } label: {
-            SolarIcon(name: .smileCircle, size: 13.5)
-                .foregroundStyle(.secondary)
+            SolarIcon(name: .smileCircle, size: 17)
+                .foregroundStyle(.primary.opacity(0.88))
                 .frame(width: actionButtonSize, height: actionButtonSize)
-                .background(liquidGlassEnabled ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color(nsColor: .controlBackgroundColor)), in: Circle())
-                .overlay {
-                    if liquidGlassEnabled {
-                        Circle()
-                            .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.18 : 0.45), lineWidth: 0.75)
-                    }
-                }
+                .background(actionButtonBackground, in: Circle())
         }
         .buttonStyle(.plain)
-        .help("React")
+        .help(l10n.react)
+        .accessibilityLabel(l10n.react)
+        .popover(isPresented: $showReactionPicker, arrowEdge: .top) {
+            reactionPickerBar
+                .padding(6)
+        }
     }
 }
 
-private struct HoverActionsWidthPreferenceKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
+private struct CappedWidthLayout: Layout {
+    let maxWidth: CGFloat
 
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let cappedWidth = min(proposal.width ?? maxWidth, maxWidth)
+        return subview.sizeThatFits(ProposedViewSize(width: cappedWidth, height: proposal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        let size = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: bounds.height))
+        subview.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(size)
+        )
     }
 }

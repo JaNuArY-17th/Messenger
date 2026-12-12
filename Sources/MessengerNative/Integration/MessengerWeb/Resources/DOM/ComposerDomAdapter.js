@@ -129,10 +129,9 @@
         }
         // A send button click is already the send action. Retrying with Enter
         // while React is updating the composer can submit the same text twice.
-        if (elapsed >= 220) {
-          setTimeout(() => scanMessagesOnly(true), 150);
-          setTimeout(() => scanMessagesOnly(true), 450);
-          setTimeout(() => scanMessagesOnly(true), 900);
+        if (elapsed >= 1000) {
+          post({ type: "textSendState", status: "failed" });
+          setTimeout(() => scanMessagesOnly(true), 200);
           finishItem();
           return;
         }

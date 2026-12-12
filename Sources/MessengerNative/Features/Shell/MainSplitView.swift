@@ -49,12 +49,20 @@ struct MainSplitView: View {
                                 .zIndex(2)
                         }
 
-                        Group {
+                        ZStack {
                             if !store.isE2EEPinChallengeActive
                                 && (store.selectedThreadID != nil || store.activeHeader != nil) {
                                 ChatView(store: store)
                             } else {
                                 emptyDetailState
+                            }
+
+                            if !store.isE2EEPinChallengeActive,
+                               (store.selectedThreadID != nil || store.activeHeader != nil),
+                               store.previewImageURL != nil {
+                                PhotoViewerOverlay(store: store)
+                                    .transition(.opacity)
+                                    .zIndex(5)
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -124,46 +132,21 @@ struct MainSplitView: View {
         .sheet(isPresented: $store.showRestoreSheet) {
             RestoreMessagesSheet(store: store)
         }
-        .sheet(isPresented: Binding(
-            get: { store.previewImageURL != nil },
-            set: { if !$0 { store.previewImageURL = nil } }
-        )) {
-            if let url = store.previewImageURL {
-                ZStack {
-                    LiquidGlassBackground(accent: store.accentTheme.color)
-
-                    VStack(spacing: 12) {
-                        HStack {
-                            Label {
-                                Text("Photo Preview")
-                            } icon: {
-                                SolarIcon(name: .gallery, size: 14)
-                            }
-                                .font(.googleSans(size: 13.5, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button {
-                                store.previewImageURL = nil
-                            } label: {
-                                SolarIcon(name: .close, size: 12)
-                                    .padding(7)
-                                    .liquidGlassPill(accent: store.accentTheme.color)
-                            }
-                            .buttonStyle(.plain)
-                            .keyboardShortcut(.cancelAction)
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 14)
-
-                        CachedPhotoView(urlString: url, maxWidth: 880) {}
-                            .padding(.horizontal, 18)
-                            .padding(.bottom, 18)
-                    }
-                    .liquidGlassSurface(cornerRadius: 14)
-                    .padding(14)
-                }
-                .frame(minWidth: 520, minHeight: 420)
+        .alert(
+            store.l10n.importConfirmTitle,
+            isPresented: Binding(
+                get: { store.pendingCookieImportRaw != nil },
+                set: { if !$0 { store.cancelPendingCookieImport() } }
+            )
+        ) {
+            Button(store.l10n.importConfirmAction) {
+                store.confirmPendingCookieImport()
             }
+            Button(store.l10n.cancel, role: .cancel) {
+                store.cancelPendingCookieImport()
+            }
+        } message: {
+            Text(store.l10n.importConfirmMessage)
         }
     }
 
@@ -196,7 +179,7 @@ struct MainSplitView: View {
                 .foregroundStyle(store.accentTheme.color)
                 .accessibilityHidden(true)
 
-            Text("Chưa chọn đoạn chat nào")
+            Text(store.l10n.noThreadSelected)
                 .font(.googleSans(size: 20, weight: .bold))
                 .multilineTextAlignment(.center)
         }
