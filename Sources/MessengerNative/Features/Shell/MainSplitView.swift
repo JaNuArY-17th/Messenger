@@ -11,12 +11,6 @@ struct MainSplitView: View {
 
     var body: some View {
         ZStack {
-            // Single invisible offscreen WebEngine host (never displayed to the user)
-            WebEngineHostView(webView: store.engine.webView)
-                .frame(width: 1, height: 1)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-
             if store.authState != .ready {
                 NativeAuthView(store: store)
                     .transition(.opacity)
@@ -131,22 +125,6 @@ struct MainSplitView: View {
         }
         .sheet(isPresented: $store.showRestoreSheet) {
             RestoreMessagesSheet(store: store)
-        }
-        .alert(
-            store.l10n.importConfirmTitle,
-            isPresented: Binding(
-                get: { store.pendingCookieImportRaw != nil },
-                set: { if !$0 { store.cancelPendingCookieImport() } }
-            )
-        ) {
-            Button(store.l10n.importConfirmAction) {
-                store.confirmPendingCookieImport()
-            }
-            Button(store.l10n.cancel, role: .cancel) {
-                store.cancelPendingCookieImport()
-            }
-        } message: {
-            Text(store.l10n.importConfirmMessage)
         }
     }
 

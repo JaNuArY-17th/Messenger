@@ -73,7 +73,7 @@ struct MenuBarContentView: View {
                     Spacer()
 
                     Button {
-                        store.engine.forceSync()
+                        store.forceSync()
                     } label: {
                         SolarIcon(name: .refresh, size: 12)
                             .frame(width: 26, height: 26)

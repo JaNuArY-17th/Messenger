@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct MessengerNativeApp: App {
     @State private var store = MessengerStore()
+    @State private var backendProcess = BackendProcess.shared
     @AppStorage("messenger.appearance.colorScheme") private var appearanceColorScheme = AppearanceColorScheme.system.rawValue
     @AppStorage("messenger.appearance.liquidGlassEnabled") private var liquidGlassEnabled = true
 
@@ -27,11 +28,29 @@ struct MessengerNativeApp: App {
                 .environment(\.font, .googleSans(size: 13))
                 .environment(\.liquidGlassEnabled, liquidGlassEnabled)
                 .preferredColorScheme(preferredColorScheme)
-                .onOpenURL { url in
-                    _ = store.stageIncomingURLForConfirmation(url)
+                .task {
+                    do {
+                        try await backendProcess.start()
+                        if let socketPath = backendProcess.socketPath {
+                            await store.restoreNativeSession(socketPath: socketPath)
+                        }
+                    } catch {
+                        store.authState = .needsAuth(AuthPromptInfo(
+                            stage: "error",
+                            title: "Messenger backend unavailable",
+                            message: "Unlock your macOS login keychain, then try signing in again.",
+                            errorMessage: error.localizedDescription
+                        ))
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    backendProcess.stop()
+                }
+                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+                    // Resume the Messenger connection promptly after macOS wakes.
+                    store.forceSync()
                 }
         }
-        .handlesExternalEvents(matching: ["import"])
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact)
         .defaultSize(width: 1260, height: 760)
@@ -48,7 +67,7 @@ struct MessengerNativeApp: App {
                 .keyboardShortcut("f", modifiers: .command)
 
                 Button("Sync Messages") {
-                    store.engine.forceSync()
+                    store.forceSync()
                 }
                 .keyboardShortcut("r", modifiers: .command)
 

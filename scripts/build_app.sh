@@ -8,6 +8,7 @@ APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
+HELPERS_DIR="$CONTENTS_DIR/Helpers"
 
 echo "==> Building $APP_NAME (release)..."
 cd "$ROOT_DIR"
@@ -19,19 +20,26 @@ SWIFT_BUNDLE="$BIN_PATH/${APP_NAME}_${APP_NAME}.bundle"
 
 echo "==> Assembling $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"
-mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
+mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$HELPERS_DIR"
 
 cp "$EXECUTABLE" "$MACOS_DIR/$APP_NAME"
 chmod +x "$MACOS_DIR/$APP_NAME"
 cp "$ROOT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
 
-# Copy SwiftPM resource bundle + a direct CSS copy for guaranteed lookup.
+echo "==> Building bundled local backend..."
+export GOEXPERIMENT="${GOEXPERIMENT:-jsonv2}"
+(cd "$ROOT_DIR/Backend" && go build -tags sqlite_fts5 -trimpath -ldflags="-s -w" -o "$HELPERS_DIR/MessengerBackend" .)
+chmod +x "$HELPERS_DIR/MessengerBackend"
+"$ROOT_DIR/scripts/copy-go-licenses.sh" "$RESOURCES_DIR/ThirdPartyLicenses"
+"$ROOT_DIR/scripts/package-corresponding-source.sh" "$RESOURCES_DIR"
+
+# Copy the SwiftPM resource bundle.
 if [ -d "$SWIFT_BUNDLE" ]; then
     cp -R "$SWIFT_BUNDLE" "$RESOURCES_DIR/"
 fi
-cp "$ROOT_DIR/Sources/MessengerNative/Integration/MessengerWeb/Resources/strip.css" "$RESOURCES_DIR/strip.css"
-cp "$ROOT_DIR/scripts/grab_messenger_cookies.py" "$RESOURCES_DIR/grab_messenger_cookies.py"
-chmod +x "$RESOURCES_DIR/grab_messenger_cookies.py"
+
+"$ROOT_DIR/scripts/verify_native_bundle.sh" "$APP_BUNDLE"
+"$ROOT_DIR/scripts/smoke_backend_bundle.sh" "$APP_BUNDLE"
 
 # Generate native macOS AppIcon.icns using Swift + iconutil if not present
 ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
@@ -92,10 +100,35 @@ if command -v iconutil >/dev/null 2>&1; then
 fi
 rm -rf "$ICONSET_DIR"
 
-echo "==> Ad-hoc code signing $APP_BUNDLE..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+SIGNING_IDENTITY="${MESSENGER_NATIVE_SIGNING_IDENTITY:-}"
+NOTARY_PROFILE="${MESSENGER_NATIVE_NOTARY_PROFILE:-}"
+
+if [[ -n "$SIGNING_IDENTITY" ]]; then
+    echo "==> Signing helper and app with hardened runtime..."
+    codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$HELPERS_DIR/MessengerBackend"
+    codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$MACOS_DIR/$APP_NAME"
+    codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$APP_BUNDLE"
+else
+    echo "==> Ad-hoc code signing $APP_BUNDLE..."
+    codesign --force --deep --sign - "$APP_BUNDLE"
+fi
 
 echo "==> Verifying bundle..."
-codesign --verify --deep --strict "$APP_BUNDLE"
+codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+
+if [[ -n "$NOTARY_PROFILE" ]]; then
+    if [[ -z "$SIGNING_IDENTITY" ]]; then
+        echo "MESSENGER_NATIVE_NOTARY_PROFILE requires MESSENGER_NATIVE_SIGNING_IDENTITY." >&2
+        exit 1
+    fi
+    NOTARY_ARCHIVE="$BUILD_DIR/$APP_NAME-notarize.zip"
+    echo "==> Submitting $APP_BUNDLE for notarization..."
+    ditto -c -k --keepParent "$APP_BUNDLE" "$NOTARY_ARCHIVE"
+    xcrun notarytool submit "$NOTARY_ARCHIVE" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple "$APP_BUNDLE"
+    xcrun stapler validate "$APP_BUNDLE"
+    rm -f "$NOTARY_ARCHIVE"
+fi
+
 du -sh "$APP_BUNDLE"
 echo "Done! Single app bundle created at: $APP_BUNDLE"

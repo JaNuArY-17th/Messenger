@@ -1,0 +1,106 @@
+import Foundation
+import XCTest
+@testable import MessengerNative
+
+@MainActor
+final class BackendProcessTests: XCTestCase {
+    func testRetryBackoffGrowsToCapAndResetsAfterRecovery() {
+        var backoff = RetryBackoff()
+        XCTAssertEqual((0..<7).map { _ in backoff.nextDelay() }, [1, 2, 4, 8, 16, 30, 30])
+        backoff.reset()
+        XCTAssertEqual(backoff.nextDelay(), 1)
+    }
+
+    func testRestartStopsPreviousHelperAndStartsReplacement() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MessengerBackendProcessTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let helper = root.appendingPathComponent("fake-helper")
+        let launches = root.appendingPathComponent("launches")
+        let script = """
+        #!/bin/sh
+        printf x >> "$(dirname "$0")/launches"
+        dd bs=1 count=32 of=/dev/null 2>/dev/null
+        cat >/dev/null
+        """
+        try Data(script.utf8).write(to: helper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+
+        let process = BackendProcess(
+            helperURL: helper,
+            supportDirectory: root.appendingPathComponent("support", isDirectory: true),
+            databaseKeyProvider: { Data(repeating: 0xA5, count: 32) }
+        )
+        try await process.start()
+        try await waitForLaunchCount(1, at: launches)
+        XCTAssertTrue(process.isRunning)
+
+        try await process.restart()
+        try await waitForLaunchCount(2, at: launches)
+        XCTAssertTrue(process.isRunning)
+
+        process.closeInputPipe()
+        try await waitForExit(process)
+        XCTAssertFalse(process.isRunning, "helper should exit naturally when its parent closes the key pipe")
+    }
+
+    func testStartDoesNotBlockMainActorWhileLoadingDatabaseKey() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MessengerBackendKeychainResponsiveness-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let helper = root.appendingPathComponent("fake-helper")
+        let script = """
+        #!/bin/sh
+        dd bs=1 count=32 of=/dev/null 2>/dev/null
+        cat >/dev/null
+        """
+        try Data(script.utf8).write(to: helper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+
+        let process = BackendProcess(
+            helperURL: helper,
+            supportDirectory: root.appendingPathComponent("support", isDirectory: true),
+            databaseKeyProvider: {
+                Thread.sleep(forTimeInterval: 0.3)
+                return Data(repeating: 0x5A, count: 32)
+            }
+        )
+        defer { process.stop() }
+
+        let startedAt = Date()
+        let startTask = Task { try await process.start() }
+        try await Task.sleep(for: .milliseconds(25))
+        XCTAssertLessThan(Date().timeIntervalSince(startedAt), 0.15, "database Keychain reads must not block the main actor")
+        try await startTask.value
+        XCTAssertTrue(process.isRunning)
+
+        process.closeInputPipe()
+        try await waitForExit(process)
+        XCTAssertFalse(process.isRunning)
+    }
+
+    private func waitForLaunchCount(_ expected: Int, at url: URL) async throws {
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if let contents = try? String(contentsOf: url, encoding: .utf8), contents.count >= expected {
+                return
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let contents = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        XCTFail("fake helper launch count = \(contents.count), expected at least \(expected)")
+    }
+
+    private func waitForExit(_ process: BackendProcess) async throws {
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if !process.isRunning { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("helper did not exit after stdin reached EOF")
+    }
+}

@@ -11,6 +11,7 @@ struct SidebarView: View {
     }
 
     var body: some View {
+        let filteredThreads = store.filteredThreads
         VStack(spacing: 0) {
             // Liquid Glass Sidebar Header
             VStack(spacing: 10) {
@@ -93,13 +94,13 @@ struct SidebarView: View {
                 // All / Unread Liquid Glass pills
                 HStack(spacing: 7) {
                     filterPill(title: store.l10n.filterAll, isSelected: !store.showUnreadOnly) {
-                        store.showUnreadOnly = false
+                        store.setUnreadFilter(false)
                     }
                     filterPill(
                         title: store.l10n.filterUnread(store.unreadTotalCount),
                         isSelected: store.showUnreadOnly
                     ) {
-                        store.showUnreadOnly = true
+                        store.setUnreadFilter(true)
                     }
                     Spacer()
                 }
@@ -113,7 +114,7 @@ struct SidebarView: View {
                 .frame(height: 0.5)
                 .padding(.horizontal, 14)
 
-            if store.filteredThreads.isEmpty && store.remoteSearchResults.isEmpty {
+            if filteredThreads.isEmpty && store.remoteSearchResults.isEmpty {
                 VStack(spacing: 10) {
                     SolarIcon(name: .chatRoundDots, size: 28)
                         .foregroundStyle(.secondary)
@@ -123,13 +124,21 @@ struct SidebarView: View {
                         .font(.googleSans(size: 12))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
+                    if store.hasMoreThreads {
+                        Button(store.l10n.loadMoreConversations) {
+                            store.loadMoreNativeThreads()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.googleSans(size: 12, weight: .semibold))
+                        .foregroundStyle(accent)
+                        .disabled(store.isLoadingMoreThreads)
+                    }
                 }
                 .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 CustomScrollView {
                     LazyVStack(spacing: 4) {
-                        // Remote search results from Messenger's [role="listbox"] portal
                         if !store.searchQuery.isEmpty && !store.remoteSearchResults.isEmpty {
                             HStack {
                                 Text(store.l10n.remoteResultsHeader)
@@ -148,16 +157,23 @@ struct SidebarView: View {
                             }
                         }
 
-                        ForEach(store.filteredThreads) { thread in
+                        ForEach(filteredThreads) { thread in
                             ThreadRowView(
                                 thread: thread,
                                 isSelected: store.selectedThreadID == thread.id,
                                 accentColor: accent,
                                 isCompact: store.bubbleDensity == .compact,
-                                tapToOpenText: store.l10n.tapToOpen
+                                tapToOpenText: store.l10n.tapToOpen,
+                                hasUncertainSend: store.hasUncertainSend(threadID: thread.id),
+                                uncertainSendHelp: store.l10n.uncertainSendBadge
                             )
                             .onTapGesture {
                                 store.selectThread(thread)
+                            }
+                            .onAppear {
+                                if thread.id == filteredThreads.last?.id {
+                                    store.loadMoreNativeThreads()
+                                }
                             }
                             .contextMenu {
                                 Button {
@@ -171,9 +187,10 @@ struct SidebarView: View {
                                 }
                                 if let url = URL(string: "https://www.messenger.com\(thread.href)") {
                                     Button {
-                                        NSWorkspace.shared.open(url)
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(url.absoluteString, forType: .string)
                                     } label: {
-                                        Label("Messenger Web", systemImage: "safari")
+                                        Label(store.l10n.copyMessengerLink, systemImage: "link")
                                     }
                                 }
                             }
@@ -237,6 +254,8 @@ struct ThreadRowView: View {
     let accentColor: Color
     let isCompact: Bool
     var tapToOpenText: String = "Tap to open"
+    var hasUncertainSend: Bool = false
+    var uncertainSendHelp: String = "Send status needs checking"
 
     @State private var isHovering = false
     @Environment(\.colorScheme) private var colorScheme
@@ -271,6 +290,14 @@ struct ThreadRowView: View {
                         SolarIcon(name: .lock, size: 9)
                             .foregroundStyle(.tertiary)
                             .help("End-to-end encrypted")
+                    }
+
+                    if hasUncertainSend {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.orange)
+                            .help(uncertainSendHelp)
+                            .accessibilityLabel(uncertainSendHelp)
                     }
 
                     Spacer(minLength: 4)

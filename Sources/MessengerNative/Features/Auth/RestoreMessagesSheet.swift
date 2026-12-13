@@ -10,7 +10,6 @@ struct RestoreMessagesSheet: View {
     enum RestoreMethod: String, CaseIterable, Identifiable {
         case pin
         case recoveryCode
-        case oneTimeCode
 
         var id: String { rawValue }
 
@@ -18,7 +17,6 @@ struct RestoreMessagesSheet: View {
             switch self {
             case .pin: return "6-Digit PIN"
             case .recoveryCode: return "40-Char Code"
-            case .oneTimeCode: return "One-Time Code"
             }
         }
 
@@ -30,13 +28,11 @@ struct RestoreMessagesSheet: View {
     private enum Field: Hashable {
         case pin
         case recoveryCode
-        case oneTimeCode
     }
 
     @State private var selectedMethod: RestoreMethod = .pin
     @State private var pinCode: String = ""
     @State private var recoveryCode: String = ""
-    @State private var oneTimeCode: String = ""
     @FocusState private var focusedField: Field?
 
     private var accent: Color {
@@ -47,19 +43,16 @@ struct RestoreMessagesSheet: View {
         switch selectedMethod {
         case .pin: return pinCode
         case .recoveryCode: return recoveryCode
-        case .oneTimeCode: return oneTimeCode
         }
     }
 
     private var isSubmitDisabled: Bool {
-        if store.isSubmittingRestore { return true }
+        if store.isSubmittingRestore || store.encryptedHistoryStatus?.available != true || store.encryptedHistoryStatus?.enrolled == true { return true }
         switch selectedMethod {
         case .pin:
             return pinCode.trimmingCharacters(in: .whitespacesAndNewlines).count < 6
         case .recoveryCode:
             return recoveryCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .oneTimeCode:
-            return oneTimeCode.trimmingCharacters(in: .whitespacesAndNewlines).count < 6
         }
     }
 
@@ -70,13 +63,30 @@ struct RestoreMessagesSheet: View {
             VStack(spacing: 18) {
                 header
 
-                methodPicker
+                if let historyStatus = store.encryptedHistoryStatus, !historyStatus.available {
+                    Text("This Messenger account has no secure history backup.")
+                        .font(.googleSans(size: 12.5))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                } else if let historyStatus = store.encryptedHistoryStatus, historyStatus.enrolled {
+                    Text(backfillDescription(historyStatus.backfillState))
+                        .font(.googleSans(size: 12.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                } else {
+                    methodPicker
+                }
 
                 if let error = store.restoreErrorMessage, !error.isEmpty {
                     errorBanner(error)
                 }
 
-                inputSection
+                if store.encryptedHistoryStatus?.available == true,
+                   store.encryptedHistoryStatus?.enrolled != true {
+                    inputSection
+                }
 
                 actionButtons
             }
@@ -183,8 +193,6 @@ struct RestoreMessagesSheet: View {
             pinInputView
         case .recoveryCode:
             recoveryCodeInputView
-        case .oneTimeCode:
-            oneTimeCodeInputView
         }
     }
 
@@ -228,7 +236,7 @@ struct RestoreMessagesSheet: View {
                 .multilineTextAlignment(.center)
                 .focused($focusedField, equals: .pin)
                 .onChange(of: pinCode) { _, newValue in
-                    let filtered = newValue.filter(\.isNumber)
+                    let filtered = newValue.filter(MessengerStore.isASCIIDigit)
                     if filtered != newValue || filtered.count > 6 {
                         pinCode = String(filtered.prefix(6))
                     }
@@ -272,30 +280,6 @@ struct RestoreMessagesSheet: View {
         }
     }
 
-    private var oneTimeCodeInputView: some View {
-        VStack(spacing: 12) {
-            Text("Enter the 6-digit one-time code sent to your trusted device.")
-                .font(.googleSans(size: 12.5, weight: .regular))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-
-            TextField("6-digit one-time code", text: $oneTimeCode)
-                .textFieldStyle(.plain)
-                .font(.googleSans(size: 12, weight: .semibold))
-                .multilineTextAlignment(.center)
-                .focused($focusedField, equals: .oneTimeCode)
-                .onChange(of: oneTimeCode) { _, newValue in
-                    let filtered = newValue.filter(\.isNumber)
-                    if filtered != newValue || filtered.count > 6 {
-                        oneTimeCode = String(filtered.prefix(6))
-                    }
-                }
-                .onSubmit { submitIfValid() }
-                .padding(.horizontal, 12)
-                .liquidGlassSingleLineInput(cornerRadius: 14, isFocused: focusedField == .oneTimeCode, accent: accent)
-        }
-    }
-
     // MARK: - Actions & Error Banner
 
     private var actionButtons: some View {
@@ -316,13 +300,6 @@ struct RestoreMessagesSheet: View {
             .disabled(isSubmitDisabled)
             .opacity(isSubmitDisabled ? 0.65 : 1.0)
 
-            Button {
-                store.engine.openE2EERestore()
-            } label: {
-                Label { Text("Open Prompt in Engine") } icon: { SolarIcon(name: .refresh, size: 14) }
-            }
-            .buttonStyle(LiquidGlassSecondaryButtonStyle())
-            .disabled(store.isSubmittingRestore)
         }
     }
 
@@ -357,7 +334,15 @@ struct RestoreMessagesSheet: View {
         switch selectedMethod {
         case .pin: focusedField = .pin
         case .recoveryCode: focusedField = .recoveryCode
-        case .oneTimeCode: focusedField = .oneTimeCode
+        }
+    }
+
+    private func backfillDescription(_ state: String) -> String {
+        switch state {
+        case "complete": return "Encrypted history is synchronized."
+        case "failed": return "Some encrypted history could not be synchronized. Check your connection and retry sync."
+        case "pending": return "Secure-history device enrolled. Encrypted history is waiting to sync."
+        default: return "Encrypted history is syncing in the background."
         }
     }
 }

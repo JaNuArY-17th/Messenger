@@ -171,7 +171,7 @@ struct NavigationRailView: View {
 
                 Button(role: .destructive) {
                     isProfileMenuPresented = false
-                    store.engine.clearSessionData()
+                    store.signOut()
                 } label: {
                     Label(store.l10n.signOut, systemImage: "rectangle.portrait.and.arrow.right")
                         .font(.googleSans(size: 12, weight: .medium))

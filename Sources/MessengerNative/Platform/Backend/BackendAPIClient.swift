@@ -1,0 +1,775 @@
+import Foundation
+import Darwin
+
+struct BackendThread: Decodable, Identifiable, Sendable {
+    let id: String
+    let title: String
+    let snippet: String
+    let updatedAt: Int64
+    let unread: Bool
+    let muted: Bool
+}
+
+struct BackendThreadPageCursor: Decodable, Sendable {
+    let updatedAt: Int64
+    let threadID: String
+}
+
+struct BackendThreadPage: Decodable, Sendable {
+    let threads: [BackendThread]
+    let nextCursor: BackendThreadPageCursor?
+    let hasMore: Bool
+    let unreadCount: Int
+}
+
+struct BackendThreadSearchResult: Decodable, Sendable {
+    let threadID: String
+    let title: String
+    let snippet: String
+}
+
+struct BackendUserSearchResult: Decodable, Sendable {
+    let userID: String
+    let title: String
+    let avatarURL: String?
+}
+
+struct BackendMessage: Decodable, Identifiable, Sendable {
+    let id: String
+    let threadID: String
+    let senderID: String
+    let body: String
+    let timestamp: Int64
+    let outgoing: Bool
+    let reactions: [BackendReaction]
+    let attachments: [MessageAttachment]
+}
+
+struct BackendMessagesPage: Decodable, Sendable {
+    let messages: [BackendMessage]
+    let hasMoreCached: Bool
+    let historyState: String
+    let hasMoreBefore: Bool?
+    let connectionStatus: String
+}
+
+struct BackendHistoryLoadResult: Decodable, Sendable {
+    let state: String
+    let historyState: String
+    let hasMoreBefore: Bool?
+    let messagesFetched: Int
+}
+
+struct BackendReaction: Decodable, Sendable {
+    let emoji: String
+    let count: Int
+}
+
+struct BackendHealth: Decodable, Sendable {
+    let status: String
+    let connectionStatus: String
+    let protocolVersion: Int
+}
+
+struct BackendTypingStatus: Decodable, Sendable {
+    let isTyping: Bool
+}
+
+struct BackendHistoryStatus: Decodable, Sendable {
+    let available: Bool
+    let enrolled: Bool
+    let backfillState: String
+    let state: String
+}
+
+struct BackendHistoryRestoreResult: Decodable, Sendable {
+    let available: Bool?
+    let enrolled: Bool?
+    let backfillState: String?
+    let state: String
+    let error: String?
+    let attemptsRemaining: Int?
+}
+
+struct BackendSyncEvent: Decodable, Sendable {
+    let sequence: Int64
+    let threadID: String
+}
+
+struct BackendSyncEventBatch: Decodable, Sendable {
+    let cursor: Int64
+    let resetRequired: Bool
+    let connectionStatus: String?
+    let events: [BackendSyncEvent]
+}
+
+struct BackendEventCursor: Decodable, Sendable {
+    let cursor: Int64
+}
+
+struct BackendSessionCredentials: Decodable, Sendable {
+    let userID: Int64
+    let platform: String
+    let cookies: [String: String]
+    let nativeSession: StoredNativeSession?
+}
+
+struct BackendLoginResult: Decodable, Sendable {
+    let status: String
+    let userID: Int64
+    let name: String
+    let username: String
+    let initialTableLoaded: Bool
+}
+
+struct BackendNativeLoginResponse: Decodable, Sendable {
+    let state: String
+    let step: NativeLoginStep?
+    let userID: Int64?
+    let name: String?
+    let username: String?
+    let platform: String?
+    let cookies: [String: String]?
+    let nativeSession: StoredNativeSession?
+}
+
+struct NativeLoginStep: Decodable, Sendable {
+    let type: String
+    let stepID: String?
+    let txnID: String?
+    let instructions: String?
+    let userInput: NativeLoginUserInput?
+    let displayAndWait: NativeLoginDisplayAndWait?
+
+    enum CodingKeys: String, CodingKey {
+        case type, instructions
+        case stepID = "step_id"
+        case txnID = "txn_id"
+        case userInput = "user_input"
+        case displayAndWait = "display_and_wait"
+    }
+
+    var displayInstructions: String {
+        instructions ?? ""
+    }
+
+    var inputFields: [NativeLoginField] {
+        userInput?.fields ?? []
+    }
+
+    var inputAttachments: [NativeLoginAttachment] {
+        userInput?.attachments ?? []
+    }
+
+    var hasNativeInputFields: Bool {
+        type == "user_input" && !inputFields.isEmpty
+    }
+
+    var canCancelStep: Bool {
+        if type == "display_and_wait" {
+            return displayAndWait?.canCancel == true
+        }
+        return userInput?.canCancel == true
+    }
+
+    var stepIdentity: String {
+        let fieldIDs = inputFields.map(\.id).joined(separator: ",")
+        return [type, stepID ?? "", txnID ?? "", fieldIDs, displayInstructions].joined(separator: "|")
+    }
+}
+
+struct NativeLoginDisplayAndWait: Decodable, Sendable {
+    let type: String?
+    let data: String?
+    let imageURL: String?
+    let canCancel: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case type, data
+        case imageURL = "image_url"
+        case canCancel = "can_cancel"
+    }
+}
+
+struct NativeLoginUserInput: Decodable, Sendable {
+    let fields: [NativeLoginField]?
+    let attachments: [NativeLoginAttachment]?
+    let canCancel: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case fields, attachments
+        case canCancel = "can_cancel"
+    }
+}
+
+struct NativeLoginAttachment: Decodable, Sendable {
+    let type: String?
+    let filename: String?
+    let content: Data?
+    let info: NativeLoginAttachmentInfo?
+}
+
+struct NativeLoginAttachmentInfo: Decodable, Sendable {
+    let mimetype: String?
+    let width: Int?
+    let height: Int?
+    let size: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case mimetype, size
+        case width = "w"
+        case height = "h"
+    }
+}
+
+struct NativeLoginField: Decodable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let type: String
+    let description: String?
+    let defaultValue: String?
+    let optional: Bool?
+    let pattern: String?
+    let minLength: Int?
+    let maxLength: Int?
+    let options: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, type, description, options, optional, pattern
+        case defaultValue = "default_value"
+        case minLength = "min_length"
+        case maxLength = "max_length"
+    }
+}
+
+struct BackendSendResult: Decodable, Sendable {
+    let clientRequestID: String
+    let state: String
+    let offlineThreadingID: String?
+}
+
+struct BackendUncertainSend: Decodable, Identifiable, Sendable {
+    let clientRequestID: String
+    let threadID: String
+    let body: String
+    let createdAt: Int64
+
+    var id: String { clientRequestID }
+}
+
+struct BackendDraft: Decodable, Sendable {
+    let body: String
+}
+
+struct BackendAPIClient: Sendable {
+    let socketPath: String
+    let accountID: String?
+
+    @MainActor
+    init(socketPath: String, accountID: String? = nil) {
+        self.socketPath = socketPath
+        self.accountID = accountID ?? BackendProcess.shared.activeAccountID
+    }
+
+    @MainActor
+    func scoped(to accountID: String) -> BackendAPIClient {
+        BackendAPIClient(socketPath: socketPath, accountID: accountID)
+    }
+
+    func health() async throws -> BackendHealth {
+        try await get("/v1/health")
+    }
+
+    func sessionCredentials() async throws -> BackendSessionCredentials {
+        try await get("/v1/session/credentials")
+    }
+
+    func login(cookies: [String: String], platform: String = "messenger", nativeSession: StoredNativeSession? = nil) async throws -> BackendLoginResult {
+        let payload = try JSONEncoder().encode(LoginRequest(platform: platform, cookies: cookies, nativeSession: nativeSession))
+        return try await request("POST", path: "/v1/login/cookies", body: payload)
+    }
+
+    func nativeLogin(userInput: [String: String], reset: Bool = false) async throws -> BackendNativeLoginResponse {
+        let payload = try JSONEncoder().encode(NativeLoginRequest(userInput: userInput, reset: reset))
+        return try await request("POST", path: "/v1/login/native/steps", body: payload)
+    }
+
+    func stepBackNativeLogin() async throws -> BackendNativeLoginResponse {
+        try await request("POST", path: "/v1/login/native/back", body: Data("{}".utf8))
+    }
+
+    func cancelNativeLogin() async throws {
+        let _: BackendMutationResult = try await request("POST", path: "/v1/login/native/cancel", body: Data("{}".utf8))
+    }
+
+    func historyStatus() async throws -> BackendHistoryStatus {
+        try await get("/v1/history/status")
+    }
+
+    func restoreHistory(pin: String?, recoveryCode: String?) async throws -> BackendHistoryRestoreResult {
+        let payload = try JSONEncoder().encode(HistoryRestoreRequest(pin: pin, recoveryCode: recoveryCode))
+        return try await request("POST", path: "/v1/history/restore", body: payload)
+    }
+
+    func threadPage(folder: InboxFolder = .chats, cursor: BackendThreadPageCursor? = nil, unreadOnly: Bool = false, limit: Int = 50) async throws -> BackendThreadPage {
+        guard (1...200).contains(limit) else { throw BackendTransportError.invalidResponse }
+        var path = "/v1/threads/page?folder=\(folder.rawValue)&limit=\(limit)"
+        if unreadOnly { path += "&unreadOnly=true" }
+        if let cursor {
+            let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+            let encodedID = cursor.threadID.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+            path += "&beforeUpdatedAt=\(cursor.updatedAt)&beforeID=\(encodedID)"
+        }
+        return try await get(path)
+    }
+
+    func searchThreads(_ query: String) async throws -> [BackendThreadSearchResult] {
+        let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+#"))
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        return try await get("/v1/search/threads?q=\(encoded)")
+    }
+
+    func media(attachmentID: String) async throws -> Data {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        let encoded = attachmentID.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        return try await Task.detached(priority: .userInitiated) {
+            try UnixHTTPTransport(socketPath: socketPath).request("GET", path: "/v1/media/\(encoded)", body: nil, accountID: accountID)
+        }.value
+    }
+
+    func media(url: String) async throws -> Data {
+        var components = URLComponents()
+        components.path = "/v1/media/proxy"
+        components.queryItems = [URLQueryItem(name: "url", value: url)]
+        guard let path = components.string else { throw BackendTransportError.invalidResponse }
+        return try await Task.detached(priority: .userInitiated) {
+            try UnixHTTPTransport(socketPath: socketPath).request("GET", path: path, body: nil, accountID: accountID)
+        }.value
+    }
+
+    func searchUsers(_ query: String) async throws -> [BackendUserSearchResult] {
+        let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+#"))
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        return try await get("/v1/search/users?q=\(encoded)")
+    }
+
+    func openChat(userID: String) async throws -> String {
+        let payload = try JSONEncoder().encode(OpenChatRequest(userID: userID))
+        let response: OpenChatResult = try await request("POST", path: "/v1/chats", body: payload)
+        return response.threadID
+    }
+
+    func messages(threadID: String, before: Int64? = nil, beforeMessageID: String? = nil, limit: Int = 50) async throws -> BackendMessagesPage {
+        guard (1...100).contains(limit) else { throw BackendTransportError.invalidResponse }
+        var path = "/v1/threads/\(threadID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? threadID)/messages?limit=\(limit)"
+        if let before { path += "&before=\(before)" }
+        if let beforeMessageID {
+            let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+            path += "&beforeID=\(beforeMessageID.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")"
+        }
+        return try await get(path)
+    }
+
+    func typingIndicator(threadID: String) async throws -> BackendTypingStatus {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        let encodedID = threadID.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        return try await get("/v1/threads/\(encodedID)/typing")
+    }
+
+    func loadOlderMessages(threadID: String, beforeMessageID: String) async throws -> BackendHistoryLoadResult {
+        let payload = try JSONEncoder().encode(HistoryRequest(beforeMessageID: beforeMessageID))
+        return try await request(
+            "POST",
+            path: "/v1/threads/\(threadID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? threadID)/history",
+            body: payload
+        )
+    }
+
+    func markThreadRead(threadID: String) async throws {
+        let _: BackendMutationResult = try await request(
+            "POST",
+            path: "/v1/threads/\(threadID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? threadID)/read",
+            body: Data("{}".utf8)
+        )
+    }
+
+    func draft(threadID: String) async throws -> BackendDraft {
+        try await get("/v1/threads/\(encodedPathSegment(threadID))/draft")
+    }
+
+    func saveDraft(threadID: String, body: String) async throws {
+        let payload = try JSONEncoder().encode(DraftRequest(body: body))
+        let _: BackendMutationResult = try await request(
+            "PUT",
+            path: "/v1/threads/\(encodedPathSegment(threadID))/draft",
+            body: payload
+        )
+    }
+
+    func setMuted(threadID: String, muted: Bool) async throws {
+        let payload = try JSONEncoder().encode(MuteRequest(muted: muted))
+        let _: BackendMuteResult = try await request(
+            "POST",
+            path: "/v1/threads/\(threadID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? threadID)/mute",
+            body: payload
+        )
+    }
+
+    func quickReact(threadID: String) async throws {
+        let _: BackendMutationResult = try await request("POST", path: "/v1/threads/\(threadID)/quick-reaction", body: Data("{}".utf8))
+    }
+
+    func forceSync() async throws {
+        let _: BackendMutationResult = try await request("POST", path: "/v1/sync", body: Data("{}".utf8))
+    }
+
+    func events(after cursor: Int64, limit: Int = 250) async throws -> BackendSyncEventBatch {
+        guard limit > 0 && limit <= 1000 else { throw BackendTransportError.invalidResponse }
+        return try await get("/v1/events?after=\(max(cursor, 0))&limit=\(limit)&wait=20")
+    }
+
+    func currentEventCursor() async throws -> Int64 {
+        let result: BackendEventCursor = try await get("/v1/events/cursor")
+        return result.cursor
+    }
+
+    func logout() async throws {
+        let _: BackendMutationResult = try await request("POST", path: "/v1/logout", body: Data("{}".utf8))
+    }
+
+    func uncertainSends() async throws -> [BackendUncertainSend] {
+        try await get("/v1/outbox/uncertain")
+    }
+
+    func confirmSendWasDelivered(_ requestID: String) async throws {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        let encoded = requestID.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        let _: BackendMutationResult = try await request("POST", path: "/v1/outbox/\(encoded)/confirm-sent", body: Data("{}".utf8))
+    }
+
+    func sendText(threadID: String, clientRequestID: String, body: String, replyToMessageID: String? = nil) async throws -> BackendSendResult {
+        let payload = try JSONEncoder().encode(SendTextRequest(
+            clientRequestID: clientRequestID,
+            threadID: threadID,
+            body: body,
+            replyToMessageID: replyToMessageID
+        ))
+        return try await request("POST", path: "/v1/messages", body: payload)
+    }
+
+    func sendFile(threadID: String, clientRequestID: String, fileURL: URL, filename: String, mimeType: String, stagingDirectory: URL) async throws -> BackendSendResult {
+        let ext = fileURL.pathExtension
+        let stagedName = ext.isEmpty ? UUID().uuidString : "\(UUID().uuidString).\(ext)"
+        let stagedURL = stagingDirectory.appendingPathComponent(stagedName)
+        let didStartAccess = fileURL.startAccessingSecurityScopedResource()
+        defer {
+            if didStartAccess { fileURL.stopAccessingSecurityScopedResource() }
+            try? FileManager.default.removeItem(at: stagedURL)
+        }
+        try await Task.detached(priority: .userInitiated) {
+            try FileManager.default.copyItem(at: fileURL, to: stagedURL)
+        }.value
+        let payload = try JSONEncoder().encode(SendFileRequest(
+            clientRequestID: clientRequestID,
+            threadID: threadID,
+            stagingPath: stagedURL.path,
+            filename: filename,
+            mimeType: mimeType
+        ))
+        return try await request("POST", path: "/v1/messages/media", body: payload)
+    }
+
+    func react(threadID: String, messageID: String, emoji: String) async throws {
+        let payload = try JSONEncoder().encode(ReactionRequest(
+            threadID: threadID,
+            messageID: messageID,
+            emoji: emoji
+        ))
+        let _: BackendMutationResult = try await request("POST", path: "/v1/reactions", body: payload)
+    }
+
+    private func get<Value: Decodable & Sendable>(_ path: String) async throws -> Value {
+        try await request("GET", path: path, body: nil)
+    }
+
+    private func encodedPathSegment(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? ""
+    }
+
+    private func request<Value: Decodable & Sendable>(_ method: String, path: String, body: Data?) async throws -> Value {
+        try await Task.detached(priority: .userInitiated) {
+            let response = try UnixHTTPTransport(socketPath: socketPath).request(method, path: path, body: body, accountID: accountID)
+            return try JSONDecoder().decode(Value.self, from: response)
+        }.value
+    }
+}
+
+private struct LoginRequest: Encodable, Sendable {
+    let platform: String
+    let cookies: [String: String]
+    let nativeSession: StoredNativeSession?
+}
+
+private struct NativeLoginRequest: Encodable, Sendable {
+    let userInput: [String: String]
+    let reset: Bool
+}
+
+private struct SendTextRequest: Encodable, Sendable {
+    let clientRequestID: String
+    let threadID: String
+    let body: String
+    let replyToMessageID: String?
+}
+
+private struct DraftRequest: Encodable, Sendable {
+    let body: String
+}
+
+private struct SendFileRequest: Encodable, Sendable {
+    let clientRequestID: String
+    let threadID: String
+    let stagingPath: String
+    let filename: String
+    let mimeType: String
+}
+
+private struct ReactionRequest: Encodable, Sendable {
+    let threadID: String
+    let messageID: String
+    let emoji: String
+}
+
+private struct HistoryRequest: Encodable, Sendable {
+    let beforeMessageID: String
+}
+
+private struct HistoryRestoreRequest: Encodable, Sendable {
+    let pin: String?
+    let recoveryCode: String?
+}
+
+private struct MuteRequest: Encodable, Sendable {
+    let muted: Bool
+}
+
+private struct OpenChatRequest: Encodable, Sendable {
+    let userID: String
+}
+
+private struct BackendMutationResult: Decodable, Sendable {
+    let state: String
+}
+
+private struct BackendMuteResult: Decodable, Sendable {
+    let muted: Bool
+}
+
+private struct OpenChatResult: Decodable, Sendable {
+    let threadID: String
+}
+
+private enum BackendTransportError: LocalizedError {
+    case invalidSocketPath
+    case connectionFailed
+    case requestFailed
+    case invalidResponse
+    case httpFailure(Int, String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidSocketPath: return "The local backend socket path is invalid."
+        case .connectionFailed: return "Could not connect to the local Messenger backend."
+        case .requestFailed: return "The local backend request failed."
+        case .invalidResponse: return "The local backend returned an invalid response."
+        case let .httpFailure(status, message):
+            let detail = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            return detail.isEmpty ? "The local backend returned HTTP \(status)." : detail
+        }
+    }
+}
+
+enum BackendAPIError: LocalizedError {
+    case notReady
+    case invalidLoginResponse
+    case fileSendUncertain
+
+    var errorDescription: String? {
+        switch self {
+        case .notReady:
+            "The local Messenger backend did not become ready."
+        case .invalidLoginResponse:
+            "The backend returned an incomplete sign-in response."
+        case .fileSendUncertain:
+            "The backend could not confirm that Messenger sent the attachment. Check the conversation before retrying."
+        }
+    }
+}
+
+private struct UnixHTTPTransport: Sendable {
+    let socketPath: String
+
+    func request(_ method: String, path: String, body: Data?, accountID: String?) throws -> Data {
+        guard socketPath.utf8.count < MemoryLayout.size(ofValue: sockaddr_un().sun_path) else {
+            throw BackendTransportError.invalidSocketPath
+        }
+
+        let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard descriptor >= 0 else { throw BackendTransportError.connectionFailed }
+        defer { close(descriptor) }
+
+        var timeout = timeval(tv_sec: 90, tv_usec: 0)
+        let receiveTimeout = withUnsafePointer(to: &timeout) {
+            setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, $0, socklen_t(MemoryLayout<timeval>.size))
+        }
+        guard receiveTimeout == 0 else { throw BackendTransportError.connectionFailed }
+        let sendTimeout = withUnsafePointer(to: &timeout) {
+            setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, $0, socklen_t(MemoryLayout<timeval>.size))
+        }
+        guard sendTimeout == 0 else { throw BackendTransportError.connectionFailed }
+
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { pathBuffer in
+            pathBuffer.initializeMemory(as: CChar.self, repeating: 0)
+            _ = socketPath.withCString { source in
+                strlcpy(pathBuffer.baseAddress!.assumingMemoryBound(to: CChar.self), source, pathBuffer.count)
+            }
+        }
+
+        let connectResult = withUnsafePointer(to: &address) { addressPointer in
+            addressPointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard connectResult == 0 else { throw BackendTransportError.connectionFailed }
+
+        let requestID = UUID().uuidString
+        var request = "\(method) \(path) HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nX-Request-ID: \(requestID)\r\n"
+        if let accountID {
+            request += "X-Account-ID: \(accountID)\r\n"
+        }
+        if let body {
+            request += "Content-Type: application/json\r\nContent-Length: \(body.count)\r\n"
+        }
+        request += "\r\n"
+        var requestData = Data(request.utf8)
+        if let body { requestData.append(body) }
+        var sent = 0
+        while sent < requestData.count {
+            let written = requestData.withUnsafeBytes { bytes in
+                write(descriptor, bytes.baseAddress!.advanced(by: sent), bytes.count - sent)
+            }
+            if written < 0 && errno == EINTR { continue }
+            guard written > 0 else { throw BackendTransportError.requestFailed }
+            sent += written
+        }
+
+        var response = Data()
+        var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+        while true {
+            let count = read(descriptor, &buffer, buffer.count)
+            if count == 0 { break }
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0 else { throw BackendTransportError.requestFailed }
+            response.append(contentsOf: buffer.prefix(count))
+            guard response.count <= 64 * 1024 * 1024 else { throw BackendTransportError.invalidResponse }
+        }
+
+        guard let separator = response.range(of: Data("\r\n\r\n".utf8)),
+              let headerText = String(data: response[..<separator.lowerBound], encoding: .utf8),
+              let statusLine = headerText.components(separatedBy: "\r\n").first,
+              let status = statusLine.split(separator: " ").dropFirst().first.flatMap({ Int($0) }) else {
+            throw BackendTransportError.invalidResponse
+        }
+        var responseHeaders: [String: String] = [:]
+        for line in headerText.components(separatedBy: "\r\n").dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = line[..<colon].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if let existing = responseHeaders[name] {
+                responseHeaders[name] = existing + ", " + value
+            } else {
+                responseHeaders[name] = value
+            }
+        }
+        let responseBody = try decodeHTTPResponseBody(Data(response[separator.upperBound...]), headers: responseHeaders)
+        guard (200..<300).contains(status) else {
+            throw BackendTransportError.httpFailure(status, backendHTTPErrorMessage(status: status, body: responseBody))
+        }
+        return responseBody
+    }
+}
+
+func decodeHTTPResponseBody(_ framedBody: Data, headers: [String: String]) throws -> Data {
+    let normalizedHeaders = Dictionary(headers.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { _, latest in latest })
+    if let transferEncoding = normalizedHeaders["transfer-encoding"]?.lowercased() {
+        let encodings = transferEncoding.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard encodings.last == "chunked" else { throw BackendTransportError.invalidResponse }
+        return try decodeChunkedBody(framedBody)
+    }
+    if let contentLength = normalizedHeaders["content-length"] {
+        guard let expectedLength = Int(contentLength), expectedLength >= 0, expectedLength <= 64 * 1024 * 1024,
+              framedBody.count >= expectedLength else {
+            throw BackendTransportError.invalidResponse
+        }
+        return Data(framedBody.prefix(expectedLength))
+    }
+    return framedBody
+}
+
+private func decodeChunkedBody(_ body: Data) throws -> Data {
+    let crlf = Data("\r\n".utf8)
+    var cursor = 0
+    var decoded = Data()
+    while cursor <= body.count {
+        guard let lineEnd = body.range(of: crlf, in: cursor..<body.count),
+              let sizeLine = String(data: body[cursor..<lineEnd.lowerBound], encoding: .ascii),
+              let sizeToken = sizeLine.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first,
+              let chunkSize = Int(sizeToken.trimmingCharacters(in: .whitespacesAndNewlines), radix: 16),
+              chunkSize >= 0 else {
+            throw BackendTransportError.invalidResponse
+        }
+        cursor = lineEnd.upperBound
+        if chunkSize == 0 {
+            while cursor <= body.count {
+                guard let trailerEnd = body.range(of: crlf, in: cursor..<body.count) else {
+                    throw BackendTransportError.invalidResponse
+                }
+                if trailerEnd.lowerBound == cursor { return decoded }
+                cursor = trailerEnd.upperBound
+            }
+            throw BackendTransportError.invalidResponse
+        }
+        guard chunkSize <= 64 * 1024 * 1024 - decoded.count,
+              body.count - cursor >= chunkSize + crlf.count else {
+            throw BackendTransportError.invalidResponse
+        }
+        let chunkEnd = cursor + chunkSize
+        decoded.append(body[cursor..<chunkEnd])
+        guard body[chunkEnd..<chunkEnd + crlf.count] == crlf else {
+            throw BackendTransportError.invalidResponse
+        }
+        cursor = chunkEnd + crlf.count
+    }
+    throw BackendTransportError.invalidResponse
+}
+
+func backendHTTPErrorMessage(status: Int, body: Data) -> String {
+    if let envelope = try? JSONDecoder().decode(BackendHTTPErrorEnvelope.self, from: body) {
+        let requestID = envelope.error.requestID.map { " (request ID: \($0))" } ?? ""
+        return "\(envelope.error.code): \(envelope.error.message)\(requestID)"
+    }
+    let legacyMessage = String(data: body, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return legacyMessage.isEmpty ? "The local backend returned HTTP \(status)." : legacyMessage
+}
+
+private struct BackendHTTPErrorEnvelope: Decodable {
+    let error: Detail
+
+    struct Detail: Decodable {
+        let code: String
+        let message: String
+        let requestID: String?
+    }
+}

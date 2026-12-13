@@ -30,6 +30,29 @@ struct ComposerView: View {
                     .padding(.horizontal, 14)
             }
 
+            if let threadID = store.selectedThreadID,
+               let uncertainSend = store.uncertainSends.first(where: { $0.threadID == threadID }) {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.orange)
+                    Text(store.l10n.uncertainSendWarning)
+                        .font(.googleSans(size: 11, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button(store.l10n.confirmSendDelivered) {
+                        store.confirmUncertainSendWasDelivered(uncertainSend)
+                    }
+                    .font(.googleSans(size: 10.5, weight: .semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(accent)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(.horizontal, 10)
+            }
+
             // Floating Liquid Glass Reply Banner (14pt squircle)
             if let reply = store.replyingToMessage {
                 HStack(spacing: 10) {

@@ -58,6 +58,16 @@ public struct L10n: Sendable {
     public var signOut: String { text("Đăng xuất", "Sign out") }
     public var account: String { text("Tài khoản", "Account") }
     public var messengerAccount: String { text("Tài khoản Messenger", "Messenger account") }
+    public var loginApprovalTitle: String { text("Chờ xác nhận đăng nhập", "Waiting for sign-in approval") }
+    public var loginApprovalContinue: String { text("Tôi đã xác nhận, tiếp tục", "I approved, continue") }
+    public var loginApprovalWaiting: String { text("Đang tự động kiểm tra xác nhận từ thiết bị khác…", "Automatically checking for approval on your other device…") }
+    public var loginTryAnotherWay: String { text("Thử cách khác", "Try another way") }
+    public var loginStepUnsupported: String {
+        text(
+            "Bước xác minh này cần một phiên đăng nhập web mà ứng dụng native hiện chưa hỗ trợ. Hãy hủy bước này và thử lại sau khi xử lý yêu cầu xác minh trong ứng dụng Messenger chính thức.",
+            "This verification step requires a web sign-in session that the native app does not support yet. Cancel this step and retry after completing the verification in the official Messenger app."
+        )
+    }
 
     // MARK: - Sidebar & Search
     public var newChat: String { text("Đoạn chat mới", "New chat") }
@@ -81,11 +91,11 @@ public struct L10n: Sendable {
     // MARK: - Chat & Composer
     public var noThreadSelected: String { text("Chưa chọn đoạn chat nào", "No conversation selected") }
     public var typingIndicator: String { text("Đang nhập…", "Typing…") }
-    public var audioCall: String { text("Gọi thoại", "Audio call") }
-    public var videoCall: String { text("Gọi video", "Video call") }
     public var threadInfoHelp: String { text("Thông tin về cuộc trò chuyện", "Conversation information") }
     public var dropFileToSend: String { text("Thả tệp để gửi", "Drop file to send") }
     public var retryLoadOlder: String { text("Thử tải tin nhắn cũ", "Retry loading older messages") }
+    public var cachedHistoryOffline: String { text("Chưa kết nối · chỉ hiển thị tin đã lưu", "Not connected · showing cached messages") }
+    public var beginningOfHistory: String { text("Đã đến đầu lịch sử trò chuyện", "Beginning of conversation history") }
     public var messagePlaceholder: String { text("Tin nhắn", "Message") }
     public var attachFile: String { text("Đính kèm tệp", "Attach file") }
     public var sendPhoto: String { text("Gửi ảnh", "Send photo") }
@@ -93,6 +103,10 @@ public struct L10n: Sendable {
     public var sendQuickReaction: String { text("Gửi cảm xúc nhanh", "Send quick reaction") }
     public var sendShortcut: String { text("Gửi (Return)", "Send (Return)") }
     public var attachmentLabel: String { text("Tệp đính kèm", "Attachment") }
+    public var uncertainSendWarning: String { text("Chưa xác định được tin trước đã gửi hay chưa. Hãy kiểm tra đoạn chat trước khi gửi lại.", "A previous send has an unknown result. Check this conversation before sending again.") }
+    public var confirmSendDelivered: String { text("Đã xác nhận tin đã gửi", "Confirm it was delivered") }
+    public var uncertainSendBadge: String { text("Cần kiểm tra trạng thái gửi", "Send status needs checking") }
+    public var loadMoreConversations: String { text("Tải thêm đoạn chat", "Load more conversations") }
     public func replyingTo(_ name: String) -> String {
         text("Đang trả lời \(name)", "Replying to \(name)")
     }
@@ -107,7 +121,8 @@ public struct L10n: Sendable {
     public var scrollToLatest: String { text("Tin nhắn mới nhất", "Latest messages") }
 
     // MARK: - Thread Info
-    public var profileButton: String { text("Trang cá nhân", "Profile") }
+    public var profileButton: String { text("Sao chép liên kết", "Copy profile link") }
+    public var copyMessengerLink: String { text("Sao chép liên kết Messenger", "Copy Messenger link") }
     public var muteButton: String { text("Tắt thông báo", "Mute") }
     public var unmuteButton: String { text("Bật thông báo", "Unmute") }
     public var infoChatSection: String { text("Thông tin về đoạn chat", "Chat info") }
@@ -133,13 +148,4 @@ public struct L10n: Sendable {
     public var enableNotificationsLabel: String { text("Bật thông báo macOS khi có tin nhắn mới", "Show macOS notifications for new messages") }
     public var notificationsHint: String { text("Các đoạn chat đã tắt thông báo sẽ không hiện thông báo hệ thống.", "Muted conversations will not trigger system notifications.") }
 
-    // MARK: - Cookie Import Confirmation
-    public var importConfirmTitle: String { text("Nhập phiên đăng nhập từ liên kết?", "Import session from link?") }
-    public var importConfirmMessage: String {
-        text(
-            "Một liên kết bên ngoài muốn thay thế cookie phiên Messenger hiện tại của bạn. Chỉ tiếp tục nếu bạn tin tưởng nguồn này.",
-            "An external link wants to replace your current Messenger session cookies. Only proceed if you trust this source."
-        )
-    }
-    public var importConfirmAction: String { text("Nhập phiên", "Import Session") }
 }

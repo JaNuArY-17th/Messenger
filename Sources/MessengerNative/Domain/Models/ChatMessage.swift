@@ -37,7 +37,6 @@ public struct ReplyPreview: Codable, Hashable, Sendable {
 
 public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
     public let id: String
-    public let domIndex: Int
     public let senderName: String
     public let senderAvatarURL: String?
     public let isOutgoing: Bool
@@ -55,7 +54,6 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id
-        case domIndex
         case senderName
         case senderAvatarURL
         case isOutgoing
@@ -72,7 +70,6 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
 
     public init(
         id: String,
-        domIndex: Int,
         senderName: String,
         senderAvatarURL: String? = nil,
         isOutgoing: Bool,
@@ -89,7 +86,6 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
         optimisticBaselineCount: Int? = nil
     ) {
         self.id = id
-        self.domIndex = domIndex
         self.senderName = senderName
         self.senderAvatarURL = senderAvatarURL
         self.isOutgoing = isOutgoing
@@ -109,7 +105,6 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
-        domIndex = try container.decode(Int.self, forKey: .domIndex)
         senderName = try container.decode(String.self, forKey: .senderName)
         senderAvatarURL = try container.decodeIfPresent(String.self, forKey: .senderAvatarURL)
         isOutgoing = try container.decode(Bool.self, forKey: .isOutgoing)

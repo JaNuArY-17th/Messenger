@@ -101,7 +101,8 @@ struct ThreadInfoView: View {
                     ) {
                         if let href = store.activeHeader?.href,
                            let url = URL(string: "https://www.messenger.com\(href)") {
-                            NSWorkspace.shared.open(url)
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(url.absoluteString, forType: .string)
                         }
                     }
 
@@ -300,7 +301,7 @@ struct ThreadInfoView: View {
                 .buttonStyle(.plain)
 
                 Button {
-                    store.engine.forceSync()
+                    store.forceSync()
                 } label: {
                     Label {
                         Text(store.l10n.resyncChat)

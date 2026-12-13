@@ -13,11 +13,6 @@ let package = Package(
         .executableTarget(
             name: "MessengerNative",
             resources: [
-                .copy("Integration/MessengerWeb/Resources/Bridge"),
-                .copy("Integration/MessengerWeb/Resources/DOM"),
-                .copy("Integration/MessengerWeb/Resources/Runtime"),
-                .copy("Integration/MessengerWeb/Resources/message-identity.js"),
-                .copy("Integration/MessengerWeb/Resources/strip.css"),
                 .copy("Resources/Fonts"),
                 .copy("Resources/Icons"),
                 .copy("Resources/emoji-test.txt")

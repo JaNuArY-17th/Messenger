@@ -6,7 +6,7 @@ struct MessengerBubbleLogo: View {
 
     var body: some View {
         Group {
-            if let logo = WebResourceLoader.loadImage(named: "messenger-logo", ext: "png") {
+            if let logo = NativeResourceLoader.loadImage(named: "messenger-logo", ext: "png") {
                 Image(nsImage: logo)
                     .resizable()
                     .scaledToFit()

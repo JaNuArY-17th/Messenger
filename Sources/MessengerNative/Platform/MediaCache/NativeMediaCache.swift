@@ -8,52 +8,64 @@ public final class NativeMediaCache {
 
     private let cache = NSCache<NSString, NSImage>()
     private var inFlight: [String: Task<NSImage?, Never>] = [:]
-    private let session: URLSession
+    private var cacheGeneration: UInt64 = 0
 
     private init() {
         cache.countLimit = 250
         cache.totalCostLimit = 80 * 1024 * 1024 // 80 MB
-        let config = URLSessionConfiguration.default
-        config.httpCookieStorage = HTTPCookieStorage.shared
-        config.requestCachePolicy = .returnCacheDataElseLoad
-        config.urlCache = URLCache(memoryCapacity: 24 * 1024 * 1024, diskCapacity: 100 * 1024 * 1024)
-        self.session = URLSession(configuration: config)
     }
 
-    public func updateCookies(_ cookies: [HTTPCookie]) {
-        for cookie in cookies {
-            HTTPCookieStorage.shared.setCookie(cookie)
-        }
-    }
-
-    private func cacheKey(for urlString: String, maxPixelSize: CGFloat?) -> String {
+    func cacheKey(for urlString: String, accountID: String?, generation: UInt64, maxPixelSize: CGFloat?) -> String {
+        let accountScope = accountID ?? "signed-out"
+        let imageVariant: String
         if let maxPixelSize {
-            return "\(urlString)#px\(Int(maxPixelSize))"
+            imageVariant = "\(urlString)#px\(Int(maxPixelSize))"
+        } else {
+            imageVariant = urlString
         }
-        return urlString
+        return "account:\(accountScope)#generation:\(generation)#\(imageVariant)"
     }
 
     public func cachedImage(for urlString: String, maxPixelSize: CGFloat? = nil) -> NSImage? {
-        cache.object(forKey: cacheKey(for: urlString, maxPixelSize: maxPixelSize) as NSString)
+        let key = cacheKey(
+            for: urlString,
+            accountID: BackendProcess.shared.activeAccountID,
+            generation: cacheGeneration,
+            maxPixelSize: maxPixelSize
+        )
+        return cache.object(forKey: key as NSString)
     }
 
     public func loadImage(from urlString: String, maxPixelSize: CGFloat? = nil) async -> NSImage? {
-        let key = cacheKey(for: urlString, maxPixelSize: maxPixelSize)
+        let accountID = BackendProcess.shared.activeAccountID
+        let generation = cacheGeneration
+        let key = cacheKey(for: urlString, accountID: accountID, generation: generation, maxPixelSize: maxPixelSize)
         if let existing = cache.object(forKey: key as NSString) {
             return existing
         }
         if let task = inFlight[key] {
             return await task.value
         }
-        guard let url = URL(string: urlString) else { return nil }
+        guard let url = URL(string: urlString),
+              ["http", "https", "messengernative-media"].contains(url.scheme?.lowercased() ?? "") else { return nil }
 
-        let sessionRef = self.session
         let task = Task<NSImage?, Never> {
             do {
-                var request = URLRequest(url: url)
-                request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", forHTTPHeaderField: "User-Agent")
-                let (data, _) = try await sessionRef.data(for: request)
-                return Self.decodeImage(from: data, maxPixelSize: maxPixelSize)
+                let data: Data
+                if url.scheme == "messengernative-media",
+                   let attachmentID = url.pathComponents.last,
+                   let socketPath = BackendProcess.shared.socketPath {
+                    data = try await BackendAPIClient(socketPath: socketPath, accountID: accountID).media(attachmentID: attachmentID)
+                } else if let socketPath = BackendProcess.shared.socketPath {
+                    data = try await BackendAPIClient(socketPath: socketPath, accountID: accountID).media(url: url.absoluteString)
+                } else {
+                    return nil
+                }
+                let cgImage = await Task.detached(priority: .utility) {
+                    Self.decodeCGImage(from: data, maxPixelSize: maxPixelSize)
+                }.value
+                guard let cgImage else { return nil }
+                return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
             } catch {
                 return nil
             }
@@ -62,26 +74,27 @@ public final class NativeMediaCache {
         let image = await task.value
         inFlight.removeValue(forKey: key)
 
+        guard generation == cacheGeneration, accountID == BackendProcess.shared.activeAccountID else {
+            return nil
+        }
         if let image {
             cache.setObject(image, forKey: key as NSString, cost: Self.estimatedCost(of: image))
         }
         return image
     }
 
-    private nonisolated static func decodeImage(from data: Data, maxPixelSize: CGFloat?) -> NSImage? {
-        if let maxPixelSize, maxPixelSize > 0,
-           let source = CGImageSourceCreateWithData(data as CFData, nil) {
+    private nonisolated static func decodeCGImage(from data: Data, maxPixelSize: CGFloat?) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        if let maxPixelSize, maxPixelSize > 0 {
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceShouldCacheImmediately: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: Int(ceil(maxPixelSize))
             ]
-            if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
-                return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-            }
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         }
-        return NSImage(data: data)
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 
     private nonisolated static func estimatedCost(of image: NSImage) -> Int {
@@ -94,6 +107,11 @@ public final class NativeMediaCache {
     }
 
     public func clear() {
+        cacheGeneration &+= 1
+        for task in inFlight.values {
+            task.cancel()
+        }
+        inFlight.removeAll()
         cache.removeAllObjects()
     }
 }

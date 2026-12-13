@@ -93,6 +93,25 @@ struct E2EEPinOverlayView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
 
+                VStack(spacing: 8) {
+                    Button("Dùng mã khôi phục") {
+                        store.openRestoreMessagesSheet()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.googleSans(size: 12, weight: .medium))
+                    .foregroundStyle(accent)
+                    .disabled(store.isSubmittingRestore)
+
+                    Button("Bỏ qua tạm thời") {
+                        store.dismissE2EEPinChallenge()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.googleSans(size: 11.5, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .disabled(store.isSubmittingRestore)
+                }
+                .padding(.top, 4)
+
                 Spacer(minLength: 8)
             }
             .padding(.horizontal, 20)
@@ -122,9 +141,9 @@ struct E2EEPinOverlayView: View {
 
     private func updateDigits(with input: String, startingAt index: Int) {
         let filtered = input.filter(\.isNumber)
-        let incoming = Array(filtered)
-        store.restoreErrorMessage = nil
+        guard filtered != digits[index] else { return }
 
+        let incoming = Array(filtered)
         if incoming.isEmpty {
             digits[index] = ""
             if index > 0 {
@@ -133,6 +152,7 @@ struct E2EEPinOverlayView: View {
             return
         }
 
+        store.restoreErrorMessage = nil
         for (offset, character) in incoming.enumerated() {
             let target = index + offset
             guard target < digits.count else { break }

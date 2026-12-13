@@ -9,6 +9,8 @@ struct SettingsView: View {
     @Environment(\.liquidGlassEnabled) private var glassIsEnabled
 
     @State private var selectedSection: SettingsSection = .appearance
+    @State private var backendHealth = "Not checked"
+    @State private var isCheckingBackend = false
 
     private var accent: Color { store.accentTheme.color }
 
@@ -179,18 +181,24 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("Headless Native Engine") {
-                Toggle("Ultra-Lite Mode (block hidden fonts, video & image paint)", isOn: $store.ultraLiteMode)
-
-                LabeledContent("DOM Nodes", value: "\(store.metrics.domNodeCount)")
-                LabeledContent("Hidden Images / SVGs", value: "\(store.metrics.imageCount) / \(store.metrics.svgCount)")
-                LabeledContent("Synced Threads / Messages", value: "\(store.metrics.threadCount) / \(store.metrics.messageCount)")
+            Section("Local Backend") {
+                LabeledContent("Cached Threads", value: "\(store.threads.count)")
+                LabeledContent("Cached Messages", value: "\(store.messagesByThread.values.reduce(0) { $0 + $1.count })")
+                LabeledContent("Connection", value: backendHealth)
+                Button(isCheckingBackend ? "Checking…" : "Check Backend") {
+                    guard !isCheckingBackend else { return }
+                    isCheckingBackend = true
+                    Task { @MainActor in
+                        backendHealth = await store.backendHealthSummary()
+                        isCheckingBackend = false
+                    }
+                }
+                .disabled(isCheckingBackend)
             }
 
             Section("Session & Maintenance") {
                 HStack(spacing: 8) {
-                    Button("Reload Hidden Engine") { store.engine.reload() }
-                    Button("Force Sync") { store.engine.forceSync() }
+                    Button("Force Sync") { store.forceSync() }
                     Button("Clear Image Cache") { NativeMediaCache.shared.clear() }
                 }
 
@@ -201,7 +209,7 @@ struct SettingsView: View {
                 HStack {
                     Spacer()
                     Button("Sign Out", role: .destructive) {
-                        store.engine.clearSessionData()
+                        store.signOut()
                     }
                 }
             }

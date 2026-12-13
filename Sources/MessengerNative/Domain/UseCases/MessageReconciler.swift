@@ -1,11 +1,19 @@
 import Foundation
 
-/// Pure reconciliation of server DOM rows with the native message window and local sends.
+/// Pure reconciliation of backend messages with the native message window and local sends.
 enum MessageReconciler {
     static func normalizeMessageText(_ text: String) -> String {
         text.components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
+    }
+
+    /// Prepends an older cursor page without re-sorting the already ordered window.
+    static func prependOlderPage(_ older: [ChatMessage], to existing: [ChatMessage]) -> [ChatMessage] {
+        guard !existing.isEmpty else { return older }
+        guard !older.isEmpty else { return existing }
+        let olderIDs = Set(older.map(\.id))
+        return older + existing.filter { !olderIDs.contains($0.id) }
     }
 
     private static func replacingLocalSendProvenance(
@@ -15,7 +23,6 @@ enum MessageReconciler {
     ) -> ChatMessage {
         ChatMessage(
             id: message.id,
-            domIndex: message.domIndex,
             senderName: message.senderName,
             senderAvatarURL: message.senderAvatarURL,
             isOutgoing: message.isOutgoing,
@@ -33,7 +40,7 @@ enum MessageReconciler {
         )
     }
 
-    /// Reconciles optimistic locally-sent messages with confirmed DOM messages from Messenger.
+    /// Reconciles optimistic local sends with messages confirmed by the backend.
     static func reconcileMessages(existing: [ChatMessage], incoming: [ChatMessage]) -> [ChatMessage] {
         let now = Date()
         let recentOptimistic = existing.filter { message in
@@ -58,7 +65,7 @@ enum MessageReconciler {
             expectedOutgoingCounts[key] = max(expectedOutgoingCounts[key, default: 0], baseline + pending.count)
         }
 
-        // Messenger can expose a just-sent bubble through more than one fallback DOM row.
+        // A just-sent message may appear more than once while sync sources converge.
         // Keep that count bounded for a short window after optimistic confirmation as well.
         // Historical identical messages remain untouched once the local-send marker expires.
         let recentStartIndex = max(0, incoming.count - 10)

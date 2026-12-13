@@ -17,13 +17,6 @@ struct ChatView: View {
         VStack(spacing: 0) {
             chatHeader
 
-            if store.e2eeRestoreAvailable {
-                e2eeRestoreBanner
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
-
             messageList
 
             ComposerView(store: store)
@@ -158,30 +151,6 @@ struct ChatView: View {
 
             HStack(spacing: 6) {
                 Button {
-                    store.startCall(video: false)
-                } label: {
-                    SolarIcon(name: .phone, size: 14)
-                        .foregroundStyle(accent)
-                        .frame(width: 30, height: 30)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help(store.l10n.audioCall)
-                .accessibilityLabel(store.l10n.audioCall)
-
-                Button {
-                    store.startCall(video: true)
-                } label: {
-                    SolarIcon(name: .videoCamera, size: 14)
-                        .foregroundStyle(accent)
-                        .frame(width: 30, height: 30)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help(store.l10n.videoCall)
-                .accessibilityLabel(store.l10n.videoCall)
-
-                Button {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         store.showThreadInfo.toggle()
                     }
@@ -211,39 +180,6 @@ struct ChatView: View {
                     .frame(height: 0.5)
             }
         }
-    }
-
-    private var e2eeRestoreBanner: some View {
-        HStack(spacing: 10) {
-            SolarIcon(name: .shieldLock, size: 14)
-                .foregroundStyle(accent)
-
-            Text(
-                store.e2eeRestoreMessage.isEmpty
-                    ? "Restore encrypted messages using your PIN or recovery code."
-                    : store.e2eeRestoreMessage
-            )
-            .font(.googleSans(size: 12, weight: .medium))
-            .foregroundStyle(.primary)
-            .lineLimit(2)
-
-            Spacer(minLength: 8)
-
-            Button {
-                store.openRestoreMessagesSheet()
-            } label: {
-                Text("Enter Restore Code")
-                    .font(.googleSans(size: 11.5, weight: .semibold))
-                    .foregroundStyle(accent)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 5)
-                    .liquidGlassPill(selected: true, accent: accent)
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 9)
-        .liquidGlassSurface(cornerRadius: 14, tint: accent, shadowRadius: 8, shadowY: 3)
     }
 
     // MARK: - Message Scroll List
@@ -276,6 +212,14 @@ struct ChatView: View {
                                         .buttonStyle(.plain)
                                         .font(.googleSans(size: 12))
                                         .foregroundStyle(.secondary)
+                                } else if !store.hasMoreCachedHistory && store.historyConnectionStatus != "connected" {
+                                    Text(store.l10n.cachedHistoryOffline)
+                                        .font(.googleSans(size: 11))
+                                        .foregroundStyle(.tertiary)
+                                } else if !store.hasMoreCachedHistory && store.historyHasMoreBefore == false {
+                                    Text(store.l10n.beginningOfHistory)
+                                        .font(.googleSans(size: 11))
+                                        .foregroundStyle(.tertiary)
                                 } else {
                                     Color.clear.accessibilityHidden(true)
                                 }
@@ -283,15 +227,15 @@ struct ChatView: View {
                             .frame(height: 24)
                         }
 
-                        let grouping = store.activeMessageGrouping
-                        ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
-                            let item = idx < grouping.count ? grouping[idx] : MessageGroupInfo(position: .single, samePrev: false, sameNext: false)
+                        let firstMessageID = messages.first?.id
+                        ForEach(messages) { msg in
+                            let item = store.messageGroupingInfo(for: msg.id)
 
                             MessageBubbleView(
                                 message: msg,
                                 groupPosition: item.position,
                                 showSenderLabel: !item.samePrev,
-                                topSpacing: idx == 0 ? 0 : (item.samePrev ? 2 : 10),
+                                topSpacing: msg.id == firstMessageID ? 0 : (item.samePrev ? 2 : 10),
                                 maxBubbleWidth: maxBubbleWidth,
                                 incomingAvatarURL: headerAvatar,
                                 incomingTitle: headerTitle,
@@ -304,10 +248,10 @@ struct ChatView: View {
                                 onReply: { store.startReply(to: msg) },
                                 onReact: { emoji in store.react(to: msg, emoji: emoji) },
                                 onPreviewImage: { url in store.previewImageURL = url },
+                                onOpenAttachment: { attachment in store.openAttachment(attachment) },
                                 onRetry: msg.id.hasPrefix("failed_") ? { store.retryFailedMessage(msg) } : nil,
-                                onDelete: msg.id.hasPrefix("failed_") ? { store.deleteFailedMessage(msg) } : nil
+                                onDelete: (msg.id.hasPrefix("failed_") || msg.id.hasPrefix("uncertain_")) ? { store.deleteFailedMessage(msg) } : nil
                             )
-                            .id(msg.id)
                         }
 
                         if store.isOtherTyping {
@@ -330,10 +274,22 @@ struct ChatView: View {
                 .onChange(of: store.selectedThreadID) { _, _ in
                     isNearLatest = true
                     scrollToLatest(using: proxy)
+                    if let threadID = store.selectedThreadID {
+                        Task { @MainActor in
+                            await Task.yield()
+                            NativeResponsivenessMetrics.shared.finishConversationViewUpdate(threadID: threadID)
+                        }
+                    }
                 }
                 .onChange(of: messages.last?.id) { _, _ in
                     if isNearLatest {
                         scrollToLatest(using: proxy)
+                    }
+                    if let messageID = messages.last?.id {
+                        Task { @MainActor in
+                            await Task.yield()
+                            NativeResponsivenessMetrics.shared.finishOptimisticSendViewUpdate(messageID: messageID)
+                        }
                     }
                 }
                 .onChange(of: store.activeHeader?.threadId) { _, _ in

@@ -1,11 +1,16 @@
 import SwiftUI
 
-private struct EmojiCatalogEntry: Identifiable, Hashable {
+private struct EmojiCatalogEntry: Identifiable, Hashable, Sendable {
     let emoji: String
     let name: String
     let category: String
 
     var id: String { emoji }
+}
+
+private struct EmojiCatalogData: Sendable {
+    let entriesByCategory: [String: [EmojiCatalogEntry]]
+    let namesByEmoji: [String: String]
 }
 
 private enum EmojiCatalog {
@@ -14,28 +19,34 @@ private enum EmojiCatalog {
         "Travel & Places", "Activities", "Objects", "Symbols", "Flags"
     ]
 
-    static let entries: [EmojiCatalogEntry] = {
+    static func load() -> EmojiCatalogData {
         guard let url = Bundle.module.url(forResource: "emoji-test", withExtension: "txt"),
-              let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+              let text = try? String(contentsOf: url, encoding: .utf8) else {
+            return EmojiCatalogData(entriesByCategory: [:], namesByEmoji: [:])
+        }
 
+        let validCategories = Set(categories)
         var category = ""
-        var result: [EmojiCatalogEntry] = []
+        var entriesByCategory: [String: [EmojiCatalogEntry]] = [:]
+        var namesByEmoji: [String: String] = [:]
         for line in text.split(whereSeparator: \.isNewline) {
             let row = String(line)
             if row.hasPrefix("# group: ") {
                 category = String(row.dropFirst("# group: ".count))
                 continue
             }
-            guard categories.contains(category), row.contains("; fully-qualified") else { continue }
+            guard validCategories.contains(category), row.contains("; fully-qualified") else { continue }
             let parts = row.split(separator: "#", maxSplits: 1)
             guard parts.count == 2 else { continue }
             let detail = parts[1].trimmingCharacters(in: .whitespaces)
             let tokens = detail.split(maxSplits: 1, whereSeparator: \.isWhitespace)
             guard tokens.count == 2 else { continue }
-            result.append(EmojiCatalogEntry(emoji: String(tokens[0]), name: String(tokens[1]), category: category))
+            let entry = EmojiCatalogEntry(emoji: String(tokens[0]), name: String(tokens[1]), category: category)
+            entriesByCategory[category, default: []].append(entry)
+            namesByEmoji[entry.emoji] = entry.name
         }
-        return result
-    }()
+        return EmojiCatalogData(entriesByCategory: entriesByCategory, namesByEmoji: namesByEmoji)
+    }
 }
 
 struct EmojiPickerView: View {
@@ -44,6 +55,8 @@ struct EmojiPickerView: View {
     @AppStorage("messenger.emoji.recent") private var recentEmojiText = ""
     @State private var searchText = ""
     @State private var selectedCategory = EmojiCatalog.categories[0]
+    @State private var entriesByCategory: [String: [EmojiCatalogEntry]] = [:]
+    @State private var namesByEmoji: [String: String] = [:]
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 3), count: 8)
     private var recents: [String] { Array(recentEmojiText.split(separator: "\n").map(String.init).prefix(24)) }
@@ -84,6 +97,14 @@ struct EmojiPickerView: View {
         }
         .frame(width: 322)
         .liquidGlassSurface(cornerRadius: 16, shadowRadius: 18, shadowY: 8)
+        .task {
+            guard entriesByCategory.isEmpty else { return }
+            let catalog = await Task.detached(priority: .utility) {
+                EmojiCatalog.load()
+            }.value
+            entriesByCategory = catalog.entriesByCategory
+            namesByEmoji = catalog.namesByEmoji
+        }
     }
 
     private var searchField: some View {
@@ -133,7 +154,11 @@ struct EmojiPickerView: View {
     }
 
     private func visibleEntries(for category: String) -> [EmojiCatalogEntry] {
-        EmojiCatalog.entries.filter { $0.category == category && (normalizedQuery.isEmpty || $0.name.localizedCaseInsensitiveContains(normalizedQuery) || $0.emoji.contains(normalizedQuery)) }
+        let entries = entriesByCategory[category] ?? []
+        guard !normalizedQuery.isEmpty else { return entries }
+        return entries.filter {
+            $0.name.localizedCaseInsensitiveContains(normalizedQuery) || $0.emoji.contains(normalizedQuery)
+        }
     }
 
     private func emojiSection(title: String, id: String, emojis: [String]) -> some View {
@@ -153,7 +178,7 @@ struct EmojiPickerView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(EmojiCatalog.entries.first(where: { $0.emoji == emoji })?.name ?? emoji)
+                    .help(namesByEmoji[emoji] ?? emoji)
                 }
             }
         }

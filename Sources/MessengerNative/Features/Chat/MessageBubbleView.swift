@@ -15,40 +15,51 @@ public struct MessageGroupInfo: Equatable, Sendable {
 }
 
 public enum MessageGrouping {
+    public static func indexByMessageID(for messages: [ChatMessage]) -> [String: MessageGroupInfo] {
+        let groups = compute(for: messages)
+        var result: [String: MessageGroupInfo] = [:]
+        result.reserveCapacity(messages.count)
+        for index in messages.indices where index < groups.count {
+            result[messages[index].id] = groups[index]
+        }
+        return result
+    }
+
     public static func compute(for messages: [ChatMessage]) -> [MessageGroupInfo] {
         guard !messages.isEmpty else { return [] }
 
-        var resolvedSenders = Array(repeating: "", count: messages.count)
+        var sameAsPrevious = Array(repeating: false, count: messages.count)
         var lastIncomingSender = ""
+        var previousResolvedSender = ""
         for idx in messages.indices {
             let msg = messages[idx]
+            let resolvedSender: String
             if msg.isOutgoing {
                 lastIncomingSender = ""
-                resolvedSenders[idx] = "__self__"
+                resolvedSender = "__self__"
             } else if !msg.senderName.isEmpty {
                 lastIncomingSender = msg.senderName
-                resolvedSenders[idx] = msg.senderName
+                resolvedSender = msg.senderName
             } else if idx > 0, !messages[idx - 1].isOutgoing, (msg.sectionTimestamp ?? "").isEmpty {
-                resolvedSenders[idx] = lastIncomingSender
+                resolvedSender = lastIncomingSender
             } else {
                 lastIncomingSender = ""
-                resolvedSenders[idx] = ""
+                resolvedSender = ""
             }
+            if idx > 0 {
+                sameAsPrevious[idx] = canGroup(
+                    messages[idx - 1],
+                    msg,
+                    firstSender: previousResolvedSender,
+                    secondSender: resolvedSender
+                )
+            }
+            previousResolvedSender = resolvedSender
         }
 
         return messages.indices.map { idx in
-            let samePrev = idx > 0 && canGroup(
-                messages[idx - 1],
-                messages[idx],
-                firstSender: resolvedSenders[idx - 1],
-                secondSender: resolvedSenders[idx]
-            )
-            let sameNext = idx + 1 < messages.count && canGroup(
-                messages[idx],
-                messages[idx + 1],
-                firstSender: resolvedSenders[idx],
-                secondSender: resolvedSenders[idx + 1]
-            )
+            let samePrev = sameAsPrevious[idx]
+            let sameNext = idx + 1 < messages.count && sameAsPrevious[idx + 1]
             let pos: BubbleGroupPosition = switch (samePrev, sameNext) {
             case (false, false): .single
             case (false, true): .top
@@ -56,6 +67,52 @@ public enum MessageGrouping {
             case (true, false): .bottom
             }
             return MessageGroupInfo(position: pos, samePrev: samePrev, sameNext: sameNext)
+        }
+    }
+
+    /// Computes the grouping records for a newly prepended cursor page and the one
+    /// existing row whose previous neighbor changed. Returns nil when the page cannot
+    /// be safely evaluated without the full history (for example an empty sender at
+    /// its leading edge or duplicate IDs inside the fetched page). The caller checks
+    /// page-to-window overlap using the count returned by the page merger.
+    static func prependedPageUpdates(
+        _ older: [ChatMessage],
+        existing: [ChatMessage],
+        existingFirstGrouping: MessageGroupInfo?
+    ) -> [String: MessageGroupInfo]? {
+        guard !older.isEmpty,
+              !existing.isEmpty,
+              let existingFirstGrouping,
+              let olderFirst = older.first,
+              olderFirst.isOutgoing || !olderFirst.senderName.isEmpty else { return nil }
+
+        let olderIDs = Set(older.map(\.id))
+        guard olderIDs.count == older.count else { return nil }
+
+        let boundaryWindow = older + [existing[0]]
+        let boundaryGroupings = compute(for: boundaryWindow)
+        guard boundaryGroupings.count == boundaryWindow.count,
+              let updatedExistingFirst = boundaryGroupings.last else { return nil }
+
+        var updates: [String: MessageGroupInfo] = [:]
+        updates.reserveCapacity(older.count + 1)
+        for index in older.indices {
+            updates[older[index].id] = boundaryGroupings[index]
+        }
+        updates[existing[0].id] = MessageGroupInfo(
+            position: position(samePrev: updatedExistingFirst.samePrev, sameNext: existingFirstGrouping.sameNext),
+            samePrev: updatedExistingFirst.samePrev,
+            sameNext: existingFirstGrouping.sameNext
+        )
+        return updates
+    }
+
+    private static func position(samePrev: Bool, sameNext: Bool) -> BubbleGroupPosition {
+        switch (samePrev, sameNext) {
+        case (false, false): .single
+        case (false, true): .top
+        case (true, true): .middle
+        case (true, false): .bottom
         }
     }
 
@@ -94,6 +151,7 @@ struct MessageBubbleView: View {
     let onReply: () -> Void
     let onReact: (String) -> Void
     let onPreviewImage: (String) -> Void
+    let onOpenAttachment: (MessageAttachment) -> Void
     var onRetry: (() -> Void)? = nil
     var onDelete: (() -> Void)? = nil
 
@@ -393,11 +451,11 @@ struct MessageBubbleView: View {
                 }
             }
 
-            ForEach(message.attachments.filter { $0.kind == "file" }) { file in
-                if let url = URL(string: file.url) {
-                    Link(destination: url) {
+            ForEach(message.attachments.filter { ["file", "video", "audio"].contains($0.kind) }) { file in
+                if file.url.hasPrefix("messengernative-media://") {
+                    Button { onOpenAttachment(file) } label: {
                         HStack(spacing: 6) {
-                            SolarIcon(name: .fileSend, size: 13)
+                            SolarIcon(name: file.kind == "video" ? .videoCamera : .fileSend, size: 13)
                             Text(file.title ?? l10n.attachmentLabel)
                                 .lineLimit(1)
                         }
@@ -416,6 +474,17 @@ struct MessageBubbleView: View {
                                     .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.42), lineWidth: 0.75)
                             }
                         }
+                    }
+                    .buttonStyle(.plain)
+                } else if let url = URL(string: file.url) {
+                    Link(destination: url) {
+                        HStack(spacing: 6) {
+                            SolarIcon(name: .fileSend, size: 13)
+                            Text(file.title ?? l10n.attachmentLabel).lineLimit(1)
+                        }
+                        .font(.googleSans(size: 12, weight: .medium))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
                     }
                 }
             }

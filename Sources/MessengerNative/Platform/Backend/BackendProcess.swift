@@ -1,0 +1,209 @@
+import Foundation
+import OSLog
+import Darwin
+
+@MainActor
+final class BackendProcess {
+    static let shared = BackendProcess()
+    private static let logger = Logger(subsystem: "com.local.messengernative", category: "Backend")
+    private var process: Process?
+    private var inputPipe: Pipe?
+    private(set) var socketPath: String?
+    private(set) var stagingDirectory: URL?
+    private(set) var activeAccountID: String?
+    private let helperURLOverride: URL?
+    private let supportDirectoryOverride: URL?
+    private let databaseKeyProvider: @Sendable () throws -> Data
+    private let databaseKeyTimeout: Duration
+    private var databaseKeyTask: Task<Data, Error>?
+    var isRunning: Bool { process?.isRunning == true }
+
+    func setActiveAccountID(_ accountID: String?) {
+        activeAccountID = accountID
+    }
+
+    init(
+        helperURL: URL? = nil,
+        supportDirectory: URL? = nil,
+        databaseKeyProvider: @escaping @Sendable () throws -> Data = { try BackendDatabaseKeyStore.loadOrCreate() },
+        databaseKeyTimeout: Duration = .seconds(15)
+    ) {
+        self.helperURLOverride = helperURL
+        self.supportDirectoryOverride = supportDirectory
+        self.databaseKeyProvider = databaseKeyProvider
+        self.databaseKeyTimeout = databaseKeyTimeout
+    }
+
+    func start() async throws {
+        guard process?.isRunning != true else { return }
+        let helperURL = helperURLOverride ?? Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Helpers/MessengerBackend", isDirectory: false)
+        guard FileManager.default.isExecutableFile(atPath: helperURL.path) else {
+            throw BackendError.helperMissing
+        }
+
+        let supportDirectory: URL
+        if let override = supportDirectoryOverride {
+            supportDirectory = override
+        } else {
+            supportDirectory = try FileManager.default.url(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask,
+                appropriateFor: nil,
+                create: true
+            ).appendingPathComponent("MessengerNative", isDirectory: true)
+        }
+        try FileManager.default.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
+        let stagingURL = supportDirectory.appendingPathComponent("Staging", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingURL, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let socketURL = supportDirectory.appendingPathComponent("backend.sock")
+        let databaseURL = supportDirectory.appendingPathComponent("messenger.sqlite")
+        socketPath = socketURL.path
+        stagingDirectory = stagingURL
+
+        let child = Process()
+        let pipe = Pipe()
+        try setCloseOnExec(pipe.fileHandleForReading.fileDescriptor)
+        try setCloseOnExec(pipe.fileHandleForWriting.fileDescriptor)
+        child.executableURL = helperURL
+        child.arguments = ["-socket", socketURL.path, "-database", databaseURL.path]
+        child.standardInput = pipe.fileHandleForReading
+        child.standardOutput = FileHandle.nullDevice
+        child.standardError = FileHandle.nullDevice
+        child.terminationHandler = { [weak self] child in
+            Task { @MainActor in
+                Self.logger.error("Backend helper exited with status \(child.terminationStatus)")
+                if self?.process === child {
+                    self?.process = nil
+                    self?.inputPipe?.fileHandleForWriting.closeFile()
+                    self?.inputPipe = nil
+                }
+            }
+        }
+        try child.run()
+        process = child
+        inputPipe = pipe
+        do {
+            let databaseKey = try await loadDatabaseKey()
+            guard databaseKey.count == 32 else { throw BackendError.invalidDatabaseKey }
+            try pipe.fileHandleForWriting.write(contentsOf: databaseKey)
+        } catch {
+            pipe.fileHandleForWriting.closeFile()
+            child.terminate()
+            process = nil
+            inputPipe = nil
+            throw error
+        }
+    }
+
+    func stop() {
+        closeInputPipe()
+        guard let process, process.isRunning else { return }
+        process.terminate()
+        self.process = nil
+    }
+
+    func closeInputPipe() {
+        inputPipe?.fileHandleForWriting.closeFile()
+        inputPipe = nil
+    }
+
+    private func loadDatabaseKey() async throws -> Data {
+        let timeout = databaseKeyTimeout
+        let task: Task<Data, Error>
+        if let existingTask = databaseKeyTask {
+            task = existingTask
+        } else {
+            task = Task.detached(priority: .userInitiated, operation: databaseKeyProvider)
+            databaseKeyTask = task
+        }
+
+        do {
+            let key = try await withCheckedThrowingContinuation { continuation in
+                let gate = DatabaseKeyContinuation(continuation)
+                Task.detached(priority: .userInitiated) {
+                    do {
+                        gate.resume(with: .success(try await task.value))
+                    } catch {
+                        gate.resume(with: .failure(error))
+                    }
+                }
+                Task.detached(priority: .utility) {
+                    try? await Task.sleep(for: timeout)
+                    gate.resume(with: .failure(BackendError.databaseKeyTimedOut))
+                }
+            }
+            databaseKeyTask = nil
+            return key
+        } catch BackendError.databaseKeyTimedOut {
+            throw BackendError.databaseKeyTimedOut
+        } catch {
+            databaseKeyTask = nil
+            throw error
+        }
+    }
+
+    func restart() async throws {
+        let previous = process
+        closeInputPipe()
+
+        if let previous, previous.isRunning {
+            for _ in 0..<100 {
+                if !previous.isRunning { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            if previous.isRunning {
+                previous.terminate()
+                for _ in 0..<60 {
+                    if !previous.isRunning { break }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+            }
+            guard !previous.isRunning else { throw BackendError.helperDidNotStop }
+        }
+
+        if process === previous { process = nil }
+        try await start()
+    }
+
+    private func setCloseOnExec(_ descriptor: Int32) throws {
+        let flags = fcntl(descriptor, F_GETFD)
+        guard flags >= 0, fcntl(descriptor, F_SETFD, flags | FD_CLOEXEC) >= 0 else {
+            throw BackendError.couldNotSecurePipe
+        }
+    }
+}
+
+private final class DatabaseKeyContinuation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Data, Error>?
+
+    init(_ continuation: CheckedContinuation<Data, Error>) {
+        self.continuation = continuation
+    }
+
+    func resume(with result: Result<Data, Error>) {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume(with: result)
+    }
+}
+
+enum BackendError: Error, LocalizedError {
+    case helperMissing
+    case helperDidNotStop
+    case invalidDatabaseKey
+    case couldNotSecurePipe
+    case databaseKeyTimedOut
+
+    var errorDescription: String? {
+        switch self {
+        case .databaseKeyTimedOut:
+            return "MessengerNative could not read its local encryption key from Keychain. Check that your login keychain is unlocked, then retry."
+        default:
+            return nil
+        }
+    }
+}
