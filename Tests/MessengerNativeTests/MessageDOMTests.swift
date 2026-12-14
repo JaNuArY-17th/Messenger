@@ -4,6 +4,50 @@ import WebKit
 
 final class MessageDOMTests: XCTestCase {
     @MainActor
+    func testReplyResolvesOwnedActionsAfterRemountAndRejectsOtherMessages() async throws {
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 500))
+        let modules = ["Selectors", "DomUtils", "MessageDomAdapter", "ComposerDomAdapter", "MessageActionDomAdapter", "ActionDomAdapter"]
+            .map { WebResourceLoader.loadText(named: $0, ext: "js", subdirectory: "DOM") }
+            .joined(separator: "\n")
+        let result = try await view.callAsyncJavaScript("""
+        \(modules)
+        const location = {pathname:'/t/123/'};
+        const results = [];
+        for (const mode of ['sibling', 'portal', 'missing']) {
+          document.body.innerHTML = '<main role="main"><div role="log"><section><div role="row">' +
+            '<div role="article" data-message-id="target">hello</div></div></section>' +
+            '<div role="row"><div role="article" data-message-id="other"></div>' +
+            '<button aria-label="Reply" id="wrong"></button></div></div><span id="label">Reply</span></main>';
+          const main = document.querySelector('main');
+          const row = document.querySelector('[role=row]');
+          let wrong = false;
+          document.getElementById('wrong').onclick = () => wrong = true;
+          let count = 0;
+          row.onpointerover = event => {
+            if (event.pointerType !== 'mouse' || mode === 'missing') return;
+            if (++count === 1) {
+              row.firstElementChild.replaceWith(row.firstElementChild.cloneNode(true));
+              return;
+            }
+            if (document.getElementById('actions')) return;
+            const bar = document.createElement('div');
+            bar.id = 'actions';
+            bar.setAttribute('role','toolbar');
+            bar.innerHTML = '<button aria-labelledby="label"></button>';
+            if (mode === 'portal') row.setAttribute('aria-owns', 'actions');
+            (mode === 'portal' ? document.body : row.parentElement).append(bar);
+            bar.firstChild.onclick = () => main.insertAdjacentHTML('beforeend','<button aria-label="Cancel reply">X</button>');
+          };
+          const response = await ACTION_DOM_ADAPTER.replyToMessage('target','123',mode);
+          results.push(response.status, wrong);
+          ACTION_DOM_ADAPTER.cancelReply(mode);
+        }
+        return results.join(':');
+        """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? String, "prepared:false:prepared:false:replyActionNotFound:false")
+    }
+
+    @MainActor
     func testReplyPreparationUsesScraperViewportForStableAndFallbackIDs() async throws {
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 500))
         let modules = ["Selectors", "DomUtils", "MessageDomAdapter", "ComposerDomAdapter", "MessageActionDomAdapter", "ActionDomAdapter"]
@@ -47,6 +91,57 @@ final class MessageDOMTests: XCTestCase {
         """, arguments: [:], in: nil, contentWorld: .page)
 
         XCTAssertEqual(result as? String, "prepared:true:true:true:true|prepared:true:true:true:true")
+    }
+
+    @MainActor
+    func testReplyPreparationMountsToolbarOnHoverAndConfirmsBanner() async throws {
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 500))
+        let modules = ["Selectors", "DomUtils", "MessageDomAdapter", "ComposerDomAdapter", "MessageActionDomAdapter", "ActionDomAdapter"]
+            .map { WebResourceLoader.loadText(named: $0, ext: "js", subdirectory: "DOM") }
+            .joined(separator: "\n")
+
+        let result = try await view.callAsyncJavaScript("""
+        \(modules)
+        const location = {pathname: '/t/456/'};
+        document.body.innerHTML =
+          '<div role="main">' +
+            '<button aria-label="Close" style="width:24px;height:24px"></button>' +
+            '<div role="grid"><div role="row"><div role="gridcell">' +
+              '<div role="article" data-message-id="m-hover" style="height:80px">' +
+                '<div data-scope="messages_table" data-message-id="m-hover"><div dir="auto">Gôn</div></div>' +
+              '</div>' +
+            '</div></div></div>' +
+          '</div>';
+
+        const row = document.querySelector('[role="row"]');
+        let hoveredCount = 0;
+        row.addEventListener('mouseover', () => {
+          hoveredCount++;
+          if (row.querySelector('[role="toolbar"]')) return;
+          const toolbar = document.createElement('div');
+          toolbar.setAttribute('role', 'toolbar');
+          const replyBtn = document.createElement('div');
+          replyBtn.setAttribute('role', 'button');
+          replyBtn.innerHTML = '<svg aria-label="Trả lời"></svg>';
+          replyBtn.addEventListener('click', () => {
+            const banner = document.createElement('div');
+            banner.innerHTML = '<span>Đang trả lời Gôn</span><button aria-label="Đóng" style="width:24px;height:24px"></button>';
+            banner.querySelector('button').addEventListener('click', () => banner.remove());
+            document.querySelector('[role="main"]').appendChild(banner);
+          });
+          toolbar.appendChild(replyBtn);
+          row.appendChild(toolbar);
+        });
+
+        const decoyMatchedBefore = !!replyBannerButton();
+        const response = await ACTION_DOM_ADAPTER.replyToMessage('m-hover', '456', 'req-hover');
+        const matchedBanner = replyMatches('456', 'm-hover', 'req-hover');
+        ACTION_DOM_ADAPTER.cancelReply('req-hover');
+        const clearedAfterCancel = !replyBannerButton();
+        return [decoyMatchedBefore, hoveredCount > 0, response.status, matchedBanner, clearedAfterCancel].join(':');
+        """, arguments: [:], in: nil, contentWorld: .page)
+
+        XCTAssertEqual(result as? String, "false:true:prepared:true:true")
     }
 
     @MainActor

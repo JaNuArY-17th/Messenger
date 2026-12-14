@@ -2,16 +2,35 @@ import Foundation
 
 public struct MessageAttachment: Identifiable, Codable, Hashable, Sendable {
     public let id: String
-    public let kind: String // "image" | "link" | "file" | "sticker"
+    public let kind: String // "image" | "link" | "file" | "sticker" | "video" | "audio"
     public let url: String
     public var aspectRatio: Double?
     public let title: String?
+    public let mimeType: String?
+    public let fileSize: Int64?
+    public let durationMs: Int?
+    public let playableURL: String?
 
-    public init(id: String = UUID().uuidString, kind: String, url: String, title: String? = nil) {
+    public init(
+        id: String = UUID().uuidString,
+        kind: String,
+        url: String,
+        aspectRatio: Double? = nil,
+        title: String? = nil,
+        mimeType: String? = nil,
+        fileSize: Int64? = nil,
+        durationMs: Int? = nil,
+        playableURL: String? = nil
+    ) {
         self.id = id
         self.kind = kind
         self.url = url
+        self.aspectRatio = aspectRatio
         self.title = title
+        self.mimeType = mimeType
+        self.fileSize = fileSize
+        self.durationMs = durationMs
+        self.playableURL = playableURL
     }
 }
 
@@ -19,10 +38,38 @@ public struct MessageReaction: Identifiable, Codable, Hashable, Sendable {
     public var id: String { emoji }
     public let emoji: String
     public let count: Int
+    public let actorIDs: [String]
 
-    public init(emoji: String, count: Int = 1) {
+    enum CodingKeys: String, CodingKey {
+        case emoji, count, actorIDs
+    }
+
+    public init(emoji: String, count: Int = 1, actorIDs: [String] = []) {
         self.emoji = emoji
         self.count = count
+        self.actorIDs = actorIDs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        emoji = try container.decode(String.self, forKey: .emoji)
+        count = try container.decodeIfPresent(Int.self, forKey: .count) ?? 1
+        actorIDs = try container.decodeIfPresent([String].self, forKey: .actorIDs) ?? []
+    }
+}
+
+public struct MessageReadReceipt: Identifiable, Codable, Hashable, Sendable {
+    public var id: String { userID }
+    public let userID: String
+    public let name: String?
+    public let readTimestampMs: Int64?
+    public let avatarURL: String?
+
+    public init(userID: String, name: String? = nil, readTimestampMs: Int64? = nil, avatarURL: String? = nil) {
+        self.userID = userID
+        self.name = name
+        self.readTimestampMs = readTimestampMs
+        self.avatarURL = avatarURL
     }
 }
 
@@ -75,12 +122,16 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
     public let isOutgoing: Bool
     public let text: String
     public let timestampText: String
+    public let timestampMs: Int64?
+    public let offlineThreadingID: String?
     public let sectionTimestamp: String?
     public let attachments: [MessageAttachment]
     public let reactions: [MessageReaction]
     public let replyTo: ReplyPreview?
     public let deliveryStatus: String?
     public let seenByAvatars: [String]
+    public let readReceipts: [MessageReadReceipt]
+    public let dataSource: String?
     public let isOptimistic: Bool
     public let optimisticCreatedAt: Date?
     public let optimisticBaselineCount: Int?
@@ -93,12 +144,16 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
         case isOutgoing
         case text
         case timestampText
+        case timestampMs
+        case offlineThreadingID
         case sectionTimestamp
         case attachments
         case reactions
         case replyTo
         case deliveryStatus
         case seenByAvatars
+        case readReceipts
+        case dataSource
         case isOptimistic
     }
 
@@ -111,12 +166,16 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
         isOutgoing: Bool,
         text: String,
         timestampText: String = "",
+        timestampMs: Int64? = nil,
+        offlineThreadingID: String? = nil,
         sectionTimestamp: String? = nil,
         attachments: [MessageAttachment] = [],
         reactions: [MessageReaction] = [],
         replyTo: ReplyPreview? = nil,
         deliveryStatus: String? = nil,
         seenByAvatars: [String] = [],
+        readReceipts: [MessageReadReceipt] = [],
+        dataSource: String? = nil,
         isOptimistic: Bool = false,
         optimisticCreatedAt: Date? = nil,
         optimisticBaselineCount: Int? = nil
@@ -129,12 +188,16 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
         self.isOutgoing = isOutgoing
         self.text = text
         self.timestampText = timestampText
+        self.timestampMs = timestampMs
+        self.offlineThreadingID = offlineThreadingID
         self.sectionTimestamp = sectionTimestamp
         self.attachments = attachments
         self.reactions = reactions
         self.replyTo = replyTo
         self.deliveryStatus = deliveryStatus
         self.seenByAvatars = seenByAvatars
+        self.readReceipts = readReceipts
+        self.dataSource = dataSource
         self.isOptimistic = isOptimistic
         self.optimisticCreatedAt = optimisticCreatedAt
         self.optimisticBaselineCount = optimisticBaselineCount
@@ -150,12 +213,16 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
         isOutgoing = try container.decode(Bool.self, forKey: .isOutgoing)
         text = try container.decode(String.self, forKey: .text)
         timestampText = try container.decodeIfPresent(String.self, forKey: .timestampText) ?? ""
+        timestampMs = try container.decodeIfPresent(Int64.self, forKey: .timestampMs)
+        offlineThreadingID = try container.decodeIfPresent(String.self, forKey: .offlineThreadingID)
         sectionTimestamp = try container.decodeIfPresent(String.self, forKey: .sectionTimestamp)
         attachments = try container.decodeIfPresent([MessageAttachment].self, forKey: .attachments) ?? []
         reactions = try container.decodeIfPresent([MessageReaction].self, forKey: .reactions) ?? []
         replyTo = try container.decodeIfPresent(ReplyPreview.self, forKey: .replyTo)
         deliveryStatus = try container.decodeIfPresent(String.self, forKey: .deliveryStatus)
         seenByAvatars = try container.decodeIfPresent([String].self, forKey: .seenByAvatars) ?? []
+        readReceipts = try container.decodeIfPresent([MessageReadReceipt].self, forKey: .readReceipts) ?? []
+        dataSource = try container.decodeIfPresent(String.self, forKey: .dataSource)
         isOptimistic = try container.decodeIfPresent(Bool.self, forKey: .isOptimistic) ?? false
         optimisticCreatedAt = nil
         optimisticBaselineCount = nil

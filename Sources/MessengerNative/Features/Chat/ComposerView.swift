@@ -113,6 +113,7 @@ struct ComposerView: View {
                         dynamicHeight: $composerHeight,
                         placeholder: store.l10n.messagePlaceholder,
                         focusTrigger: store.composerFocusTrigger,
+                        fontID: AppFontManager.shared.activeFontID,
                         onSubmit: {
                             store.sendCurrentDraft()
                         },
@@ -211,6 +212,7 @@ struct NativeComposerTextView: NSViewRepresentable {
     @Binding var dynamicHeight: CGFloat
     let placeholder: String
     let focusTrigger: Int
+    let fontID: String
     let onSubmit: () -> Void
     let onCancel: () -> Void
     let onPasteImage: (Data) -> Void
@@ -230,7 +232,7 @@ struct NativeComposerTextView: NSViewRepresentable {
         textView.isRichText = false
         textView.allowsUndo = true
         textView.drawsBackground = false
-        textView.font = NSFont(name: "GoogleSansText-Regular", size: 13.5) ?? .systemFont(ofSize: 13.5)
+        textView.font = GoogleSansFont.nsFont(size: 13.5, weight: .regular)
         textView.textContainerInset = NSSize(width: 0, height: 6)
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
@@ -249,6 +251,10 @@ struct NativeComposerTextView: NSViewRepresentable {
         context.coordinator.parent = self
         guard let textView = scrollView.documentView as? ComposerNSTextView else { return }
         context.coordinator.textView = textView
+        if context.coordinator.lastFontID != fontID {
+            context.coordinator.lastFontID = fontID
+            textView.font = GoogleSansFont.nsFont(size: 13.5, weight: .regular)
+        }
         if !textView.hasMarkedText(), textView.string != text {
             textView.string = text
         }
@@ -269,6 +275,7 @@ struct NativeComposerTextView: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: NativeComposerTextView
         var lastFocusTrigger: Int = 0
+        var lastFontID: String = ""
         weak var textView: ComposerNSTextView?
         nonisolated(unsafe) private var emojiObserver: NSObjectProtocol?
 

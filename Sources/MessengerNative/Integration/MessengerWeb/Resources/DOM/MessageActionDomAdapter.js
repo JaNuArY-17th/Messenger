@@ -16,13 +16,15 @@
   }
 
   // Hover helper scoped strictly to the target [role="article"] bubble
-  function hoverArticle(messageId, threadId) {
+  function hoverArticle(messageId, threadId, options = {}) {
     const article = findMessageArticle(messageId, threadId);
     if (!article) return null;
 
-    try {
-      article.scrollIntoView({ block: "center", behavior: "instant" });
-    } catch (_) {}
+    if (options.scroll !== false) {
+      try {
+        article.scrollIntoView({ block: "center", behavior: "instant" });
+      } catch (_) {}
+    }
 
     const target =
       article.querySelector(META_SELECTORS.element_data_scope_messages_table_dir_auto) ||
@@ -30,21 +32,74 @@
       article;
     const rect = target.getBoundingClientRect();
     const opts = {
+      pointerType: "mouse",
+      pointerId: 1,
+      isPrimary: true,
+      view: window,
+      composed: true,
       bubbles: true,
       cancelable: true,
       clientX: rect.left + rect.width / 2,
       clientY: rect.top + rect.height / 2
     };
+    const gridcell = article.closest("[role=\"gridcell\"]");
     const row = article.closest("[role=\"row\"]");
-    const hoverTargets = [target, article, row].filter((el, idx, arr) => el && arr.indexOf(el) === idx);
+    const hoverTargets = [target, article, gridcell, row].filter((el, idx, arr) => el && arr.indexOf(el) === idx);
     for (const el of hoverTargets) {
       el.dispatchEvent(new PointerEvent("pointerover", opts));
-      el.dispatchEvent(new PointerEvent("pointerenter", opts));
+      el.dispatchEvent(new PointerEvent("pointerenter", {...opts, bubbles: false}));
+      el.dispatchEvent(new PointerEvent("pointermove", opts));
       el.dispatchEvent(new MouseEvent("mouseover", opts));
-      el.dispatchEvent(new MouseEvent("mouseenter", opts));
+      el.dispatchEvent(new MouseEvent("mouseenter", {...opts, bubbles: false}));
       el.dispatchEvent(new MouseEvent("mousemove", opts));
     }
     return article;
+  }
+
+  // Only expand through wrappers that belong to this one message.
+  function resolveReplyControl(article, diagnostics) {
+    const viewport = resolveMessageLogContainer();
+    const scopes = new Set([article]);
+    for (let parent = article.parentElement; parent && parent !== viewport; parent = parent.parentElement) {
+      if (parent.matches(META_SELECTORS.main) || parent.querySelectorAll(META_SELECTORS.article).length !== 1) break;
+      scopes.add(parent);
+    }
+    const references = (node, attr) => (node.getAttribute(attr) || "").split(/\s+/)
+      .filter(Boolean).map(id => document.getElementById(id)).filter(Boolean);
+    for (const node of [...scopes]) {
+      for (const attr of ["aria-owns", "aria-controls"]) {
+        for (const bar of references(node, attr)) {
+          if (bar.matches(META_SELECTORS.toolbar) && !bar.closest(META_SELECTORS.article) &&
+              !bar.closest('[role="row"]') && !bar.querySelector(META_SELECTORS.article)) scopes.add(bar);
+        }
+      }
+    }
+    const seen = new Set();
+    for (const scope of scopes) {
+      if (scope.matches(META_SELECTORS.toolbar) || scope.querySelector(META_SELECTORS.toolbar)) diagnostics.toolbar = true;
+      for (const button of scope.querySelectorAll('button, [role="button"], [tabindex][aria-label]')) {
+        if (seen.has(button) || button.closest('a[href]')) continue;
+        const row = button.closest('[role="row"]');
+        if (row && !row.contains(article)) continue;
+        seen.add(button);
+        const owner = button.closest(META_SELECTORS.article);
+        if (owner && owner !== article) continue;
+        const labels = [];
+        for (const node of [button, ...button.querySelectorAll('[aria-label], [aria-labelledby], [title], svg title')]) {
+          labels.push(node.getAttribute("aria-label"), node.getAttribute("title"),
+            ...references(node, "aria-labelledby").map(ref => ref.textContent));
+          if (node.localName === "title") labels.push(node.textContent);
+        }
+        if (!labels.some(Boolean)) labels.push(button.textContent);
+        if (!labels.some(label => label && /^(?:reply|trả lời|phản hồi)(?:\s+(?:to message|to this message|tin nhắn|tin nhắn này|this message))?$/iu.test(cleanText(label)))) continue;
+        if (button.matches(':disabled') || button.closest('[aria-disabled="true"], [inert], [data-inert-contents="true"]')) {
+          diagnostics.blocked = true;
+          continue;
+        }
+        return button;
+      }
+    }
+    return null;
   }
 
   let replyGeneration = 0;
@@ -53,8 +108,26 @@
 
   function replyBannerButton() {
     const main = document.querySelector(META_SELECTORS.main);
-    return Array.from(main?.querySelectorAll(META_SELECTORS.reply_cancel) || [])
+    if (!main) return undefined;
+    const exact = Array.from(main.querySelectorAll(META_SELECTORS.reply_cancel))
       .find(el => !el.closest(META_SELECTORS.log) && el.getBoundingClientRect().width > 0);
+    if (exact) return exact;
+
+    const closeCandidates = Array.from(main.querySelectorAll('button[aria-label], [role="button"][aria-label]'));
+    return closeCandidates.find(el => {
+      if (el.closest(META_SELECTORS.log) || el.closest(META_SELECTORS.dialog)) return false;
+      if (el.getBoundingClientRect().width <= 0) return false;
+      const label = cleanText(el.getAttribute("aria-label") || "");
+      if (!/^(close|đóng)\b/i.test(label)) return false;
+      let container = el.parentElement;
+      for (let depth = 0; depth < 3 && container && container !== main; depth++, container = container.parentElement) {
+        if (container.querySelector(META_SELECTORS.log)) break;
+        if (/đang trả lời|replying to/i.test(cleanText(container.textContent))) {
+          return true;
+        }
+      }
+      return false;
+    });
   }
 
   function replyMatches(threadId, messageId, requestID) {

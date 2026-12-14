@@ -45,6 +45,31 @@ public final class NativeMediaCache {
         if let task = inFlight[key] {
             return await task.value
         }
+
+        // Fast-path for decrypted E2EE images converted from WebKit blob: URLs to data: URLs
+        if urlString.hasPrefix("data:") {
+            let task = Task<NSImage?, Never>.detached(priority: .userInitiated) {
+                guard let commaIdx = urlString.firstIndex(of: ",") else { return nil }
+                let header = urlString[..<commaIdx]
+                let payload = String(urlString[urlString.index(after: commaIdx)...])
+                let rawData: Data?
+                if header.contains(";base64") {
+                    rawData = Data(base64Encoded: payload, options: .ignoreUnknownCharacters)
+                } else {
+                    rawData = payload.removingPercentEncoding?.data(using: .utf8)
+                }
+                guard let rawData else { return nil }
+                return Self.decodeImage(from: rawData, maxPixelSize: maxPixelSize)
+            }
+            inFlight[key] = task
+            let image = await task.value
+            inFlight.removeValue(forKey: key)
+            if let image {
+                cache.setObject(image, forKey: key as NSString, cost: Self.estimatedCost(of: image))
+            }
+            return image
+        }
+
         guard let url = URL(string: urlString) else { return nil }
 
         let sessionRef = self.session

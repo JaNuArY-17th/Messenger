@@ -14,6 +14,7 @@ let package = Package(
             name: "MessengerNative",
             resources: [
                 .copy("Integration/MessengerWeb/Resources/Bridge"),
+                .copy("Integration/MessengerWeb/Resources/Store"),
                 .copy("Integration/MessengerWeb/Resources/DOM"),
                 .copy("Integration/MessengerWeb/Resources/Runtime"),
                 .copy("Integration/MessengerWeb/Resources/message-identity.js"),

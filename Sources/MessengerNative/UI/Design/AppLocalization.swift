@@ -104,6 +104,11 @@ public struct L10n: Sendable {
     public var react: String { text("Bày tỏ cảm xúc", "React") }
     public var more: String { text("Thêm", "More") }
     public var sendingStatus: String { text("Đang gửi", "Sending") }
+    public var sentStatus: String { text("Đã gửi", "Sent") }
+    public var deliveredStatus: String { text("Đã nhận", "Delivered") }
+    public func seenBy(_ names: String) -> String {
+        text("Đã xem bởi \(names)", "Seen by \(names)")
+    }
     public var failedStatus: String { text("Gửi thất bại", "Failed to send") }
     public var scrollToLatest: String { text("Tin nhắn mới nhất", "Latest messages") }
     public var loadingMessages: String { text("Đang tải tin nhắn...", "Loading messages...") }
@@ -135,6 +140,27 @@ public struct L10n: Sendable {
     public var notificationsSection: String { text("Thông báo hệ thống", "System Notifications") }
     public var enableNotificationsLabel: String { text("Bật thông báo macOS khi có tin nhắn mới", "Show macOS notifications for new messages") }
     public var notificationsHint: String { text("Các đoạn chat đã tắt thông báo sẽ không hiện thông báo hệ thống.", "Muted conversations will not trigger system notifications.") }
+
+    // MARK: - Custom Fonts
+    public var fontSectionTitle: String { text("Font chữ", "Font") }
+    public var defaultFontName: String { text("Google Sans (Mặc định)", "Google Sans (Default)") }
+    public var importFontButton: String { text("Tải font lên…", "Import Font…") }
+    public var fontImportSubtitle: String {
+        text(
+            "Hỗ trợ .ttf, .otf, .ttc. Ký tự tiếng Việt bị thiếu sẽ tự động fallback về Google Sans.",
+            "Supports .ttf, .otf, .ttc. Missing Vietnamese glyphs automatically fall back to Google Sans."
+        )
+    }
+    public var vietnameseSupportedBadge: String { text("Việt hóa đầy đủ", "Vietnamese ready") }
+    public var vietnameseFallbackBadge: String { text("Fallback Google Sans", "Fallback: Google Sans") }
+    public var fontPreviewLabel: String { text("Xem trước", "Preview") }
+    public var fontPreviewSample: String {
+        text(
+            "Tiếng Việt có dấu: Ăn cơm chưa bạn ơi? Đẹp quá!",
+            "Vietnamese fallback: Tiếng Việt có dấu đầy đủ — Ăn cơm chưa?"
+        )
+    }
+    public var removeFontHelp: String { text("Xóa font này", "Remove font") }
 
     // MARK: - Cookie Import Confirmation
     public var importConfirmTitle: String { text("Nhập phiên đăng nhập từ liên kết?", "Import session from link?") }

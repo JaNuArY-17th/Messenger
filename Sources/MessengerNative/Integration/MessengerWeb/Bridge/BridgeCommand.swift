@@ -29,6 +29,10 @@ enum BridgeCommand: String, CaseIterable, Sendable {
     case searchThreads
     case startCall
     case toggleMuteThread
+    case probeLightspeed
+    case queryLightspeedThreads
+    case queryLightspeedMessages
+    case queryLightspeedReactions
 
     func call(arguments: [String] = []) -> String {
         "window.__MessengerBridge?.\(rawValue)(\(arguments.joined(separator: ", ")))"

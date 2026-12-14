@@ -70,6 +70,10 @@ public struct ThreadLoadTimings: Sendable {
 @Observable
 public final class MessengerStore {
     public let engine: MessengerWebEngine
+    public var backend: any MessengerBackend { engine }
+
+    // Backend store status (Lightspeed IndexedDB)
+    public var lightspeedStatus: LightspeedStatus = .unavailable
 
     // Auth & connection
     public var authState: AuthState = .loading
@@ -572,6 +576,12 @@ public final class MessengerStore {
                 metrics = m
             }
 
+        case .lightspeedStatus:
+            if let status = payload.lightspeedStatus {
+                lightspeedStatus = status
+                engine.setLightspeedActive(status.isAvailable && status.messageCount > 0)
+            }
+
         }
     }
 
@@ -951,6 +961,16 @@ public final class MessengerStore {
             guard !Task.isCancelled,
                   selectedThreadID == tid,
                   (messagesByThread[tid] ?? []).isEmpty else { return }
+
+            // When ReStore is alive, retry SPA navigation once before ever resorting to a full page reload
+            if lightspeedStatus.isAvailable {
+                engine.selectThread(href: thread.href)
+                onForceSync?()
+                try? await Task.sleep(for: threadLoadTimings.nudgeWait)
+                guard !Task.isCancelled,
+                      selectedThreadID == tid,
+                      (messagesByThread[tid] ?? []).isEmpty else { return }
+            }
 
             let now = Date()
             let cooldownElapsed = lastThreadHardReloadAt[tid].map {

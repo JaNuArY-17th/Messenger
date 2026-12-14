@@ -4,6 +4,7 @@ import AppKit
 enum WebResourceLoader {
     private static let messengerBridgeModules = [
         ("Bridge", "BridgeBootstrap"),
+        ("Store", "LightspeedDBAdapter"),
         ("DOM", "Selectors"),
         ("DOM", "DomUtils"),
         ("DOM", "AuthDomAdapter"),

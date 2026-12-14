@@ -8,7 +8,7 @@ final class ChatScrollCoordinator: NSObject {
     var phase = Phase.openingThread
     var following: Bool { phase != .readingHistory && phase != .loadingOlder }
     var unread = 0
-    @ObservationIgnored var moving = false
+    var moving = false
     let metrics = ScrollMetricsModel()
     @ObservationIgnored private var link: CADisplayLink?
     @ObservationIgnored private var start = 0.0

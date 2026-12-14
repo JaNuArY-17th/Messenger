@@ -5,6 +5,7 @@ public enum BridgeEvent: String, Codable, Sendable {
     case activeHeader
     case authState
     case fileSendState
+    case lightspeedStatus
     case messageDelta
     case messages
     case metrics
@@ -73,5 +74,51 @@ public struct MessengerProfile: Codable, Equatable, Sendable {
         self.avatarURL = avatarURL
         self.username = username
         self.nickname = nickname
+    }
+}
+
+public struct LightspeedStatus: Codable, Equatable, Sendable {
+    public let isAvailable: Bool
+    public let databaseName: String?
+    public let storeNames: [String]
+    public let threadCount: Int
+    public let messageCount: Int
+    public let contactCount: Int
+    public let reactionCount: Int
+    public let attachmentCount: Int
+    public let schemaSample: [String: [String]]?
+
+    public static let unavailable = LightspeedStatus(
+        isAvailable: false,
+        databaseName: nil,
+        storeNames: [],
+        threadCount: 0,
+        messageCount: 0,
+        contactCount: 0,
+        reactionCount: 0,
+        attachmentCount: 0,
+        schemaSample: nil
+    )
+
+    public init(
+        isAvailable: Bool,
+        databaseName: String? = nil,
+        storeNames: [String] = [],
+        threadCount: Int = 0,
+        messageCount: Int = 0,
+        contactCount: Int = 0,
+        reactionCount: Int = 0,
+        attachmentCount: Int = 0,
+        schemaSample: [String: [String]]? = nil
+    ) {
+        self.isAvailable = isAvailable
+        self.databaseName = databaseName
+        self.storeNames = storeNames
+        self.threadCount = threadCount
+        self.messageCount = messageCount
+        self.contactCount = contactCount
+        self.reactionCount = reactionCount
+        self.attachmentCount = attachmentCount
+        self.schemaSample = schemaSample
     }
 }

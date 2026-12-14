@@ -27,12 +27,13 @@ public struct BridgePayload: Codable, Sendable {
     public let e2eeRestoreAvailable: Bool?
     public let e2eeRestoreMessage: String?
     public let fileSendStatus: String?
+    public let lightspeedStatus: LightspeedStatus?
 
     private enum CodingKeys: String, CodingKey {
         case type, protocolVersion, authStatus, authReason, authPrompt, unreadTitleCount
         case messageSession, revision, messageOrder
         case threads, searchResults, profile, activeHeader, threadID, messages, isTyping, metrics
-        case error, replyTarget, e2eeRestoreAvailable, e2eeRestoreMessage
+        case error, replyTarget, e2eeRestoreAvailable, e2eeRestoreMessage, lightspeedStatus
         case fileSendStatus = "status"
     }
 
@@ -57,6 +58,8 @@ public struct BridgePayload: Codable, Sendable {
             missing = metrics == nil ? "metrics" : nil
         case .profile:
             missing = presentFields.contains("profile") ? nil : "profile"
+        case .lightspeedStatus:
+            missing = lightspeedStatus == nil ? "lightspeedStatus" : nil
         }
         if let missing {
             throw BridgeCodecError.missingRequiredField(event: event, field: missing)
@@ -82,7 +85,8 @@ public struct BridgePayload: Codable, Sendable {
         replyTarget: ReplyPreview? = nil,
         e2eeRestoreAvailable: Bool? = nil,
         e2eeRestoreMessage: String? = nil,
-        fileSendStatus: String? = nil
+        fileSendStatus: String? = nil,
+        lightspeedStatus: LightspeedStatus? = nil
     ) {
         self.event = event
         self.protocolVersion = protocolVersion
@@ -103,6 +107,7 @@ public struct BridgePayload: Codable, Sendable {
         self.e2eeRestoreAvailable = e2eeRestoreAvailable
         self.e2eeRestoreMessage = e2eeRestoreMessage
         self.fileSendStatus = fileSendStatus
+        self.lightspeedStatus = lightspeedStatus
     }
 
     public init(from decoder: Decoder) throws {
@@ -133,6 +138,7 @@ public struct BridgePayload: Codable, Sendable {
         e2eeRestoreAvailable = try container.decodeIfPresent(Bool.self, forKey: .e2eeRestoreAvailable)
         e2eeRestoreMessage = try container.decodeIfPresent(String.self, forKey: .e2eeRestoreMessage)
         fileSendStatus = try container.decodeIfPresent(String.self, forKey: .fileSendStatus)
+        lightspeedStatus = try container.decodeIfPresent(LightspeedStatus.self, forKey: .lightspeedStatus)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -159,5 +165,6 @@ public struct BridgePayload: Codable, Sendable {
         try container.encodeIfPresent(e2eeRestoreAvailable, forKey: .e2eeRestoreAvailable)
         try container.encodeIfPresent(e2eeRestoreMessage, forKey: .e2eeRestoreMessage)
         try container.encodeIfPresent(fileSendStatus, forKey: .fileSendStatus)
+        try container.encodeIfPresent(lightspeedStatus, forKey: .lightspeedStatus)
     }
 }

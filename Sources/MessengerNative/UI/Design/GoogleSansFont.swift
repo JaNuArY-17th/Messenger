@@ -1,3 +1,4 @@
+import AppKit
 import CoreText
 import SwiftUI
 
@@ -18,21 +19,20 @@ enum GoogleSansFont {
         }
     }
 
+    @MainActor
     static func font(size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        let face: String
-        switch weight {
-        case .medium, .semibold:
-            face = "GoogleSansText-Medium"
-        case .bold, .heavy, .black:
-            face = "GoogleSansText-Bold"
-        default:
-            face = "GoogleSansText-Regular"
-        }
-        return .custom(face, fixedSize: size)
+        let ctFont = AppFontManager.shared.resolveCTFont(size: size, weight: weight)
+        return Font(ctFont)
+    }
+
+    @MainActor
+    static func nsFont(size: CGFloat, weight: Font.Weight = .regular) -> NSFont {
+        AppFontManager.shared.resolveCTFont(size: size, weight: weight) as NSFont
     }
 }
 
 extension Font {
+    @MainActor
     static func googleSans(size: CGFloat, weight: Font.Weight = .regular) -> Font {
         GoogleSansFont.font(size: size, weight: weight)
     }

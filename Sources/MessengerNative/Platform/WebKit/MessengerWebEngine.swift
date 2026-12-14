@@ -26,7 +26,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 }
 
 @MainActor
-public final class MessengerWebEngine: NSObject {
+public final class MessengerWebEngine: NSObject, MessengerBackend {
     private static let logger = Logger(subsystem: "com.local.messengernative", category: "WebEngine")
 
     public let webView: WKWebView
@@ -34,8 +34,10 @@ public final class MessengerWebEngine: NSObject {
     public var onCookiesUpdated: (@MainActor ([HTTPCookie]) -> Void)?
 
     private var contentRuleList: WKContentRuleList?
+    private var lightspeedContentRuleList: WKContentRuleList?
     private var isUltraLite: Bool = true
     private var isAuthenticated: Bool = false
+    private var isLightspeedActive: Bool = false
 
     private static let authLogDateFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
@@ -253,6 +255,17 @@ public final class MessengerWebEngine: NSObject {
         syncContentRuleList()
     }
 
+    public func setLightspeedActive(_ active: Bool) {
+        guard isLightspeedActive != active else { return }
+        isLightspeedActive = active
+        Self.logger.info("Lightspeed IndexedDB mode active=\(active, privacy: .public)")
+        syncContentRuleList()
+    }
+
+    public func probeLightspeedSchema() {
+        webView.evaluateJavaScript(BridgeCommand.probeLightspeed.statement(), completionHandler: nil)
+    }
+
     public func submitLogin(email: String, password: String) {
         guard let encodedEmail = encodeJSONString(email),
               let encodedPassword = encodeJSONString(password) else { return }
@@ -414,6 +427,13 @@ public final class MessengerWebEngine: NSObject {
                 return .bridgeError
             }
             if !status.isPrepared {
+                if let info = payload["diagnostics"] as? [String: Any] {
+                    let toolbar = info["toolbar"] as? Bool ?? false
+                    let blocked = info["blocked"] as? Bool ?? false
+                    let missing = info["missing"] as? Int ?? 0
+                    let remounts = info["remounts"] as? Int ?? 0
+                    Self.logger.warning("Reply lookup toolbar=\(toolbar, privacy: .public) blocked=\(blocked, privacy: .public) missing=\(missing, privacy: .public) remounts=\(remounts, privacy: .public)")
+                }
                 Self.logger.warning("Reply preparation failed: \(status.rawValue, privacy: .public)")
             }
             return status
@@ -546,6 +566,7 @@ public final class MessengerWebEngine: NSObject {
 
     public func clearSessionData() {
         isAuthenticated = false
+        isLightspeedActive = false
         syncContentRuleList()
         URLCache.shared.removeAllCachedResponses()
         if let blankURL = URL(string: "about:blank") {
@@ -583,8 +604,10 @@ public final class MessengerWebEngine: NSObject {
     }
 
     private func installLightweightContentRules() {
-        // Block heavy web fonts & video streams in hidden ultra-lite mode to keep RAM low
-        let ruleJSON = Self.ultraLiteContentRuleJSON()
+        // Block heavy web fonts & video streams in hidden ultra-lite mode to keep RAM low.
+        // When Lightspeed IndexedDB is active, also block WebKit image loading since NativeMediaCache
+        // fetches images directly on the Swift side.
+        let ruleJSON = Self.ultraLiteContentRuleJSON(blockImages: false)
         WKContentRuleListStore.default().compileContentRuleList(
             forIdentifier: "MessengerNativeUltraLite",
             encodedContentRuleList: ruleJSON
@@ -595,28 +618,53 @@ public final class MessengerWebEngine: NSObject {
                 self.syncContentRuleList()
             }
         }
+
+        let lightspeedRuleJSON = Self.ultraLiteContentRuleJSON(blockImages: true)
+        WKContentRuleListStore.default().compileContentRuleList(
+            forIdentifier: "MessengerNativeUltraLiteLightspeed",
+            encodedContentRuleList: lightspeedRuleJSON
+        ) { [weak self] ruleList, _ in
+            guard let self, let ruleList else { return }
+            Task { @MainActor in
+                self.lightspeedContentRuleList = ruleList
+                self.syncContentRuleList()
+            }
+        }
     }
 
-    nonisolated static func ultraLiteContentRuleJSON() -> String {
+    nonisolated static func ultraLiteContentRuleJSON(blockImages: Bool = false) -> String {
         let fontRules: [[String: Any]] = ["woff2", "woff", "ttf", "otf"].map { ext in
             [
                 "trigger": ["url-filter": ".*\\.\(ext)", "resource-type": ["font"]],
                 "action": ["type": "block"]
             ]
         }
-        let rules = fontRules + [[
+        var rules = fontRules + [[
             "trigger": ["url-filter": ".*", "resource-type": ["media"]],
             "action": ["type": "block"]
         ]]
+        if blockImages {
+            rules.append([
+                "trigger": ["url-filter": ".*", "resource-type": ["image"]],
+                "action": ["type": "block"]
+            ])
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: rules) else { return "[]" }
         return String(decoding: data, as: UTF8.self)
     }
 
     private func syncContentRuleList() {
-        guard let rules = contentRuleList else { return }
         let ucc = webView.configuration.userContentController
-        ucc.remove(rules)
-        if isAuthenticated && isUltraLite {
+        if let rules = contentRuleList {
+            ucc.remove(rules)
+        }
+        if let lsRules = lightspeedContentRuleList {
+            ucc.remove(lsRules)
+        }
+        guard isAuthenticated && isUltraLite else { return }
+        // Keep image loading enabled in WebKit so Messenger's E2EE worker can fetch & decrypt
+        // encrypted media blobs; strip.css `content-visibility: hidden` already prevents GPU painting.
+        if let rules = contentRuleList {
             ucc.add(rules)
         }
     }
@@ -648,6 +696,20 @@ public final class MessengerWebEngine: NSObject {
         }
     }
 
+    private func logLightspeedStatus(_ status: LightspeedStatus) {
+        let logURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/MessengerNative-lightspeed.log")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let json = try? encoder.encode(status) else { return }
+        let header = "[\(Self.authLogDateFormatter.string(from: Date()))]\n"
+        var payload = Data(header.utf8)
+        payload.append(json)
+        payload.append(Data("\n".utf8))
+        try? FileManager.default.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? payload.write(to: logURL, options: .atomic)
+    }
+
     private func encodeJSONString(_ value: String) -> String? {
         guard let data = try? JSONEncoder().encode(value) else { return nil }
         return String(data: data, encoding: .utf8)
@@ -667,6 +729,8 @@ extension MessengerWebEngine: WKScriptMessageHandler {
         if payload.event == .authState {
             let stage = payload.authPrompt?.stage ?? payload.authStatus ?? "unknown"
             logAuthEvent(stage: stage)
+        } else if payload.event == .lightspeedStatus, let status = payload.lightspeedStatus {
+            logLightspeedStatus(status)
         }
         onPayload?(payload)
     }

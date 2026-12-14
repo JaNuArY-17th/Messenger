@@ -1,4 +1,6 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @Bindable var store: MessengerStore
@@ -10,6 +12,8 @@ struct SettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var selectedSection: SettingsSection = .appearance
+    @State private var fontImportError: String?
+    private let fontManager = AppFontManager.shared
 
     private var accent: Color { store.accentTheme.color }
 
@@ -218,6 +222,8 @@ struct SettingsView: View {
                 }
             }
 
+            fontSettingsCard
+
             settingsCard(title: "Icon Credits") {
                 settingsRow(title: "Solar Icons by 480 Design") {
                     Link(destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!) {
@@ -312,6 +318,150 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
                 }
             }
+        }
+    }
+
+    // MARK: - Font Settings
+
+    private var fontSettingsCard: some View {
+        settingsCard(title: store.l10n.fontSectionTitle) {
+            settingsRow(
+                title: store.l10n.fontSectionTitle,
+                subtitle: store.l10n.fontImportSubtitle
+            ) {
+                actionPill(store.l10n.importFontButton, emphasized: true) {
+                    pickAndImportFonts()
+                }
+            }
+
+            if let fontImportError {
+                rowDivider
+                Text(fontImportError)
+                    .font(.googleSans(size: 11.5, weight: .medium))
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+            }
+
+            rowDivider
+
+            fontOptionRow(
+                title: store.l10n.defaultFontName,
+                previewFont: Font(
+                    CTFontCreateWithName(
+                        AppFontManager.googleSansFaceName(for: .medium) as CFString,
+                        13,
+                        nil
+                    )
+                ),
+                isSelected: fontManager.activeFontID == AppFontManager.defaultFontID,
+                badgeText: store.l10n.vietnameseSupportedBadge,
+                badgeColor: .green,
+                onSelect: {
+                    fontManager.selectFont(id: AppFontManager.defaultFontID)
+                }
+            )
+
+            ForEach(fontManager.importedFonts) { record in
+                rowDivider
+                fontOptionRow(
+                    title: record.displayName,
+                    previewFont: Font(fontManager.previewCTFont(for: record, size: 13, weight: .medium)),
+                    isSelected: fontManager.activeFontID == record.id,
+                    badgeText: record.hasVietnameseSupport
+                        ? store.l10n.vietnameseSupportedBadge
+                        : store.l10n.vietnameseFallbackBadge,
+                    badgeColor: record.hasVietnameseSupport ? .green : .orange,
+                    onSelect: {
+                        fontManager.selectFont(id: record.id)
+                    },
+                    onRemove: {
+                        fontManager.removeFont(id: record.id)
+                    }
+                )
+            }
+
+            rowDivider
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(store.l10n.fontPreviewLabel)
+                    .font(.googleSans(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text(store.l10n.fontPreviewSample)
+                    .font(.googleSans(size: store.messageFontSize))
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+        }
+    }
+
+    private func fontOptionRow(
+        title: String,
+        previewFont: Font,
+        isSelected: Bool,
+        badgeText: String,
+        badgeColor: Color,
+        onSelect: @escaping () -> Void,
+        onRemove: (() -> Void)? = nil
+    ) -> some View {
+        HStack(spacing: 12) {
+            Button(action: onSelect) {
+                HStack(spacing: 10) {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(isSelected ? accent : .secondary.opacity(0.6))
+
+                    Text(title)
+                        .font(previewFont)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    Text(badgeText)
+                        .font(.googleSans(size: 10.5, weight: .semibold))
+                        .foregroundStyle(badgeColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(badgeColor.opacity(0.12), in: Capsule())
+
+                    Spacer(minLength: 8)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if let onRemove {
+                Button(action: onRemove) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(6)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help(store.l10n.removeFontHelp)
+                .accessibilityLabel(store.l10n.removeFontHelp)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+    }
+
+    private func pickAndImportFonts() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.font]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        do {
+            fontImportError = nil
+            try fontManager.importFonts(from: panel.urls)
+        } catch {
+            fontImportError = error.localizedDescription
         }
     }
 

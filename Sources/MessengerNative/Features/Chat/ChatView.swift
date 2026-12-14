@@ -315,6 +315,7 @@ private struct MessageListView: View {
                                 incomingTitle: headerTitle,
                                 accentColor: accent,
                                 fontSize: store.messageFontSize,
+                                fontID: AppFontManager.shared.activeFontID,
                                 cornerRadius: max(store.bubbleCornerRadius, 14),
                                 isCompact: store.bubbleDensity == .compact,
                                 l10n: store.l10n,

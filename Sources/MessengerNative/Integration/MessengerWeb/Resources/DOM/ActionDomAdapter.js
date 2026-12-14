@@ -421,7 +421,8 @@
       activeThreadLoadRequest = null;
       const gen = ++threadSelectionGeneration;
       const scheduleSelectionScans = () => {
-        for (const delay of [120, 450, 1100, 2200]) {
+        scanMessagesOnly(true);
+        for (const delay of [150, 500, 1200, 2200]) {
           setTimeout(() => {
             if (threadSelectionGeneration === gen) scanNow(true);
           }, delay);
@@ -453,6 +454,10 @@
         }
       }
       if (href && href.startsWith("/")) {
+        if (typeof LIGHTSPEED_ADAPTER !== "undefined" && LIGHTSPEED_ADAPTER.navigateSPA(href)) {
+          scheduleSelectionScans();
+          return true;
+        }
         location.assign("https://www.messenger.com" + href);
         return true;
       }
@@ -580,39 +585,23 @@
       const located = await locateReplyTarget(messageID, threadID, generation, requestID);
       if (located.status !== "found") return located.status === "cancelled" ? result("cancelled") : fail(located.status);
 
-      const replyLabel = /reply|trả lời/i;
-      const findReplyButton = (root, excludeOtherArticles, expectedArticle) => {
-        if (!root) return null;
-        return Array.from(root.querySelectorAll(META_SELECTORS.button_or_aria_control))
-          .find(button => {
-            if (excludeOtherArticles) {
-              const ownerArticle = button.closest(META_SELECTORS.article);
-              if (ownerArticle && ownerArticle !== expectedArticle) return false;
-            }
-            const label = `${button.getAttribute("aria-label") || ""} ${button.getAttribute("title") || ""} ${cleanText(button.textContent)}`;
-            return replyLabel.test(label) &&
-              !/replied|original|jump|tin nhắn gốc|đã trả lời/i.test(label) &&
-              button.getAttribute("aria-disabled") !== "true" &&
-              !button.closest(META_SELECTORS.inert_contents);
-          }) || null;
-      };
-
-      let actionFound = false;
-      for (let attempt = 0; attempt < 15; attempt++) {
+      const diagnostics = {toolbar: false, blocked: false, missing: 0, remounts: 0};
+      let previous = located.article;
+      const deadline = Date.now() + 2500;
+      for (let attempt = 0; attempt < 30; attempt++) {
+        if (!isCurrent()) return result("cancelled");
+        const article = findMessageArticle(messageID, threadID);
+        if (article && (article !== previous || attempt % 3 === 0)) {
+          hoverArticle(messageID, threadID, { scroll: false });
+        }
+        previous = article;
         await new Promise(resolve => setTimeout(resolve, 80));
         if (!isCurrent()) return result("cancelled");
         const currentArticle = findMessageArticle(messageID, threadID);
-        if (!currentArticle) continue;
-        const row = currentArticle.closest("[role=\"row\"]");
-        const toolbar = currentArticle.querySelector(META_SELECTORS.toolbar) || (row && row.querySelector(META_SELECTORS.toolbar));
-        const replyBtn =
-          (toolbar && findReplyButton(toolbar, false)) ||
-          findReplyButton(currentArticle, false) ||
-          findReplyButton(row, true, currentArticle);
-        if (replyBtn) {
-          actionFound = true;
-          if (findMessageArticle(messageID, threadID) !== currentArticle) continue;
-          hoverArticle(messageID, threadID);
+        if (!currentArticle) diagnostics.missing++;
+        else if (currentArticle !== article) diagnostics.remounts++;
+        const replyBtn = currentArticle && resolveReplyControl(currentArticle, diagnostics);
+        if (replyBtn && replyBtn.isConnected && findMessageArticle(messageID, threadID) === currentArticle) {
           replyBtn.click();
           let visibleSamples = 0;
           for (let i = 0; i < 20; i++) {
@@ -631,8 +620,10 @@
           }
           return fail("bannerNotConfirmed");
         }
+        if (Date.now() >= deadline) break;
       }
-      return fail(actionFound ? "bannerNotConfirmed" : "replyActionNotFound");
+      const status = findMessageArticle(messageID, threadID) ? "replyActionNotFound" : "targetNotFound";
+      return {...fail(status), diagnostics};
     },
 
     // Exact cancel button in sibling banner before composer region
@@ -728,6 +719,14 @@
     async fetchReactionDetails(messageId, threadId) {
       const fail = status => ({ status, itemsJSON: "[]" });
       if (extractThreadId(location.pathname) !== threadId) return fail("cancelled");
+      if (typeof LIGHTSPEED_ADAPTER !== "undefined" && LIGHTSPEED_ADAPTER.isReady()) {
+        try {
+          const lsItems = await LIGHTSPEED_ADAPTER.queryReactionDetails(threadId, messageId);
+          if (Array.isArray(lsItems) && lsItems.length > 0) {
+            return { status: "ok", itemsJSON: JSON.stringify(lsItems) };
+          }
+        } catch (_) {}
+      }
       const article = findMessageArticle(messageId, threadId);
       if (!article) return fail("missing");
 
@@ -850,6 +849,89 @@
         extractThreadId(location.pathname) === threadId;
       const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
       const deadline = Date.now() + 9000;
+
+      // Lightspeed ReStore pagination:
+      // 1) Immediately return older messages already cached in ReStore beyond the initial 80-message window.
+      // 2) If ReStore stops at oldestKnownId, scroll the hidden Messenger viewport to trigger E2EE history sync
+      //    into ReStore, then read back Lightspeed rows (matching canonical Lightspeed message IDs).
+      const useLightspeed = typeof LIGHTSPEED_ADAPTER !== "undefined" && LIGHTSPEED_ADAPTER.isReady();
+      if (useLightspeed) {
+        const readLightspeedWindow = async () => {
+          const res = await LIGHTSPEED_ADAPTER.queryMessages(threadId, { limit: 10000 });
+          if (!res || !Array.isArray(res.messages) || !res.messages.length) return [];
+          return await hydrateLightspeedMessages(res.messages);
+        };
+
+        const initialLs = await readLightspeedWindow();
+        beforeCount = initialLs.length;
+        const initialBoundary = initialLs.findIndex(m => m.id === oldestKnownId);
+        if (initialBoundary > 0) {
+          // Return up to 80 older messages before oldestKnownId + the boundary slice so Swift merges cleanly.
+          const sliceStart = Math.max(0, initialBoundary - 80);
+          const page = initialLs.slice(sliceStart);
+          added = initialBoundary - sliceStart;
+          afterCount = page.length;
+          boundaryIndex = initialBoundary - sliceStart;
+          messagesJSON = JSON.stringify(page);
+          return result("loaded");
+        }
+
+        // Only stay on the Lightspeed scroll-trigger path if oldestKnownId is a Lightspeed ID (found at 0)
+        // or ReStore has messages for this thread; otherwise fall through to DOM scraper.
+        if (initialBoundary === 0) {
+          let lastCount = initialLs.length;
+          let stableSamples = 0;
+          let lastEdgeNudgeAt = 0;
+          while (current() && Date.now() < deadline) {
+            const log = document.querySelector(META_SELECTORS.main_log);
+            const owner = log && messageScrollOwner(log);
+            if (!owner) return result("noViewport");
+
+            const extent = Math.max(0, owner.scrollHeight - owner.clientHeight);
+            const reverse = owner.scrollTop < -1 || getComputedStyle(owner).flexDirection === "column-reverse";
+            const historyEdge = reverse ? -extent : 0;
+            const from = owner.scrollTop;
+            const distance = Math.abs(from - historyEdge);
+            geometry = `LS ${owner.tagName} ${owner.clientHeight}/${owner.scrollHeight}, offset ${Math.round(from)} to ${historyEdge}`;
+            if (distance > 1) {
+              owner.scrollTop = from + Math.sign(historyEdge - from) * Math.min(distance, Math.max(owner.clientHeight * 0.6, 200));
+            } else if (extent > 1 && Date.now() - lastEdgeNudgeAt >= 650) {
+              lastEdgeNudgeAt = Date.now();
+              owner.scrollTop = historyEdge + (reverse ? 1 : 1) * Math.min(24, extent);
+              await delay(50);
+              if (!current()) return result("cancelled");
+              if (owner.isConnected) owner.scrollTop = historyEdge;
+            }
+
+            await delay(280);
+            if (!current()) return result("cancelled");
+
+            const latestLs = await readLightspeedWindow();
+            afterCount = latestLs.length;
+            boundaryIndex = latestLs.findIndex(m => m.id === oldestKnownId);
+            if (boundaryIndex > 0) {
+              const sliceStart = Math.max(0, boundaryIndex - 80);
+              const page = latestLs.slice(sliceStart);
+              added = boundaryIndex - sliceStart;
+              boundaryIndex = boundaryIndex - sliceStart;
+              messagesJSON = JSON.stringify(page);
+              return result("loaded");
+            }
+
+            if (latestLs.length === lastCount) {
+              stableSamples += 1;
+            } else {
+              lastCount = latestLs.length;
+              stableSamples = 0;
+            }
+            if (extent <= 1 && boundaryIndex === 0 && stableSamples >= 5) {
+              return result("exhausted");
+            }
+          }
+          return result(current() ? "noChange" : "cancelled");
+        }
+      }
+
       let previousIDs = null;
       let stableSamples = 0;
       let lastEdgeNudgeAt = 0;
@@ -1105,5 +1187,27 @@
         }
       }
       return false;
+    },
+
+    async probeLightspeed() {
+      if (typeof LIGHTSPEED_ADAPTER === "undefined") return null;
+      const status = await LIGHTSPEED_ADAPTER.probeSchema();
+      post({ type: "lightspeedStatus", lightspeedStatus: status });
+      return status;
+    },
+
+    async queryLightspeedThreads(folder = "chats", limit = 60) {
+      if (typeof LIGHTSPEED_ADAPTER === "undefined") return [];
+      return (await LIGHTSPEED_ADAPTER.queryThreads(folder, limit)) || [];
+    },
+
+    async queryLightspeedMessages(threadId, limit = 80, beforeTimestampMs = null) {
+      if (typeof LIGHTSPEED_ADAPTER === "undefined") return null;
+      return await LIGHTSPEED_ADAPTER.queryMessages(threadId, { limit, beforeTimestampMs });
+    },
+
+    async queryLightspeedReactions(threadId, messageId) {
+      if (typeof LIGHTSPEED_ADAPTER === "undefined") return [];
+      return (await LIGHTSPEED_ADAPTER.queryReactionDetails(threadId, messageId)) || [];
     }
   };

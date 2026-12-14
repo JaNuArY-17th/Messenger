@@ -13,6 +13,7 @@ struct MessengerNativeApp: App {
 
     init() {
         GoogleSansFont.registerBundledFaces()
+        AppFontManager.shared.registerAllStoredFonts()
     }
 
     var body: some Scene {
