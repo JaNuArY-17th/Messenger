@@ -11,13 +11,7 @@ struct ComposerView: View {
     private let composerRowHeight: CGFloat = 36
 
     private var accent: Color {
-        store.activeChatTheme?.resolvedAccentColor ?? store.accentTheme.color
-    }
-
-    private var quickReactionEmoji: String? {
-        guard let emoji = store.activeChatTheme?.quickReactionEmoji?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !emoji.isEmpty else { return nil }
-        return emoji
+        store.accentTheme.color
     }
 
     var body: some View {
@@ -44,10 +38,21 @@ struct ComposerView: View {
                             .font(.googleSans(size: 12))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                        if let failure = store.replyFailureMessage {
+                            Text(failure)
+                                .font(.googleSans(size: 11, weight: .medium))
+                                .foregroundStyle(.orange)
+                                .lineLimit(2)
+                        }
                     }
 
                     Spacer()
 
+                    if store.preparingReply {
+                        ProgressView().controlSize(.small)
+                    } else if store.replyFailed {
+                        Button(store.l10n.retry) { store.startReply(to: reply) }
+                    }
                     Button {
                         store.cancelReply()
                     } label: {
@@ -149,13 +154,8 @@ struct ComposerView: View {
                     Button {
                         store.sendQuickReaction()
                     } label: {
-                        if let emoji = quickReactionEmoji {
-                            Text(emoji)
-                                .font(.googleSans(size: 20, weight: .regular))
-                        } else {
-                            SolarIcon(name: .like, size: 19)
-                                .foregroundStyle(accent)
-                        }
+                        SolarIcon(name: .like, size: 19)
+                            .foregroundStyle(accent)
                     }
                     .buttonStyle(.plain)
                     .help(store.l10n.sendQuickReaction)
@@ -301,8 +301,16 @@ struct NativeComposerTextView: NSViewRepresentable {
             recalculateHeight(for: tv, in: tv.enclosingScrollView)
         }
 
+        private var measuredText: String?
+        private var measuredWidth: CGFloat = 0
+        private var measuredFont: NSFont?
         func recalculateHeight(for textView: NSTextView, in scrollView: NSScrollView?) {
             guard let textContainer = textView.textContainer else { return }
+            guard measuredWidth != textView.bounds.width || measuredText != textView.string ||
+                  measuredFont != textView.font else { return }
+            measuredWidth = textView.bounds.width
+            measuredText = textView.string
+            measuredFont = textView.font
             textView.layoutManager?.ensureLayout(for: textContainer)
             let used = textView.layoutManager?.usedRect(for: textContainer).height ?? 20
             let clamped = min(max(ceil((used > 0 ? used : 20) + 12), 30), 110)
@@ -346,11 +354,16 @@ final class ComposerNSTextView: NSTextView {
 
     override func paste(_ sender: Any?) {
         let pb = NSPasteboard.general
-        if let img = NSImage(pasteboard: pb),
-           let tiff = img.tiffRepresentation,
-           let rep = NSBitmapImageRep(data: tiff),
-           let png = rep.representation(using: .png, properties: [:]) {
-            onPasteImage?(png)
+        if let img = NSImage(pasteboard: pb), let tiff = img.tiffRepresentation {
+            Task { @MainActor [weak self] in
+                let png = await Task.detached(priority: .userInitiated) { () -> Data? in
+                    guard let rep = NSBitmapImageRep(data: tiff) else { return nil }
+                    return rep.representation(using: .png, properties: [:])
+                }.value
+                if let png {
+                    self?.onPasteImage?(png)
+                }
+            }
             return
         }
         super.paste(sender)

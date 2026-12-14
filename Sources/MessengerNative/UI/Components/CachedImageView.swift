@@ -7,6 +7,7 @@ struct CachedAvatarView: View {
     let size: CGFloat
 
     @State private var image: NSImage?
+    @State private var isLoading = false
 
     var body: some View {
         let pixelTarget = size * 2
@@ -15,6 +16,8 @@ struct CachedAvatarView: View {
                 Image(nsImage: image)
                     .resizable()
                     .scaledToFill()
+            } else if isLoading {
+                SkeletonCircle(size: size)
             } else {
                 ZStack {
                     Circle()
@@ -35,14 +38,20 @@ struct CachedAvatarView: View {
         .clipShape(Circle())
         .task(id: urlString) {
             guard let urlString, !urlString.isEmpty else {
+                isLoading = false
                 image = nil
                 return
             }
             if let cached = NativeMediaCache.shared.cachedImage(for: urlString, maxPixelSize: pixelTarget) {
+                isLoading = false
                 image = cached
                 return
             }
-            image = await NativeMediaCache.shared.loadImage(from: urlString, maxPixelSize: pixelTarget)
+            isLoading = true
+            let loaded = await NativeMediaCache.shared.loadImage(from: urlString, maxPixelSize: pixelTarget)
+            guard !Task.isCancelled else { return }
+            isLoading = false
+            image = loaded
         }
     }
 
@@ -56,27 +65,34 @@ struct CachedAvatarView: View {
 struct CachedPhotoView: View {
     let urlString: String
     let maxWidth: CGFloat
+    var ratio: CGFloat? = nil
+    var cornerRadius: CGFloat = 16
     let onTap: () -> Void
 
     @State private var image: NSImage?
 
     var body: some View {
         let pixelTarget: CGFloat? = maxWidth < 800 ? maxWidth * 2 : nil
+        let maxHeight: CGFloat = maxWidth >= 800 ? 640 : 280
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         Group {
             if let image {
+                let size = Self.displaySize(for: image.size, maxWidth: maxWidth, maxHeight: maxHeight)
                 Image(nsImage: image)
                     .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: maxWidth, maxHeight: maxWidth >= 800 ? 640 : 280)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .scaledToFill()
+                    .frame(width: size.width, height: size.height)
+                    .clipShape(shape)
+                    .contentShape(shape)
                     .onTapGesture(perform: onTap)
             } else {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(.quaternary)
-                    .frame(width: 180, height: 120)
-                    .overlay {
-                        ProgressView().controlSize(.small)
-                    }
+                let placeholderWidth = min(maxWidth, (ratio ?? 1.5) * 280, ratio == nil ? 180 : maxWidth)
+                let placeholderHeight = min(280, (ratio == nil ? min(180, maxWidth) : maxWidth) / max(0.01, ratio ?? 1.5))
+                SkeletonBone(
+                    width: placeholderWidth,
+                    height: placeholderHeight,
+                    cornerRadius: cornerRadius
+                )
             }
         }
         .task(id: urlString) {
@@ -84,33 +100,20 @@ struct CachedPhotoView: View {
                 image = cached
                 return
             }
-            image = await NativeMediaCache.shared.loadImage(from: urlString, maxPixelSize: pixelTarget)
+            let loaded = await NativeMediaCache.shared.loadImage(from: urlString, maxPixelSize: pixelTarget)
+            guard !Task.isCancelled else { return }
+            image = loaded
         }
     }
-}
 
-struct CachedBackdropImageView: View {
-    let urlString: String
-    let opacity: Double
-
-    @State private var image: NSImage?
-
-    var body: some View {
-        Group {
-            if let image {
-                Image(nsImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .opacity(opacity)
-            }
+    private static func displaySize(for imageSize: CGSize, maxWidth: CGFloat, maxHeight: CGFloat) -> CGSize {
+        guard imageSize.width > 0, imageSize.height > 0 else {
+            return CGSize(width: min(maxWidth, 180), height: min(maxHeight, 180))
         }
-        .allowsHitTesting(false)
-        .task(id: urlString) {
-            if let cached = NativeMediaCache.shared.cachedImage(for: urlString) {
-                image = cached
-                return
-            }
-            image = await NativeMediaCache.shared.loadImage(from: urlString)
-        }
+        let scale = min(maxWidth / imageSize.width, maxHeight / imageSize.height)
+        return CGSize(
+            width: max(1, (imageSize.width * scale).rounded()),
+            height: max(1, (imageSize.height * scale).rounded())
+        )
     }
 }

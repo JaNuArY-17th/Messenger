@@ -5,6 +5,7 @@ public enum BridgeEvent: String, Codable, Sendable {
     case activeHeader
     case authState
     case fileSendState
+    case messageDelta
     case messages
     case metrics
     case profile

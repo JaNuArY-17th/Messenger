@@ -4,6 +4,7 @@ public struct MessageAttachment: Identifiable, Codable, Hashable, Sendable {
     public let id: String
     public let kind: String // "image" | "link" | "file" | "sticker"
     public let url: String
+    public var aspectRatio: Double?
     public let title: String?
 
     public init(id: String = UUID().uuidString, kind: String, url: String, title: String? = nil) {
@@ -25,11 +26,41 @@ public struct MessageReaction: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+public struct MessageReactionDetail: Identifiable, Codable, Hashable, Sendable {
+    public let id: String
+    public let reactorName: String
+    public let avatarURL: String?
+    public let emoji: String
+    public let subtitle: String?
+    public let profileHref: String?
+    public let canRemove: Bool
+
+    public init(
+        id: String = UUID().uuidString,
+        reactorName: String,
+        avatarURL: String? = nil,
+        emoji: String,
+        subtitle: String? = nil,
+        profileHref: String? = nil,
+        canRemove: Bool = false
+    ) {
+        self.id = id
+        self.reactorName = reactorName
+        self.avatarURL = avatarURL
+        self.emoji = emoji
+        self.subtitle = subtitle
+        self.profileHref = profileHref
+        self.canRemove = canRemove
+    }
+}
+
 public struct ReplyPreview: Codable, Hashable, Sendable {
     public let senderName: String
+    public let targetID: String?
     public let snippet: String
 
-    public init(senderName: String, snippet: String) {
+    public init(senderName: String, snippet: String, targetID: String? = nil) {
+        self.targetID = targetID
         self.senderName = senderName
         self.snippet = snippet
     }
@@ -39,7 +70,8 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
     public let id: String
     public let domIndex: Int
     public let senderName: String
-    public let senderAvatarURL: String?
+    public let senderID: String?
+    public var senderAvatarURL: String?
     public let isOutgoing: Bool
     public let text: String
     public let timestampText: String
@@ -57,7 +89,7 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
         case id
         case domIndex
         case senderName
-        case senderAvatarURL
+        case senderID, senderAvatarURL
         case isOutgoing
         case text
         case timestampText
@@ -74,6 +106,7 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
         id: String,
         domIndex: Int,
         senderName: String,
+        senderID: String? = nil,
         senderAvatarURL: String? = nil,
         isOutgoing: Bool,
         text: String,
@@ -91,6 +124,7 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
         self.id = id
         self.domIndex = domIndex
         self.senderName = senderName
+        self.senderID = senderID
         self.senderAvatarURL = senderAvatarURL
         self.isOutgoing = isOutgoing
         self.text = text
@@ -111,6 +145,7 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
         id = try container.decode(String.self, forKey: .id)
         domIndex = try container.decode(Int.self, forKey: .domIndex)
         senderName = try container.decode(String.self, forKey: .senderName)
+        senderID = try container.decodeIfPresent(String.self, forKey: .senderID)
         senderAvatarURL = try container.decodeIfPresent(String.self, forKey: .senderAvatarURL)
         isOutgoing = try container.decode(Bool.self, forKey: .isOutgoing)
         text = try container.decode(String.self, forKey: .text)

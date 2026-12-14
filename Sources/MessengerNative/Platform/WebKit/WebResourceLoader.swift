@@ -9,7 +9,6 @@ enum WebResourceLoader {
         ("DOM", "AuthDomAdapter"),
         ("DOM", "ThreadDomAdapter"),
         ("DOM", "SearchDomAdapter"),
-        ("DOM", "ThemeDomAdapter"),
         ("DOM", "MessageDomAdapter"),
         ("DOM", "DiagnosticsDomAdapter"),
         ("DOM", "ComposerDomAdapter"),

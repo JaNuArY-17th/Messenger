@@ -2,12 +2,18 @@ import SwiftUI
 
 struct SidebarView: View {
     @Bindable var store: MessengerStore
+    var onCollapseChatList: (() -> Void)? = nil
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var isSearchFocused: Bool
     @State private var searchDebounceTask: Task<Void, Never>?
 
     private var accent: Color {
         store.accentTheme.color
+    }
+
+    private var hasSelectedChat: Bool {
+        store.selectedThreadID != nil || store.activeHeader != nil
     }
 
     var body: some View {
@@ -18,18 +24,45 @@ struct SidebarView: View {
                     Text(store.l10n.folderTitle(store.selectedFolder))
                         .font(.googleSans(size: 20, weight: .bold))
                     Spacer()
-                    Button {
-                        store.openNewChat()
-                    } label: {
-                        SolarIcon(name: .penNewSquare, size: 15)
-                            .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
-                            .background(Color(nsColor: .systemGray), in: Circle())
-                            .overlay(Circle().fill(.ultraThinMaterial).opacity(liquidGlassEnabled ? 0.28 : 0))
+                    HStack(spacing: 6) {
+                        Button {
+                            store.openNewChat()
+                        } label: {
+                            SolarIcon(name: .penNewSquare, size: 15)
+                                .foregroundStyle(.white)
+                                .frame(width: 34, height: 34)
+                                .background(Color(nsColor: .systemGray), in: Circle())
+                                .overlay(Circle().fill(.ultraThinMaterial).opacity(liquidGlassEnabled ? 0.28 : 0))
+                        }
+                        .buttonStyle(.plain)
+                        .help(store.l10n.newChat)
+                        .accessibilityLabel(store.l10n.newChat)
+
+                        if hasSelectedChat, let onCollapseChatList {
+                            Button(action: onCollapseChatList) {
+                                Image(systemName: "sidebar.left")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(.primary.opacity(0.85))
+                                    .frame(width: 34, height: 34)
+                                    .background(
+                                        Color.primary.opacity(colorScheme == .dark ? 0.13 : 0.08),
+                                        in: Circle()
+                                    )
+                                    .overlay {
+                                        if liquidGlassEnabled {
+                                            Circle()
+                                                .fill(.ultraThinMaterial)
+                                                .opacity(0.28)
+                                        }
+                                    }
+                            }
+                            .buttonStyle(.plain)
+                            .help("Hide chat list")
+                            .accessibilityLabel("Hide chat list")
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .help(store.l10n.newChat)
-                    .accessibilityLabel(store.l10n.newChat)
+                    .animation(.easeInOut(duration: 0.22), value: hasSelectedChat)
                 }
 
                 // Squircle Liquid Glass Search Bar (14pt continuous)
@@ -114,23 +147,47 @@ struct SidebarView: View {
                 .padding(.horizontal, 14)
 
             if store.filteredThreads.isEmpty && store.remoteSearchResults.isEmpty {
-                VStack(spacing: 10) {
-                    SolarIcon(name: .chatRoundDots, size: 28)
-                        .foregroundStyle(.secondary)
-                    Text(store.authState == .ready ? store.l10n.noConversations : store.l10n.connecting)
-                        .font(.googleSans(size: 14, weight: .semibold))
-                    Text(store.authState == .ready ? store.l10n.tryAnotherFilter : store.l10n.waitingSession)
-                        .font(.googleSans(size: 12))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
+                if store.isSearchingRemote {
+                    VStack(spacing: 4) {
+                        RemoteSearchRowSkeleton(titleWidth: 132)
+                        RemoteSearchRowSkeleton(titleWidth: 164)
+                        RemoteSearchRowSkeleton(titleWidth: 118)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if store.isLoadingThreads || store.authState != .ready {
+                    ScrollView {
+                        ThreadListSkeletonView(count: 9, isCompact: store.bubbleDensity == .compact)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                    }
+                    .scrollIndicators(.hidden)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    VStack(spacing: 10) {
+                        SolarIcon(name: .chatRoundDots, size: 28)
+                            .foregroundStyle(.secondary)
+                        Text(store.l10n.noConversations)
+                            .font(.googleSans(size: 14, weight: .semibold))
+                        Text(store.l10n.tryAnotherFilter)
+                            .font(.googleSans(size: 12))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .padding(24)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                CustomScrollView {
+                CustomScrollView(onUserScrollOffsetChange: { offset, maxOffset in
+                    store.loadMoreChatsIfNeeded(offset: offset, maxOffset: maxOffset)
+                }, onScrollTowardEnd: { offset, maxOffset in
+                    store.loadMoreChatsIfNeeded(offset: offset, maxOffset: maxOffset)
+                }) {
                     LazyVStack(spacing: 4) {
                         // Remote search results from Messenger's [role="listbox"] portal
-                        if !store.searchQuery.isEmpty && !store.remoteSearchResults.isEmpty {
+                        if !store.searchQuery.isEmpty && (!store.remoteSearchResults.isEmpty || store.isSearchingRemote) {
                             HStack {
                                 Text(store.l10n.remoteResultsHeader)
                                     .font(.googleSans(size: 10.5, weight: .semibold))
@@ -141,9 +198,15 @@ struct SidebarView: View {
                             .padding(.top, 6)
                             .padding(.bottom, 2)
 
-                            ForEach(store.remoteSearchResults) { result in
-                                RemoteSearchRowView(result: result, accentColor: accent) {
-                                    store.selectRemoteSearchResult(result)
+                            if store.remoteSearchResults.isEmpty && store.isSearchingRemote {
+                                RemoteSearchRowSkeleton(titleWidth: 132)
+                                RemoteSearchRowSkeleton(titleWidth: 164)
+                                RemoteSearchRowSkeleton(titleWidth: 118)
+                            } else {
+                                ForEach(store.remoteSearchResults) { result in
+                                    RemoteSearchRowView(result: result, accentColor: accent) {
+                                        store.selectRemoteSearchResult(result)
+                                    }
                                 }
                             }
                         }
@@ -156,6 +219,7 @@ struct SidebarView: View {
                                 isCompact: store.bubbleDensity == .compact,
                                 tapToOpenText: store.l10n.tapToOpen
                             )
+                            .equatable()
                             .onTapGesture {
                                 store.selectThread(thread)
                             }
@@ -177,6 +241,15 @@ struct SidebarView: View {
                                     }
                                 }
                             }
+                        }
+
+                        if store.threadRetry && store.searchQuery.isEmpty {
+                            Button(store.l10n.retry) { store.loadMoreChatsIfNeeded(offset: 0, maxOffset: 0) }
+                                .frame(maxWidth: .infinity)
+                        }
+                        if store.isLoadingMoreThreads && store.selectedFolder == .chats {
+                            ThreadListSkeletonView(count: 3, isCompact: store.bubbleDensity == .compact)
+                                .padding(.top, 4)
                         }
                     }
                     .padding(.horizontal, 10)
@@ -231,12 +304,20 @@ private struct RemoteSearchRowView: View {
     }
 }
 
-struct ThreadRowView: View {
+struct ThreadRowView: View, @MainActor Equatable {
     let thread: ThreadItem
     let isSelected: Bool
     let accentColor: Color
     let isCompact: Bool
     var tapToOpenText: String = "Tap to open"
+
+    static func == (lhs: ThreadRowView, rhs: ThreadRowView) -> Bool {
+        lhs.thread == rhs.thread &&
+        lhs.isSelected == rhs.isSelected &&
+        lhs.accentColor == rhs.accentColor &&
+        lhs.isCompact == rhs.isCompact &&
+        lhs.tapToOpenText == rhs.tapToOpenText
+    }
 
     @State private var isHovering = false
     @Environment(\.colorScheme) private var colorScheme

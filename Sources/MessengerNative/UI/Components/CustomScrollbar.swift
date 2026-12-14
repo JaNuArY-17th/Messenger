@@ -14,10 +14,48 @@ final class ScrollMetricsModel {
     var isHovered: Bool = false
     var isDragging: Bool = false
     var onScrollTowardHistory: (() -> Void)?
+    var onScrollTowardEnd: ((CGFloat, CGFloat) -> Void)?
     var onUserScrollOffsetChange: ((CGFloat, CGFloat) -> Void)?
 
     @ObservationIgnored
     private var hideWorkItem: DispatchWorkItem?
+    @ObservationIgnored
+    private var pendingPrependAnchorHeight: CGFloat?
+    @ObservationIgnored
+    private var pendingPrependAnchorUntil: CFTimeInterval = 0
+
+    var hasPendingPrependAnchor: Bool {
+        pendingPrependAnchorHeight != nil && CACurrentMediaTime() <= pendingPrependAnchorUntil
+    }
+
+    func capturePrependAnchor(duration: CFTimeInterval = 1.5) {
+        guard let docHeight = scrollView?.documentView?.bounds.height else { return }
+        pendingPrependAnchorHeight = docHeight
+        pendingPrependAnchorUntil = CACurrentMediaTime() + duration
+    }
+
+    func clearPrependAnchor() {
+        pendingPrependAnchorHeight = nil
+        pendingPrependAnchorUntil = 0
+    }
+
+    @discardableResult
+    func applyPrependAnchorIfNeeded(newContentHeight: CGFloat) -> Bool {
+        guard let oldHeight = pendingPrependAnchorHeight else { return false }
+        guard CACurrentMediaTime() <= pendingPrependAnchorUntil else {
+            pendingPrependAnchorHeight = nil
+            return false
+        }
+        let delta = newContentHeight - oldHeight
+        guard abs(delta) > 1 else { return false }
+        pendingPrependAnchorHeight = newContentHeight
+        contentHeight = newContentHeight
+        if delta > 0 {
+            scrollTo(offset: scrollOffset + delta, userInitiated: false)
+            return true
+        }
+        return false
+    }
 
     var isScrollable: Bool {
         contentHeight > visibleHeight + 1
@@ -70,8 +108,16 @@ final class ScrollMetricsModel {
             targetY = docBounds.maxY - visibleBounds.height - clampedOffset
         }
 
-        clipView.scroll(to: NSPoint(x: visibleBounds.origin.x, y: targetY))
-        scrollView.reflectScrolledClipView(clipView)
+        if !userInitiated {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            clipView.scroll(to: NSPoint(x: visibleBounds.origin.x, y: targetY))
+            scrollView.reflectScrolledClipView(clipView)
+            CATransaction.commit()
+        } else {
+            clipView.scroll(to: NSPoint(x: visibleBounds.origin.x, y: targetY))
+            scrollView.reflectScrolledClipView(clipView)
+        }
         scrollOffset = clampedOffset
         if userInitiated {
             bumpVisibility()
@@ -85,19 +131,24 @@ struct CustomScrollView<Content: View>: View {
     private let showsIndicators: Bool
     private let onUserScrollOffsetChange: ((CGFloat, CGFloat) -> Void)?
     private let onScrollTowardHistory: (() -> Void)?
+    private let onScrollTowardEnd: ((CGFloat, CGFloat) -> Void)?
     private let content: () -> Content
 
-    @State private var model = ScrollMetricsModel()
+    @State private var model: ScrollMetricsModel
 
     init(
         showsIndicators: Bool = true,
+        metrics: ScrollMetricsModel? = nil,
         onUserScrollOffsetChange: ((CGFloat, CGFloat) -> Void)? = nil,
         onScrollTowardHistory: (() -> Void)? = nil,
+        onScrollTowardEnd: ((CGFloat, CGFloat) -> Void)? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
+        _model = State(initialValue: metrics ?? ScrollMetricsModel())
         self.showsIndicators = showsIndicators
         self.onUserScrollOffsetChange = onUserScrollOffsetChange
         self.onScrollTowardHistory = onScrollTowardHistory
+        self.onScrollTowardEnd = onScrollTowardEnd
         self.content = content
     }
 
@@ -108,7 +159,8 @@ struct CustomScrollView<Content: View>: View {
                     ScrollViewBridge(
                         model: model,
                         onUserScrollOffsetChange: onUserScrollOffsetChange,
-                        onScrollTowardHistory: onScrollTowardHistory
+                        onScrollTowardHistory: onScrollTowardHistory,
+                        onScrollTowardEnd: onScrollTowardEnd
                     )
                         .frame(width: 0, height: 0)
                         .allowsHitTesting(false)
@@ -193,11 +245,13 @@ private struct ScrollViewBridge: NSViewRepresentable {
     let model: ScrollMetricsModel
     let onUserScrollOffsetChange: ((CGFloat, CGFloat) -> Void)?
     let onScrollTowardHistory: (() -> Void)?
+    let onScrollTowardEnd: ((CGFloat, CGFloat) -> Void)?
 
     func makeNSView(context: Context) -> ScrollObserverNSView {
         let view = ScrollObserverNSView()
         view.model = model
         model.onScrollTowardHistory = onScrollTowardHistory
+        model.onScrollTowardEnd = onScrollTowardEnd
         model.onUserScrollOffsetChange = onUserScrollOffsetChange
         return view
     }
@@ -205,6 +259,7 @@ private struct ScrollViewBridge: NSViewRepresentable {
     func updateNSView(_ nsView: ScrollObserverNSView, context: Context) {
         nsView.model = model
         model.onScrollTowardHistory = onScrollTowardHistory
+        model.onScrollTowardEnd = onScrollTowardEnd
         model.onUserScrollOffsetChange = onUserScrollOffsetChange
         nsView.attachIfNeeded()
     }
@@ -244,18 +299,21 @@ private final class ScrollObserverNSView: NSView {
         clipView.postsFrameChangedNotifications = true
         scrollView.documentView?.postsFrameChangedNotifications = true
 
-        if model?.onScrollTowardHistory != nil {
+        if model?.onScrollTowardHistory != nil || model?.onScrollTowardEnd != nil {
             observerBag.eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
                 guard let self, let scrollView = observedScrollView,
-                      event.window === scrollView.window, event.scrollingDeltaY > 0,
+                      event.window === scrollView.window,
                       abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX),
                       event.momentumPhase.isEmpty,
                       scrollView.contentView.bounds.contains(scrollView.contentView.convert(event.locationInWindow, from: nil))
                 else { return event }
+                let delta = event.scrollingDeltaY
                 DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    syncMetrics(userScrolled: true)
-                    if let model, model.scrollOffset <= 72 { model.onScrollTowardHistory?() }
+                    guard let self, let model = self.model else { return }
+                    if delta > 0, model.scrollOffset <= 72 { model.onScrollTowardHistory?() }
+                    if delta < 0, model.maxOffset - model.scrollOffset <= 120 {
+                        model.onScrollTowardEnd?(model.scrollOffset, model.maxOffset)
+                    }
                 }
                 return event
             }
@@ -264,30 +322,29 @@ private final class ScrollObserverNSView: NSView {
         let nc = NotificationCenter.default
         observerBag.add(
             nc.addObserver(forName: NSView.boundsDidChangeNotification, object: clipView, queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    self?.syncMetrics(userScrolled: false)
-                }
+                MainActor.assumeIsolated { self?.scheduleMetrics(user: false) }
             }
         )
         observerBag.add(
             nc.addObserver(forName: NSScrollView.didLiveScrollNotification, object: scrollView, queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    self?.syncMetrics(userScrolled: true)
-                }
+                MainActor.assumeIsolated { self?.scheduleMetrics(user: true) }
             }
         )
         observerBag.add(
             nc.addObserver(forName: NSView.frameDidChangeNotification, object: clipView, queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    self?.syncMetrics(userScrolled: false)
-                }
+                MainActor.assumeIsolated { self?.scheduleMetrics(user: false) }
             }
         )
         if let docView = scrollView.documentView {
             observerBag.add(
                 nc.addObserver(forName: NSView.frameDidChangeNotification, object: docView, queue: .main) { [weak self] _ in
-                    Task { @MainActor in
-                        self?.syncMetrics(userScrolled: false)
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        if self.model?.hasPendingPrependAnchor == true {
+                            self.syncMetrics(userScrolled: false)
+                        } else {
+                            self.scheduleMetrics(user: false)
+                        }
                     }
                 }
             )
@@ -295,6 +352,22 @@ private final class ScrollObserverNSView: NSView {
 
         Task { @MainActor [weak self] in
             self?.syncMetrics(userScrolled: false)
+        }
+    }
+
+    private var pendingUser = false
+    private var scheduled = false
+    private func scheduleMetrics(user: Bool) {
+        pendingUser = pendingUser || user
+        guard !scheduled else { return }
+        scheduled = true
+        let fps = window?.screen?.maximumFramesPerSecond ?? 60
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1 / Double(max(60, fps))) { [weak self] in
+            guard let self else { return }
+            scheduled = false
+            let user = pendingUser
+            pendingUser = false
+            syncMetrics(userScrolled: user)
         }
     }
 
@@ -317,6 +390,10 @@ private final class ScrollObserverNSView: NSView {
             offset = visibleBounds.origin.y - docBounds.minY
         } else {
             offset = docBounds.maxY - visibleBounds.maxY
+        }
+
+        if !userScrolled, model?.applyPrependAnchorIfNeeded(newContentHeight: docBounds.height) == true {
+            return
         }
 
         model?.update(

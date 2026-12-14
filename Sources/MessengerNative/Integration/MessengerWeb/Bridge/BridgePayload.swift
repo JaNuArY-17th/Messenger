@@ -15,7 +15,11 @@ public struct BridgePayload: Codable, Sendable {
     public let searchResults: [RemoteSearchResult]?
     public let profile: MessengerProfile?
     public let activeHeader: ActiveThreadHeader?
-    public let messages: [ChatMessage]?
+    public let threadID: String?
+    public var messageSession: String?
+    public var revision: Int?
+    public var messageOrder: [String]?
+    public var messages: [ChatMessage]?
     public let isTyping: Bool?
     public let metrics: EngineMetrics?
     public let error: String?
@@ -26,7 +30,8 @@ public struct BridgePayload: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case type, protocolVersion, authStatus, authReason, authPrompt, unreadTitleCount
-        case threads, searchResults, profile, activeHeader, messages, isTyping, metrics
+        case messageSession, revision, messageOrder
+        case threads, searchResults, profile, activeHeader, threadID, messages, isTyping, metrics
         case error, replyTarget, e2eeRestoreAvailable, e2eeRestoreMessage
         case fileSendStatus = "status"
     }
@@ -42,8 +47,8 @@ public struct BridgePayload: Codable, Sendable {
             missing = threads == nil ? "threads" : nil
         case .activeHeader:
             missing = activeHeader == nil ? "activeHeader" : nil
-        case .messages:
-            missing = messages == nil ? "messages" : (activeHeader == nil ? "activeHeader" : nil)
+        case .messages, .messageDelta:
+            missing = messages == nil ? "messages" : (activeHeader == nil && threadID == nil ? "activeHeader or threadID" : nil)
         case .searchResults:
             missing = searchResults == nil ? "searchResults" : nil
         case .typing:
@@ -69,6 +74,7 @@ public struct BridgePayload: Codable, Sendable {
         searchResults: [RemoteSearchResult]? = nil,
         profile: MessengerProfile? = nil,
         activeHeader: ActiveThreadHeader? = nil,
+        threadID: String? = nil,
         messages: [ChatMessage]? = nil,
         isTyping: Bool? = nil,
         metrics: EngineMetrics? = nil,
@@ -88,6 +94,7 @@ public struct BridgePayload: Codable, Sendable {
         self.searchResults = searchResults
         self.profile = profile
         self.activeHeader = activeHeader
+        self.threadID = threadID
         self.messages = messages
         self.isTyping = isTyping
         self.metrics = metrics
@@ -114,6 +121,10 @@ public struct BridgePayload: Codable, Sendable {
         searchResults = try container.decodeIfPresent([RemoteSearchResult].self, forKey: .searchResults)
         profile = try container.decodeIfPresent(MessengerProfile.self, forKey: .profile)
         activeHeader = try container.decodeIfPresent(ActiveThreadHeader.self, forKey: .activeHeader)
+        threadID = try container.decodeIfPresent(String.self, forKey: .threadID)
+        messageSession = try container.decodeIfPresent(String.self, forKey: .messageSession)
+        revision = try container.decodeIfPresent(Int.self, forKey: .revision)
+        messageOrder = try container.decodeIfPresent([String].self, forKey: .messageOrder)
         messages = try container.decodeIfPresent([ChatMessage].self, forKey: .messages)
         isTyping = try container.decodeIfPresent(Bool.self, forKey: .isTyping)
         metrics = try container.decodeIfPresent(EngineMetrics.self, forKey: .metrics)
@@ -136,6 +147,10 @@ public struct BridgePayload: Codable, Sendable {
         try container.encodeIfPresent(searchResults, forKey: .searchResults)
         try container.encodeIfPresent(profile, forKey: .profile)
         try container.encodeIfPresent(activeHeader, forKey: .activeHeader)
+        try container.encodeIfPresent(threadID, forKey: .threadID)
+        try container.encodeIfPresent(messageSession, forKey: .messageSession)
+        try container.encodeIfPresent(revision, forKey: .revision)
+        try container.encodeIfPresent(messageOrder, forKey: .messageOrder)
         try container.encodeIfPresent(messages, forKey: .messages)
         try container.encodeIfPresent(isTyping, forKey: .isTyping)
         try container.encodeIfPresent(metrics, forKey: .metrics)

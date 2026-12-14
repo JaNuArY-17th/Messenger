@@ -1,7 +1,24 @@
 // Scan orchestration and bridge event emission.
   let lastProfileKey = null;
+
+  function scanThreads(force) {
+    const threads = scrapeThreads();
+    if (!threads || activeThreadLoadRequest) return null;
+    const unreadTitleCount = parseTitleUnreadCount();
+    const key = JSON.stringify(threads) + "|" + unreadTitleCount;
+    if (force || key !== lastThreadsKey) {
+      lastThreadsKey = key;
+      post({ type: "threads", threads, unreadTitleCount });
+    }
+    return threads;
+  }
+
+  let messageSession = "";
+  let lastRoute = "";
+  let revision = 0;
+  let fingerprints = new Map();
   function scanMessagesOnly(force) {
-    const header = scrapeActiveHeader(force);
+    const header = scrapeActiveHeader();
     if (header) {
       const hKey = JSON.stringify(header);
       if (force || hKey !== lastHeaderKey) {
@@ -16,16 +33,34 @@
       post({ type: "typing", isTyping });
     }
 
-    const messages = scrapeMessages();
+    const threadID = extractThreadId(location.pathname);
+    if (!threadID) return 0;
+    if (threadID !== lastRoute) {
+      lastRoute = threadID;
+      revision = 0;
+      messageSession = crypto.randomUUID();
+      fingerprints.clear();
+      force = true;
+    }
+    const messages = scrapeMessages(force);
     if (messages) {
-      const mKey = JSON.stringify(messages);
-      if (force || mKey !== lastMessagesKey) {
-        lastMessagesKey = mKey;
+      const next = new Map();
+      const changed = [];
+      for (const message of messages) {
+        const old = fingerprints.get(message.id);
+        const key = old?.row === message ? old.key : JSON.stringify(message);
+        next.set(message.id, {row: message, key});
+        if (key !== old?.key) changed.push(message);
+      }
+      if (force || changed.length || next.size !== fingerprints.size) {
+        const full = force || revision === 0 || changed.length >= messages.length;
         post({
-          type: "messages",
-          activeHeader: header,
-          messages
+          type: full ? "messages" : "messageDelta",
+          threadID, activeHeader: header, messageSession, revision: ++revision,
+          messageOrder: full ? null : [...next.keys()],
+          messages: full ? messages : changed
         });
+        fingerprints = next;
       }
     }
     return messages ? messages.length : 0;
@@ -70,18 +105,7 @@
 
     autoCollapseRightDrawer();
 
-    const threads = scrapeThreads();
-    if (threads) {
-      const key = JSON.stringify(threads) + "|" + parseTitleUnreadCount();
-      if (force || key !== lastThreadsKey) {
-        lastThreadsKey = key;
-        post({
-          type: "threads",
-          threads,
-          unreadTitleCount: parseTitleUnreadCount()
-        });
-      }
-    }
+    const threads = scanThreads(force);
 
     const searchResults = scrapeSearchResults();
     const sKey = JSON.stringify(searchResults);

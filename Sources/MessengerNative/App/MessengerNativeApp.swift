@@ -16,7 +16,7 @@ struct MessengerNativeApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("MessengerNative", id: "main") {
+        WindowGroup("Messenger", id: "main") {
             MainSplitView(
                 store: store,
                 appearanceColorScheme: $appearanceColorScheme,

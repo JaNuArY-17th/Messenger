@@ -1,4 +1,5 @@
 import AppKit
+import os
 import Foundation
 import Observation
 import SwiftUI
@@ -32,6 +33,39 @@ public enum BubbleDensity: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
+public enum ThreadLoadState: Equatable, Sendable {
+    case idle
+    case loading(threadID: String)
+    case recovering(threadID: String)
+    case emptyTimeout(threadID: String)
+}
+
+public struct ThreadLoadTimings: Sendable {
+    public var initialWait: Duration
+    public var nudgeWait: Duration
+    public var recoveryWait: Duration
+    public var reloadCooldown: TimeInterval
+
+    public static let `default` = ThreadLoadTimings(
+        initialWait: .milliseconds(1800),
+        nudgeWait: .milliseconds(1000),
+        recoveryWait: .milliseconds(6000),
+        reloadCooldown: 30
+    )
+
+    public init(
+        initialWait: Duration,
+        nudgeWait: Duration,
+        recoveryWait: Duration,
+        reloadCooldown: TimeInterval
+    ) {
+        self.initialWait = initialWait
+        self.nudgeWait = nudgeWait
+        self.recoveryWait = recoveryWait
+        self.reloadCooldown = reloadCooldown
+    }
+}
+
 @MainActor
 @Observable
 public final class MessengerStore {
@@ -59,43 +93,86 @@ public final class MessengerStore {
     public var selectedFolder: InboxFolder = .chats
     public var messengerProfile: MessengerProfile?
     public var threads: [ThreadItem] = []
+    public private(set) var isLoadingThreads = true
+    public private(set) var isLoadingMoreThreads = false
+    public private(set) var isSearchingRemote = false
     public var remoteSearchResults: [RemoteSearchResult] = []
     public var newChatSearchResults: [RemoteSearchResult] = []
     public var newChatSearchHasCompleted = false
     public var selectedThreadID: String? {
         didSet {
             if oldValue != selectedThreadID {
+                if let oldValue { mergeJobs.removeValue(forKey: oldValue)?.cancel() }
+                scrollMode = .followingLatest
+                renderedMessageWindowCount = Self.initialRenderWindow
+                cancelReply()
                 historyRequest = nil
                 isLoadingOlderMessages = false
                 historyLoadNeedsRetry = false
+                historyReachedBeginning = false
             }
         }
     }
     public var activeHeader: ActiveThreadHeader?
     public var messagesByThread: [String: [ChatMessage]] = [:]
     public private(set) var isLoadingOlderMessages = false
-    public var themeByThread: [String: ChatTheme] = [:]
     public var draftsByThread: [String: String] = [:]
-    public var replyingToMessage: ChatMessage?
+    public private(set) var replyingToMessage: ChatMessage?
+    private var replyRequest: UUID?
+    private(set) var preparingReply = false
+    private(set) var replyFailed = false
+    private(set) var replyFailureStatus: ReplyPreparationStatus?
+    @ObservationIgnored private var replyPreparationOperation: @MainActor (String, String, String) async -> ReplyPreparationStatus
+    public var replyFailureMessage: String? { replyFailureStatus?.message(using: l10n) }
     public private(set) var isSendingFile = false
     public var fileSendErrorMessage: String?
     private var pendingFileQueue: [(data: Data, filename: String, mimeType: String)] = []
     public var isOtherTyping: Bool = false
     private var pendingThreadSwitchID: String?
     private var pendingThreadSwitchAt: Date?
+    public private(set) var threadLoadState: ThreadLoadState = .idle
+    @ObservationIgnored private var threadLoadWatchdogTask: Task<Void, Never>?
+    @ObservationIgnored private var threadListLoadingTimeoutTask: Task<Void, Never>?
+    @ObservationIgnored private var remoteSearchTimeoutTask: Task<Void, Never>?
+    @ObservationIgnored private var lastThreadHardReloadAt: [String: Date] = [:]
+    @ObservationIgnored private let threadLoadTimings: ThreadLoadTimings
+    @ObservationIgnored var onHardReloadThread: ((String) -> Void)?
+    @ObservationIgnored var onForceSync: (() -> Void)?
+    private var stream = MessageStream()
+    @ObservationIgnored private var mergeJobs: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var messageIndices: [String: [String: Int]] = [:]
+    private static let perf = OSSignposter(subsystem: "com.local.messengernative", category: "Chat")
     private var historyRequest: UUID?
+    enum ScrollMode { case followingLatest, readingHistory, jumpingToLatest }
+    private(set) var scrollMode = ScrollMode.followingLatest
+    private(set) var latestRevision = 0
+    private var detachedHistory: [String: [ChatMessage]] = [:]
+    private var avatars: [String: [String: String]] = [:]
+    private(set) var threadRetry = false
+    private var threadLoadRequest: UUID?
+    private var didExpandThreadList = false
+    private var lastThreadLoadAttemptAt = Date.distantPast
     private(set) var historyLoadNeedsRetry = false
+    private(set) var historyReachedBeginning = false
     private var isNewChatSearchActive = false
+    private static let initialRenderWindow = 80
+    private static let renderWindowStep = 60
+    public private(set) var renderedMessageWindowCount: Int = initialRenderWindow
     public private(set) var groupingByThread: [String: [MessageGroupInfo]] = [:]
+    public private(set) var incomingSendersByThread: [String: Set<String>] = [:]
 
     // UI state
-    public var searchQuery: String = ""
+    public var searchQuery: String = "" { didSet { if !searchQuery.isEmpty { resetPaging() } } }
     public var showUnreadOnly: Bool = false
     public var showQuickSwitcher: Bool = false
     public var showThreadInfo: Bool = false
     public var showNewChatSheet: Bool = false
     public var newChatSearchQuery: String = ""
     public var previewImageURL: String?
+    public var inspectingReactionsForMessage: ChatMessage?
+    public private(set) var reactionDetails: [MessageReactionDetail] = []
+    public private(set) var isLoadingReactionDetails = false
+    @ObservationIgnored private var reactionDetailsTask: Task<Void, Never>?
     public var pendingCookieImportRaw: String?
     public var unreadTotalCount: Int = 0
     public var metrics: EngineMetrics = .empty
@@ -157,9 +234,24 @@ public final class MessengerStore {
         }
     }
 
+    func indexForVisibleMessage(_ id: String) -> Int? {
+        guard let tid = selectedThreadID ?? activeHeader?.threadId else { return nil }
+        return messageIndices[tid]?[id]
+    }
+
     public var activeMessages: [ChatMessage] {
         guard let tid = selectedThreadID ?? activeHeader?.threadId else { return [] }
         return messagesByThread[tid] ?? []
+    }
+
+    public var renderedMessages: [ChatMessage] {
+        let all = activeMessages
+        guard all.count > renderedMessageWindowCount else { return all }
+        return Array(all.suffix(renderedMessageWindowCount))
+    }
+
+    public var hasHiddenCachedOlderMessages: Bool {
+        activeMessages.count > renderedMessageWindowCount
     }
 
     public var activeMessageGrouping: [MessageGroupInfo] {
@@ -170,14 +262,16 @@ public final class MessengerStore {
         return MessageGrouping.compute(for: messagesByThread[tid] ?? [])
     }
 
+    public var renderedMessageGrouping: [MessageGroupInfo] {
+        let all = activeMessageGrouping
+        let count = min(activeMessages.count, renderedMessageWindowCount)
+        guard all.count > count else { return all }
+        return Array(all.suffix(count))
+    }
+
     public var activeThread: ThreadItem? {
         guard let tid = selectedThreadID ?? activeHeader?.threadId else { return nil }
         return threads.first(where: { $0.id == tid })
-    }
-
-    public var activeChatTheme: ChatTheme? {
-        guard let tid = selectedThreadID ?? activeHeader?.threadId else { return activeHeader?.theme }
-        return themeByThread[tid] ?? activeHeader?.theme
     }
 
     public var currentDraft: String {
@@ -191,8 +285,24 @@ public final class MessengerStore {
         }
     }
 
-    public init(engine: MessengerWebEngine = MessengerWebEngine(), autoStart: Bool = true) {
+    public init(
+        engine: MessengerWebEngine = MessengerWebEngine(),
+        autoStart: Bool = true,
+        threadLoadTimings: ThreadLoadTimings = .default,
+        replyPreparation: (@MainActor (String, String, String) async -> ReplyPreparationStatus)? = nil
+    ) {
         self.engine = engine
+        self.threadLoadTimings = threadLoadTimings
+        self.replyPreparationOperation = replyPreparation ?? { [weak engine] messageID, threadID, requestID in
+            guard let engine else { return .bridgeError }
+            return await engine.replyToMessage(messageID: messageID, threadID: threadID, requestID: requestID)
+        }
+        self.onHardReloadThread = { [weak engine] href in
+            engine?.loadThreadURL(href: href)
+        }
+        self.onForceSync = { [weak engine] in
+            engine?.forceSync()
+        }
 
         let defaults = UserDefaults.standard
         self.accentTheme = defaults.string(forKey: PrefKey.accentTheme).flatMap(AccentTheme.init(rawValue:)) ?? .messengerBlue
@@ -310,6 +420,11 @@ public final class MessengerStore {
                     nextAuthState = .loading
                 }
             }
+            if previousAuthState == .ready && nextAuthState != .ready {
+                avatars.removeAll()
+                detachedHistory.removeAll()
+                resetPaging()
+            }
             authState = nextAuthState
             engine.setAuthenticated(nextAuthState == .ready)
             if nextAuthState == .ready && (hasActiveEngineRestoreDialog || isSubmittingRestore) {
@@ -331,8 +446,18 @@ public final class MessengerStore {
 
         case .threads:
             if let incoming = payload.threads {
-                notifyIfNewUnread(oldThreads: threads, newThreads: incoming)
-                threads = incoming
+                guard !isLoadingMoreThreads, searchQuery.isEmpty, !isNewChatSearchActive else { return }
+                threadListLoadingTimeoutTask?.cancel()
+                threadListLoadingTimeoutTask = nil
+                isLoadingThreads = false
+                if didExpandThreadList && selectedFolder == .chats {
+                    let top = incoming.first?.id == threads.first?.id || incoming.contains { $0.id == threads.first?.id }
+                    if top { notifyIfNewUnread(oldThreads: threads, newThreads: incoming) }
+                    threads = ThreadListReconciler.merge(existing: threads, incoming: incoming, appendNewItems: !top)
+                } else {
+                    notifyIfNewUnread(oldThreads: threads, newThreads: incoming)
+                    threads = incoming
+                }
                 if selectedThreadID == nil, let active = incoming.first(where: { $0.isActive }) {
                     selectedThreadID = active.id
                 }
@@ -343,30 +468,81 @@ public final class MessengerStore {
             if let header = payload.activeHeader {
                 if !shouldIgnoreStaleHeader(header) {
                     activeHeader = header
-                    if let theme = header.theme {
-                        themeByThread[header.threadId] = theme
-                    }
                     if selectedThreadID == nil || selectedThreadID != header.threadId {
                         selectedThreadID = header.threadId
                     }
                 }
             }
 
-        case .messages:
-            if let header = payload.activeHeader {
-                if !shouldIgnoreStaleHeader(header) {
-                    activeHeader = header
-                    if let theme = header.theme {
-                        themeByThread[header.threadId] = theme
-                    }
+        case .messages, .messageDelta:
+            if let route = payload.threadID, let header = payload.activeHeader, header.threadId != route { return }
+            var snapshot = payload.messages
+            if let tid = payload.threadID, let rows = snapshot {
+                switch stream.consume(payload, thread: tid, rows: rows) {
+                case .ignore: return
+                case .recover: engine.forceSync(); return
+                case .apply(let values): snapshot = values
                 }
             }
-            if let incoming = payload.messages,
-               let tid = payload.activeHeader?.threadId {
+            if let header = payload.activeHeader, !shouldIgnoreStaleHeader(header), header != activeHeader {
+                activeHeader = header
+            }
+            if let incoming = snapshot,
+               let tid = payload.threadID ?? payload.activeHeader?.threadId {
                 let existing = messagesByThread[tid] ?? []
+                mergeJobs.removeValue(forKey: tid)?.cancel()
+                if existing == incoming { return }
+                if payload.event == .messageDelta, let changed = payload.messages,
+                   let index = messageIndices[tid], index.count == existing.count,
+                   !changed.isEmpty, changed.count < 8, !existing.contains(where: { $0.isOptimistic }),
+                   incoming.allSatisfy({ index[$0.id] != nil }),
+                   let groups = groupingByThread[tid], groups.count == existing.count {
+                    var updated = existing
+                    var simple = true
+                    for row in incoming {
+                        guard let i = index[row.id], existing[i].id == row.id else { simple = false; break }
+                        let old = existing[i]
+                        guard old.senderName == row.senderName, old.senderID == row.senderID,
+                              old.senderAvatarURL == row.senderAvatarURL, old.isOutgoing == row.isOutgoing,
+                              old.sectionTimestamp == row.sectionTimestamp, old.replyTo == row.replyTo,
+                              old.text == row.text, old.deliveryStatus == row.deliveryStatus,
+                              old.reactions.isEmpty == row.reactions.isEmpty,
+                              old.seenByAvatars.isEmpty == row.seenByAvatars.isEmpty else { simple = false; break }
+                        if old != row { updated[i] = row }
+                    }
+                    if simple {
+                        if updated != existing { messagesByThread[tid] = updated }
+                        return
+                    }
+                }
+                if existing.count >= 100, detachedHistory[tid] == nil, payload.revision != nil {
+                    mergeJobs[tid] = Task { [weak self] in
+                        let output = await Task.detached(priority: .userInitiated) {
+                            let base = existing.filter { !$0.id.hasPrefix("failed_") }
+                            let merged = MessageReconciler.mergeMessageWindow(existing: base, incoming: incoming)
+                            let rows = MessageReconciler.reconcileMessages(existing: base, incoming: merged)
+                                + existing.filter { $0.id.hasPrefix("failed_") }
+                            return (rows, MessageGrouping.compute(for: rows))
+                        }.value
+                        guard let self, !Task.isCancelled else { return }
+                        mergeJobs[tid] = nil
+                        guard messagesByThread[tid] == existing else {
+                            if selectedThreadID == tid { engine.forceSync() }
+                            return
+                        }
+                        setMessages(output.0, for: tid, prepared: output.1)
+                    }
+                    return
+                }
+                let interval = Self.perf.beginInterval("Merge")
+                defer { Self.perf.endInterval("Merge", interval) }
                 let failed = existing.filter { $0.id.hasPrefix("failed_") }
                 let nonFailed = existing.filter { !$0.id.hasPrefix("failed_") }
-                let confirmed = MessageReconciler.mergeMessageWindow(existing: nonFailed, incoming: incoming)
+                var confirmed = MessageReconciler.mergeMessageWindow(existing: nonFailed, incoming: incoming)
+                if let older = detachedHistory[tid], !Set(older.map(\.id)).isDisjoint(with: confirmed.map(\.id)) {
+                    confirmed = MessageReconciler.mergeMessageWindow(existing: older, incoming: confirmed)
+                    detachedHistory[tid] = nil
+                }
                 let reconciled = MessageReconciler.reconcileMessages(existing: nonFailed, incoming: confirmed) + failed
                 setMessages(reconciled, for: tid)
             }
@@ -376,6 +552,9 @@ public final class MessengerStore {
                 newChatSearchResults = payload.searchResults ?? []
                 newChatSearchHasCompleted = true
             } else {
+                remoteSearchTimeoutTask?.cancel()
+                remoteSearchTimeoutTask = nil
+                isSearchingRemote = false
                 remoteSearchResults = payload.searchResults ?? []
             }
 
@@ -735,6 +914,79 @@ public final class MessengerStore {
         isOtherTyping = false
         composerFocusTrigger += 1
         engine.selectThread(href: thread.href)
+
+        threadLoadWatchdogTask?.cancel()
+        threadLoadWatchdogTask = nil
+        if !(messagesByThread[thread.id] ?? []).isEmpty {
+            threadLoadState = .idle
+        } else {
+            beginThreadLoadWatchdog(for: thread)
+        }
+    }
+
+    public func retryActiveThreadLoad() {
+        guard let tid = selectedThreadID ?? activeHeader?.threadId else { return }
+        let href = activeThread?.href
+            ?? (activeHeader?.threadId == tid ? activeHeader?.href : nil)
+            ?? "/t/\(tid)/"
+        threadLoadWatchdogTask?.cancel()
+        threadLoadWatchdogTask = Task { [weak self] in
+            await self?.runRecoveryWait(for: tid, href: href)
+        }
+    }
+
+    private func beginThreadLoadWatchdog(for thread: ThreadItem) {
+        let tid = thread.id
+        let shouldAutoRecover = thread.isE2EE || thread.snippet.isEmpty || thread.isUnread
+        threadLoadState = .loading(threadID: tid)
+        threadLoadWatchdogTask = Task { [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(for: threadLoadTimings.initialWait)
+            guard !Task.isCancelled,
+                  selectedThreadID == tid,
+                  (messagesByThread[tid] ?? []).isEmpty else { return }
+
+            onForceSync?()
+            try? await Task.sleep(for: threadLoadTimings.nudgeWait)
+            guard !Task.isCancelled,
+                  selectedThreadID == tid,
+                  (messagesByThread[tid] ?? []).isEmpty else { return }
+
+            let now = Date()
+            let cooldownElapsed = lastThreadHardReloadAt[tid].map {
+                now.timeIntervalSince($0) >= threadLoadTimings.reloadCooldown
+            } ?? true
+
+            if shouldAutoRecover && cooldownElapsed {
+                await runRecoveryWait(for: tid, href: thread.href)
+            } else {
+                threadLoadState = .emptyTimeout(threadID: tid)
+            }
+        }
+    }
+
+    private func runRecoveryWait(for threadID: String, href: String) async {
+        lastThreadHardReloadAt[threadID] = Date()
+        threadLoadState = .recovering(threadID: threadID)
+        onHardReloadThread?(href)
+
+        let total = threadLoadTimings.recoveryWait
+        let firstPoll = total / 3
+        let secondPoll = total / 3
+        let finalWait = total - firstPoll - secondPoll
+
+        for wait in [firstPoll, secondPoll, finalWait] {
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled,
+                  selectedThreadID == threadID,
+                  (messagesByThread[threadID] ?? []).isEmpty else { return }
+            onForceSync?()
+        }
+
+        guard !Task.isCancelled,
+              selectedThreadID == threadID,
+              (messagesByThread[threadID] ?? []).isEmpty else { return }
+        threadLoadState = .emptyTimeout(threadID: threadID)
     }
 
     public func selectThreadByIndex(_ index: Int) {
@@ -752,15 +1004,65 @@ public final class MessengerStore {
     }
 
     public func switchFolder(_ folder: InboxFolder) {
+        let changed = selectedFolder != folder
         selectedFolder = folder
+        resetPaging()
+        didExpandThreadList = false
         pendingThreadSwitchID = nil
         pendingThreadSwitchAt = nil
+        threadLoadWatchdogTask?.cancel()
+        threadLoadWatchdogTask = nil
+        threadLoadState = .idle
+        if changed {
+            threads = []
+            beginThreadListLoading()
+        }
         engine.switchFolder(folder)
     }
 
-    private func setMessages(_ messages: [ChatMessage], for threadID: String) {
-        messagesByThread[threadID] = messages
-        groupingByThread[threadID] = MessageGrouping.compute(for: messages)
+    private func beginThreadListLoading() {
+        threadListLoadingTimeoutTask?.cancel()
+        isLoadingThreads = true
+        threadListLoadingTimeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            guard let self, !Task.isCancelled else { return }
+            self.isLoadingThreads = false
+        }
+    }
+
+    private func setMessages(_ messages: [ChatMessage], for threadID: String, prepared: [MessageGroupInfo]? = nil) {
+        if !messages.isEmpty && threadID == selectedThreadID {
+            threadLoadWatchdogTask?.cancel()
+            threadLoadWatchdogTask = nil
+            threadLoadState = .idle
+        }
+        guard messagesByThread[threadID] != messages else { return }
+        let interval = Self.perf.beginInterval("Publish")
+        defer { Self.perf.endInterval("Publish", interval) }
+        var rows = messages
+        let groups = prepared ?? MessageGrouping.compute(for: rows)
+        var cache = avatars[threadID] ?? [:]
+        var start = 0
+        for i in rows.indices where !groups[i].sameNext {
+            let run = rows[start...i]
+            let id = run.compactMap(\.senderID).first
+            let url = run.compactMap(\.senderAvatarURL).last ?? id.flatMap { cache[$0] }
+            if let id, let url { cache[id] = url }
+            if let url, !rows[i].isOutgoing {
+                for j in start...i where rows[j].senderAvatarURL == nil { rows[j].senderAvatarURL = url }
+            }
+            start = i + 1
+        }
+        avatars[threadID] = cache
+        messageIndices[threadID] = Dictionary(rows.enumerated().map { ($0.element.id, $0.offset) },
+                                               uniquingKeysWith: { first, _ in first })
+        messagesByThread[threadID] = rows
+        groupingByThread[threadID] = groups
+        var senders = Set<String>()
+        for row in rows where !row.isOutgoing && !row.senderName.isEmpty {
+            senders.insert(row.senderName)
+        }
+        incomingSendersByThread[threadID] = senders
     }
 
     private func markMessageAsFailed(id messageID: String, in threadID: String) {
@@ -793,7 +1095,7 @@ public final class MessengerStore {
 
     public func sendCurrentDraft() {
         let text = currentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty, !preparingReply, !replyFailed else { return }
         sendTextMessage(text, clearDraft: true)
     }
 
@@ -811,8 +1113,9 @@ public final class MessengerStore {
             .count
         let baselineCount = confirmedMatches + pendingOptimisticMatches
         let replyPreview: ReplyPreview? = replyingToMessage.map {
-            ReplyPreview(senderName: $0.isOutgoing ? "You" : $0.senderName, snippet: $0.text)
+            ReplyPreview(senderName: $0.isOutgoing ? "You" : $0.senderName, snippet: $0.text, targetID: $0.id)
         }
+        let replyRequestID = replyPreview == nil ? nil : replyRequest?.uuidString
         let optID = "opt_\(UUID().uuidString)"
         let optimistic = ChatMessage(
             id: optID,
@@ -830,12 +1133,16 @@ public final class MessengerStore {
         setMessages(existingMessages + [optimistic], for: tid)
         if clearDraft {
             currentDraft = ""
+            replyRequest = nil
             replyingToMessage = nil
+            replyFailureStatus = nil
         }
 
-        engine.sendText(text) { [weak self] accepted in
+        engine.sendText(text, threadID: tid, replyID: replyPreview?.targetID,
+                        replyRequestID: replyRequestID, requestID: optID) { [weak self] accepted in
             guard let self else { return }
             if !accepted {
+                if let replyRequestID { self.engine.cancelReply(requestID: replyRequestID) }
                 self.markMessageAsFailed(id: optID, in: tid)
             }
         }
@@ -848,6 +1155,15 @@ public final class MessengerStore {
     }
 
     public func retryFailedMessage(_ message: ChatMessage) {
+        if let reply = message.replyTo {
+            guard let target = activeMessages.first(where: { $0.id == reply.targetID }),
+                  currentDraft.isEmpty, replyingToMessage == nil else { return }
+            currentDraft = message.text
+            startReply(to: target)
+            deleteFailedMessage(message)
+            return
+        }
+        guard replyingToMessage == nil else { return }
         deleteFailedMessage(message)
         sendTextMessage(message.text, clearDraft: false)
     }
@@ -913,17 +1229,31 @@ public final class MessengerStore {
     public func startReply(to message: ChatMessage) {
         guard !message.isOptimistic,
               let threadID = selectedThreadID ?? activeHeader?.threadId else { return }
+        let request = UUID()
+        replyRequest = request
+        replyingToMessage = message
+        preparingReply = true
+        replyFailed = false
+        replyFailureStatus = nil
+        composerFocusTrigger += 1
         Task {
-            guard await engine.replyToMessage(messageID: message.id, threadID: threadID),
-                  (selectedThreadID ?? activeHeader?.threadId) == threadID else { return }
-            replyingToMessage = message
-            composerFocusTrigger += 1
+            let status = await replyPreparationOperation(message.id, threadID, request.uuidString)
+            guard replyRequest == request, (selectedThreadID ?? activeHeader?.threadId) == threadID else { return }
+            preparingReply = false
+            replyFailed = !status.isPrepared
+            replyFailureStatus = replyFailed ? status : nil
         }
     }
 
     public func cancelReply() {
+        let active = replyingToMessage != nil || replyRequest != nil
+        let requestID = replyRequest?.uuidString
+        replyRequest = nil
+        preparingReply = false
+        replyFailed = false
+        replyFailureStatus = nil
         replyingToMessage = nil
-        engine.cancelReply()
+        if active, let requestID { engine.cancelReply(requestID: requestID) }
     }
 
     public func react(to message: ChatMessage, emoji: String) {
@@ -932,28 +1262,189 @@ public final class MessengerStore {
         engine.reactToMessage(messageID: message.id, threadID: threadID, emoji: emoji)
     }
 
+    public func openReactionDetails(for message: ChatMessage) {
+        guard !message.reactions.isEmpty,
+              let threadID = selectedThreadID ?? activeHeader?.threadId else { return }
+        reactionDetailsTask?.cancel()
+        inspectingReactionsForMessage = message
+        reactionDetails = []
+        isLoadingReactionDetails = true
+
+        reactionDetailsTask = Task { [weak self, engine] in
+            let details = await engine.fetchReactionDetails(messageID: message.id, threadID: threadID)
+            guard let self, !Task.isCancelled, self.inspectingReactionsForMessage?.id == message.id else { return }
+            self.reactionDetails = details
+            self.isLoadingReactionDetails = false
+        }
+    }
+
+    public func closeReactionDetails() {
+        reactionDetailsTask?.cancel()
+        reactionDetailsTask = nil
+        inspectingReactionsForMessage = nil
+        reactionDetails = []
+        isLoadingReactionDetails = false
+    }
+
+    func readHistory() {
+        if scrollMode == .jumpingToLatest { historyRequest = nil }
+        scrollMode = .readingHistory
+    }
+
+    func jumpToLatest() {
+        guard scrollMode != .jumpingToLatest, let tid = selectedThreadID ?? activeHeader?.threadId else { return }
+        let request = UUID()
+        historyRequest = request
+        scrollMode = .jumpingToLatest
+        isLoadingOlderMessages = false
+        historyLoadNeedsRetry = false
+        historyReachedBeginning = false
+        Task {
+            let page = await engine.scrollToLatestMessages(requestID: request, threadID: tid)
+            guard historyRequest == request, tid == (selectedThreadID ?? activeHeader?.threadId) else { return }
+            historyRequest = nil
+            if let page, !page.isEmpty {
+                let existing = messagesByThread[tid] ?? []
+                let saved = existing.filter { !$0.isOptimistic && !$0.id.hasPrefix("failed_") }
+                let overlap = !Set(saved.map(\.id)).isDisjoint(with: page.map(\.id))
+                if !overlap && !saved.isEmpty { detachedHistory[tid] = saved }
+                let latest = MessageReconciler.mergeMessageWindow(existing: overlap ? saved : [], incoming: page)
+                setMessages(MessageReconciler.reconcileMessages(existing: existing, incoming: latest)
+                    + existing.filter { $0.id.hasPrefix("failed_") }, for: tid)
+            }
+            scrollMode = .followingLatest
+            renderedMessageWindowCount = Self.initialRenderWindow
+            engine.forceSync()
+            latestRevision += 1
+        }
+    }
+
     public func loadOlderMessages() {
+        let cachedCount = activeMessages.count
+        if cachedCount > renderedMessageWindowCount {
+            renderedMessageWindowCount = min(cachedCount, renderedMessageWindowCount + Self.renderWindowStep)
+            historyLoadNeedsRetry = false
+            return
+        }
+        guard !historyReachedBeginning, !isLoadingOlderMessages else { return }
+        readHistory()
         guard historyRequest == nil,
               let threadID = selectedThreadID ?? activeHeader?.threadId,
-              let oldestID = activeMessages.first(where: { !$0.isOptimistic })?.id else { return }
+              let oldestID = activeMessages.first(where: { !$0.isOptimistic && !$0.id.hasPrefix("failed_") })?.id else { return }
         let requestID = UUID()
         historyRequest = requestID
         isLoadingOlderMessages = true
         historyLoadNeedsRetry = false
+        historyReachedBeginning = false
         Task { [weak self, engine] in
             let result = await engine.loadOlderMessages(requestID: requestID, threadID: threadID, oldestID: oldestID)
             guard let self, historyRequest == requestID else { return }
+            if result.status == .loaded {
+                let current = messagesByThread[threadID] ?? []
+                let failed = current.filter { $0.id.hasPrefix("failed_") }
+                let confirmed = current.filter { !$0.id.hasPrefix("failed_") }
+                let incoming = result.messages
+                let computed = await Task.detached(priority: .userInitiated) { () -> ([ChatMessage], [MessageGroupInfo])? in
+                    guard let merged = MessageReconciler.mergeOlderMessageWindow(
+                        existing: confirmed,
+                        incoming: incoming,
+                        oldestID: oldestID
+                    ) else {
+                        return nil
+                    }
+                    let reconciled = MessageReconciler.reconcileMessages(existing: confirmed, incoming: merged)
+                    let groups = MessageGrouping.compute(for: reconciled)
+                    return (reconciled, groups)
+                }.value
+                guard historyRequest == requestID else { return }
+                if let computed {
+                    let combined = computed.0 + failed
+                    let combinedGroups = failed.isEmpty ? computed.1 : MessageGrouping.compute(for: combined)
+                    let addedCount = max(Self.renderWindowStep, combined.count - current.count)
+                    renderedMessageWindowCount = min(combined.count, renderedMessageWindowCount + addedCount)
+                    setMessages(combined, for: threadID, prepared: combinedGroups)
+                } else {
+                    historyLoadNeedsRetry = true
+                }
+            }
             historyRequest = nil
             isLoadingOlderMessages = false
-            historyLoadNeedsRetry = result == .noViewport || result == .noChange || result == .bridgeError
+            // Scanner events can deliver the page before the command resolves.
+            if let first = activeMessages.first, first.id != oldestID, !first.isOptimistic,
+               activeMessages.contains(where: { $0.id == oldestID }) {
+                historyLoadNeedsRetry = false
+                return
+            }
+            historyReachedBeginning = result.status == .exhausted
+            historyLoadNeedsRetry = historyLoadNeedsRetry || result.status == .noViewport || result.status == .noChange || result.status == .bridgeError
         }
     }
 
+    private func resetPaging() {
+        threadLoadRequest = nil
+        isLoadingMoreThreads = false
+        threadRetry = false
+        lastThreadLoadAttemptAt = .distantPast
+    }
+
     public func triggerRemoteSearch() {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        remoteSearchTimeoutTask?.cancel()
+        remoteSearchTimeoutTask = nil
+        if !trimmed.isEmpty {
+            threadLoadRequest = nil
+            isLoadingMoreThreads = false
+        }
+        if trimmed.count >= 2 {
+            isSearchingRemote = true
+            remoteSearchTimeoutTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(4))
+                guard let self, !Task.isCancelled else { return }
+                self.isSearchingRemote = false
+            }
+        } else {
+            isSearchingRemote = false
+        }
         engine.searchThreads(searchQuery)
     }
 
+    public func loadMoreChatsIfNeeded(offset: CGFloat, maxOffset: CGFloat) {
+        guard selectedFolder == .chats,
+              searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !isLoadingMoreThreads, !threads.isEmpty, !isNewChatSearchActive,
+              maxOffset == 0 || ThreadListReconciler.isNearEnd(offset: offset, maxOffset: maxOffset),
+              Date().timeIntervalSince(lastThreadLoadAttemptAt) >= 1.5 else { return }
+
+        lastThreadLoadAttemptAt = Date()
+        let requestID = UUID()
+        threadLoadRequest = requestID
+        let known = threads.map(\.id)
+        threadRetry = false
+        isLoadingMoreThreads = true
+        Task { [weak self, engine] in
+            let result = await engine.loadMoreThreads(requestID: requestID, knownIDs: known)
+            guard let self, threadLoadRequest == requestID else { return }
+            if result.status == .loaded && selectedFolder == .chats {
+                let oldCount = threads.count
+                threads = ThreadListReconciler.merge(
+                    existing: threads,
+                    incoming: result.threads,
+                    appendNewItems: true
+                )
+                if threads.count > oldCount {
+                    didExpandThreadList = true
+                    updateUnreadCount(titleCount: unreadTotalCount)
+                }
+            }
+            threadRetry = threads.count <= known.count
+            lastThreadLoadAttemptAt = .distantPast
+            threadLoadRequest = nil
+            isLoadingMoreThreads = false
+        }
+    }
+
     public func openNewChat() {
+        resetPaging()
         isNewChatSearchActive = true
         newChatSearchQuery = ""
         newChatSearchResults = []

@@ -36,6 +36,43 @@ enum MessengerSolidPalette {
     }
 }
 
+struct CloseCircleButton: View {
+    var size: CGFloat = 28
+    var iconSize: CGFloat = 12
+    var accessibilityLabelText: String = "Close"
+    let action: () -> Void
+
+    @State private var isHovering = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+
+    var body: some View {
+        Button(action: action) {
+            SolarIcon(name: .close, size: iconSize)
+                .foregroundStyle(.primary.opacity(isHovering ? 0.95 : 0.72))
+                .frame(width: size, height: size)
+                .background(backgroundFill, in: Circle())
+                .overlay {
+                    if liquidGlassEnabled {
+                        Circle()
+                            .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.40), lineWidth: 0.75)
+                    }
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .help(accessibilityLabelText)
+        .accessibilityLabel(accessibilityLabelText)
+    }
+
+    private var backgroundFill: Color {
+        let baseOpacity: Double = colorScheme == .dark ? 0.13 : 0.08
+        let hoverOpacity: Double = colorScheme == .dark ? 0.21 : 0.14
+        return Color.primary.opacity(isHovering ? hoverOpacity : baseOpacity)
+    }
+}
+
 // MARK: - Ambient Liquid Glass Backdrop
 
 struct LiquidGlassBackground: View {

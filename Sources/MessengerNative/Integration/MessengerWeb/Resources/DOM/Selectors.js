@@ -1,5 +1,9 @@
 // Central catalogue: update Meta-specific selectors here when Messenger changes its DOM.
 const META_SELECTORS = Object.freeze({
+  message_row: '[role="row"]',
+  avatar_images: 'img[src], svg image',
+  participant_link: 'a[href], [data-user-id]',
+  reply_cancel: '[aria-label*="Hủy câu trả lời" i], [aria-label*="Hủy trả lời" i], [aria-label*="Cancel reply" i], [aria-label*="Remove reply" i]',
   region: "[role=\"region\"]",
   main_region: "[role=\"main\"] [role=\"region\"]",
   button: "[role=\"button\"], button",
@@ -26,6 +30,7 @@ const META_SELECTORS = Object.freeze({
   p_dir_auto: "p, div[dir=\"auto\"]",
   navigation_grid: "[role=\"navigation\"] [role=\"grid\"]",
   main_log: "[role=\"main\"] [role=\"log\"]",
+  main_grid: "[role=\"main\"] [role=\"grid\"]",
   textbox_2: "[role=\"textbox\"][data-lexical-editor=\"true\"]",
   input_name_email: "input[name=\"email\"]",
   input_name_pass: "input[name=\"pass\"]",

@@ -1,21 +1,5 @@
 // DOM reads for active conversation, messages, and history scroll ownership.
-  let cachedThemeThreadId = null;
-  let cachedThemeValue = null;
-  let cachedThemeAt = 0;
-
-  function getCachedChatTheme(main, threadId, force) {
-    const now = Date.now();
-    if (!force && threadId && threadId === cachedThemeThreadId && (now - cachedThemeAt) < 10000) {
-      return cachedThemeValue;
-    }
-    const theme = scrapeChatTheme(main);
-    cachedThemeThreadId = threadId;
-    cachedThemeValue = theme;
-    cachedThemeAt = now;
-    return theme;
-  }
-
-  function scrapeActiveHeader(forceTheme) {
+  function scrapeActiveHeader() {
     const main = document.querySelector(META_SELECTORS.main);
     if (!main) return null;
 
@@ -55,8 +39,8 @@
       title,
       subtitle: href.includes("/e2ee/") ? "End-to-end encrypted" : "",
       avatarURL,
-      isE2EE: href.includes("/e2ee/"),
-      theme: getCachedChatTheme(main, threadId, !!forceTheme)
+      isGroup: /cuộc trò chuyện có tiêu đề|conversation titled|group chat/i.test(title),
+      isE2EE: href.includes("/e2ee/")
     };
   }
 
@@ -66,11 +50,37 @@
   // - Reads date breaks from article.previousElementSibling?.querySelector(META_SELECTORS.element_data_scope_date_break)
   // - Filters out sr-only div[dir="auto"], h4 reply headers, quoted reply blocks, and toolbars
   // - Extracts reactions cleanly via img[alt] and aria-label count
-  function scrapeMessages() {
+  let articleCache = new WeakMap();
+  let cacheThread = "";
+  let cacheWidth = 0;
+  function invalidateArticle(target) {
+    const article = target?.closest?.(META_SELECTORS.article);
+    if (article) articleCache.delete(article);
+    else articleCache = new WeakMap();
+  }
+
+  function resolveMessageLogContainer() {
     const log = document.querySelector(META_SELECTORS.main_log);
+    if (log && log.querySelector(META_SELECTORS.article)) {
+      return log;
+    }
+    const grid = document.querySelector(META_SELECTORS.main_grid);
+    if (grid && grid.querySelector(META_SELECTORS.article)) {
+      return grid;
+    }
+    return log;
+  }
+
+  function scrapeMessages(refresh = false) {
+    const log = resolveMessageLogContainer();
     if (!log) return null;
 
     const logRect = log.getBoundingClientRect();
+    if (refresh || cacheThread !== location.pathname || cacheWidth !== logRect.width) {
+      articleCache = new WeakMap();
+      cacheThread = location.pathname;
+      cacheWidth = logRect.width;
+    }
     const articles = Array.from(log.querySelectorAll(META_SELECTORS.article));
     const messages = [];
 
@@ -78,6 +88,12 @@
     const fallbackMessagePositions = new Map();
     for (let i = 0; i < articles.length; i++) {
       const article = articles[i];
+      const cached = articleCache.get(article);
+      if (cached && cached.domIndex === i && cached.previous === article.previousElementSibling &&
+          performance.now() - cached.time < 1500) {
+        messages.push(cached.message);
+        continue;
+      }
       if (isVisuallyHidden(article)) continue;
       if (article.parentElement?.closest(META_SELECTORS.article)) continue;
       const articleRect = article.getBoundingClientRect();
@@ -86,7 +102,7 @@
         article.querySelector(META_SELECTORS.element_data_scope_messages_table_2) ||
         article;
 
-      const stableMessageId = msgTable.getAttribute("data-message-id") || "";
+      const stableMessageId = msgTable.getAttribute("data-message-id") || article.getAttribute("data-message-id") || "";
 
       // Date divider sibling inside the same MWMessageRow
       let sectionTimestamp = null;
@@ -170,13 +186,27 @@
       // Attachments (images, stickers, links) + sender & seen-by avatars
       const attachments = [];
       const seenUrls = new Set();
-      let senderAvatarURL = null;
+      const row = article.closest(META_SELECTORS.message_row);
+      const scope = row?.querySelectorAll(META_SELECTORS.article).length === 1 ? row : article;
+      const avatar = Array.from(scope.querySelectorAll(META_SELECTORS.avatar_images)).find(img => {
+        const rect = img.getBoundingClientRect();
+        return rect.width >= 23 && rect.width <= 48 && rect.height <= 48 &&
+          rect.left >= logRect.left - 2 && rect.left < logRect.left + 42 &&
+          !replyQuoteBtn?.contains(img) && !img.closest(META_SELECTORS.toolbar) &&
+          !img.closest(META_SELECTORS.seen_by_label) && !img.closest(META_SELECTORS.reaction_buttons) &&
+          !isEmojiLike(img.getAttribute("alt") || "");
+      });
+      const profile = avatar?.closest(META_SELECTORS.participant_link);
+      const senderID = profile?.getAttribute("data-user-id") ||
+        profile?.getAttribute("href")?.match(/(?:facebook\.com\/|^\/|[?&]id=)(\d+)(?:[/?&#]|$)/)?.[1] || null;
+      const senderAvatarURL = avatar?.currentSrc || avatar?.getAttribute("src") ||
+        avatar?.getAttribute("href") || avatar?.getAttribute("xlink:href") || null;
       const seenByAvatars = [];
       const seenBySet = new Set();
 
       const imgs = msgTable.querySelectorAll(META_SELECTORS.img);
       for (const img of imgs) {
-        if (img.closest(META_SELECTORS.toolbar)) continue;
+        if (img === avatar || img.closest(META_SELECTORS.toolbar)) continue;
         if (img.closest(META_SELECTORS.reaction_buttons)) continue;
         if (replyQuoteBtn && replyQuoteBtn.contains(img)) continue;
         const src = img.getAttribute("src") || "";
@@ -205,28 +235,19 @@
           continue;
         }
 
-        // Identify leading-gutter sender avatar
-        const isProfileLink = !!img.closest(META_SELECTORS.a_href_facebook_com);
-        const isInButton = !!img.closest(META_SELECTORS.role_button);
-        if ((!isInButton || isProfileLink) && w <= 40 && h <= 40 && !isEmojiLike(alt)) {
-          if (!senderAvatarURL) {
-            senderAvatarURL = src;
-          }
-          continue;
-        }
-
         if (seenUrls.has(src)) continue;
 
         // Real photo attachments
         const isExplicitPhoto = !!img.closest(
           META_SELECTORS.button_button_button_button
         );
-        const isLargePhotoBtn = isInButton && w >= 48 && h >= 48;
+        const isLargePhotoBtn = w >= 48 && h >= 48 && !!img.closest(META_SELECTORS.button);
         if (isExplicitPhoto || isLargePhotoBtn) {
           seenUrls.add(src);
           attachments.push({
             id: "img_" + i + "_" + attachments.length,
             kind: "image",
+            aspectRatio: w > 0 && h > 0 ? w / h : null,
             url: src,
             title: alt || null
           });
@@ -239,6 +260,7 @@
           attachments.push({
             id: "img_" + i + "_" + attachments.length,
             kind: "sticker",
+            aspectRatio: w > 0 && h > 0 ? w / h : null,
             url: src,
             title: alt || null
           });
@@ -280,6 +302,9 @@
       }
       if (!isOutgoing && /^(You sent|Bạn đã gửi|Bạn đã trả lời)/i.test(h4Text)) {
         isOutgoing = true;
+      }
+      if (!isOutgoing && !senderName && replyTo) {
+        senderName = h4Text.match(/^(.+?)\s+(?:đã trả lời|replied to)\s/i)?.[1] || "";
       }
       if (!senderName) {
         senderName = isOutgoing ? "You" : "";
@@ -349,7 +374,8 @@
         id,
         domIndex: i,
         senderName,
-        senderAvatarURL,
+        senderID: isOutgoing ? null : senderID,
+        senderAvatarURL: isOutgoing ? null : senderAvatarURL,
         isOutgoing,
         text: mainText,
         timestampText,
@@ -360,6 +386,9 @@
         deliveryStatus,
         seenByAvatars,
         isOptimistic: false
+      });
+      if (stableMessageId) articleCache.set(article, {
+        domIndex: i, previous: article.previousElementSibling, time: performance.now(), message: messages.at(-1)
       });
     }
 

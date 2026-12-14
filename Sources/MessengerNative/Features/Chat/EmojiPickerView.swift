@@ -1,6 +1,6 @@
 import SwiftUI
 
-private struct EmojiCatalogEntry: Identifiable, Hashable {
+struct EmojiCatalogEntry: Identifiable, Hashable, Sendable {
     let emoji: String
     let name: String
     let category: String
@@ -8,34 +8,63 @@ private struct EmojiCatalogEntry: Identifiable, Hashable {
     var id: String { emoji }
 }
 
-private enum EmojiCatalog {
+enum EmojiCatalog {
     static let categories = [
         "Smileys & Emotion", "People & Body", "Animals & Nature", "Food & Drink",
         "Travel & Places", "Activities", "Objects", "Symbols", "Flags"
     ]
+    private static let categorySet = Set(categories)
 
-    static let entries: [EmojiCatalogEntry] = {
-        guard let url = Bundle.module.url(forResource: "emoji-test", withExtension: "txt"),
-              let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-
+    static func parseGroupedEntries(from text: String) -> [String: [EmojiCatalogEntry]] {
         var category = ""
-        var result: [EmojiCatalogEntry] = []
+        var grouped: [String: [EmojiCatalogEntry]] = [:]
         for line in text.split(whereSeparator: \.isNewline) {
-            let row = String(line)
-            if row.hasPrefix("# group: ") {
-                category = String(row.dropFirst("# group: ".count))
+            if line.hasPrefix("# group: ") {
+                category = String(line.dropFirst("# group: ".count))
                 continue
             }
-            guard categories.contains(category), row.contains("; fully-qualified") else { continue }
-            let parts = row.split(separator: "#", maxSplits: 1)
-            guard parts.count == 2 else { continue }
-            let detail = parts[1].trimmingCharacters(in: .whitespaces)
-            let tokens = detail.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-            guard tokens.count == 2 else { continue }
-            result.append(EmojiCatalogEntry(emoji: String(tokens[0]), name: String(tokens[1]), category: category))
+            guard categorySet.contains(category), line.contains("; fully-qualified") else { continue }
+            guard let hashIdx = line.firstIndex(of: "#") else { continue }
+            let detail = line[line.index(after: hashIdx)...].drop(while: \.isWhitespace)
+            guard let spaceIdx = detail.firstIndex(where: \.isWhitespace) else { continue }
+            let emoji = String(detail[..<spaceIdx])
+            let name = String(detail[spaceIdx...].drop(while: \.isWhitespace))
+            guard !emoji.isEmpty, !name.isEmpty else { continue }
+            grouped[category, default: []].append(EmojiCatalogEntry(emoji: emoji, name: name, category: category))
         }
-        return result
-    }()
+        return grouped
+    }
+}
+
+@MainActor
+private final class EmojiCatalogLoader {
+    static let shared = EmojiCatalogLoader()
+    private(set) var cached: [String: [EmojiCatalogEntry]] = [:]
+    private(set) var namesByEmoji: [String: String] = [:]
+    private var inFlight: Task<([String: [EmojiCatalogEntry]], [String: String]), Never>?
+
+    func load() async -> ([String: [EmojiCatalogEntry]], [String: String]) {
+        if !cached.isEmpty { return (cached, namesByEmoji) }
+        if let inFlight { return await inFlight.value }
+        let task = Task.detached(priority: .utility) { () -> ([String: [EmojiCatalogEntry]], [String: String]) in
+            guard let url = Bundle.module.url(forResource: "emoji-test", withExtension: "txt"),
+                  let text = try? String(contentsOf: url, encoding: .utf8) else { return ([:], [:]) }
+            let grouped = EmojiCatalog.parseGroupedEntries(from: text)
+            var names: [String: String] = [:]
+            for list in grouped.values {
+                for entry in list {
+                    names[entry.emoji] = entry.name
+                }
+            }
+            return (grouped, names)
+        }
+        inFlight = task
+        let loaded = await task.value
+        cached = loaded.0
+        namesByEmoji = loaded.1
+        inFlight = nil
+        return loaded
+    }
 }
 
 struct EmojiPickerView: View {
@@ -44,6 +73,8 @@ struct EmojiPickerView: View {
     @AppStorage("messenger.emoji.recent") private var recentEmojiText = ""
     @State private var searchText = ""
     @State private var selectedCategory = EmojiCatalog.categories[0]
+    @State private var groupedEntries: [String: [EmojiCatalogEntry]] = EmojiCatalogLoader.shared.cached
+    @State private var namesByEmoji: [String: String] = EmojiCatalogLoader.shared.namesByEmoji
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 3), count: 8)
     private var recents: [String] { Array(recentEmojiText.split(separator: "\n").map(String.init).prefix(24)) }
@@ -63,10 +94,22 @@ struct EmojiPickerView: View {
                             emojiSection(title: "Đã dùng gần đây", id: "recent", emojis: recents)
                         }
 
-                        ForEach(visibleCategories, id: \.self) { category in
-                            let entries = visibleEntries(for: category)
-                            if !entries.isEmpty {
-                                emojiSection(title: localizedName(category), id: category, emojis: entries.map(\.emoji))
+                        if groupedEntries.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                SkeletonBone(width: 110, height: 12, cornerRadius: 4)
+                                LazyVGrid(columns: columns, spacing: 6) {
+                                    ForEach(0..<24, id: \.self) { _ in
+                                        SkeletonBone(height: 28, cornerRadius: 8)
+                                    }
+                                }
+                            }
+                            .padding(.top, 4)
+                        } else {
+                            ForEach(visibleCategories, id: \.self) { category in
+                                let entries = visibleEntries(for: category)
+                                if !entries.isEmpty {
+                                    emojiSection(title: localizedName(category), id: category, emojis: entries.map(\.emoji))
+                                }
                             }
                         }
                     }
@@ -84,6 +127,13 @@ struct EmojiPickerView: View {
         }
         .frame(width: 322)
         .liquidGlassSurface(cornerRadius: 16, shadowRadius: 18, shadowY: 8)
+        .task {
+            if groupedEntries.isEmpty {
+                let loaded = await EmojiCatalogLoader.shared.load()
+                groupedEntries = loaded.0
+                namesByEmoji = loaded.1
+            }
+        }
     }
 
     private var searchField: some View {
@@ -133,7 +183,9 @@ struct EmojiPickerView: View {
     }
 
     private func visibleEntries(for category: String) -> [EmojiCatalogEntry] {
-        EmojiCatalog.entries.filter { $0.category == category && (normalizedQuery.isEmpty || $0.name.localizedCaseInsensitiveContains(normalizedQuery) || $0.emoji.contains(normalizedQuery)) }
+        let items = groupedEntries[category] ?? []
+        guard !normalizedQuery.isEmpty else { return items }
+        return items.filter { $0.name.localizedCaseInsensitiveContains(normalizedQuery) || $0.emoji.contains(normalizedQuery) }
     }
 
     private func emojiSection(title: String, id: String, emojis: [String]) -> some View {
@@ -153,7 +205,7 @@ struct EmojiPickerView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(EmojiCatalog.entries.first(where: { $0.emoji == emoji })?.name ?? emoji)
+                    .help(namesByEmoji[emoji] ?? emoji)
                 }
             }
         }

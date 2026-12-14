@@ -86,6 +86,7 @@ public struct L10n: Sendable {
     public var threadInfoHelp: String { text("Thông tin về cuộc trò chuyện", "Conversation information") }
     public var dropFileToSend: String { text("Thả tệp để gửi", "Drop file to send") }
     public var retryLoadOlder: String { text("Thử tải tin nhắn cũ", "Retry loading older messages") }
+    public var noOlderMessages: String { text("Đã đến tin nhắn cũ nhất", "No older messages") }
     public var messagePlaceholder: String { text("Tin nhắn", "Message") }
     public var attachFile: String { text("Đính kèm tệp", "Attach file") }
     public var sendPhoto: String { text("Gửi ảnh", "Send photo") }
@@ -105,18 +106,20 @@ public struct L10n: Sendable {
     public var sendingStatus: String { text("Đang gửi", "Sending") }
     public var failedStatus: String { text("Gửi thất bại", "Failed to send") }
     public var scrollToLatest: String { text("Tin nhắn mới nhất", "Latest messages") }
+    public var loadingMessages: String { text("Đang tải tin nhắn...", "Loading messages...") }
+    public var syncingEncryptedMessages: String { text("Đang đồng bộ tin nhắn mã hóa...", "Syncing encrypted messages...") }
+    public var reloadingConversation: String { text("Đang tải lại đoạn chat...", "Reloading conversation...") }
+    public var messagesNotLoadedYet: String { text("Chưa tải được tin nhắn", "Messages haven't loaded yet") }
+    public var reloadChat: String { text("Tải lại đoạn chat", "Reload Chat") }
+    public var restoreEncryptedMessages: String { text("Khôi phục tin nhắn mã hóa", "Restore Encrypted Messages") }
 
     // MARK: - Thread Info
     public var profileButton: String { text("Trang cá nhân", "Profile") }
     public var muteButton: String { text("Tắt thông báo", "Mute") }
     public var unmuteButton: String { text("Bật thông báo", "Unmute") }
     public var infoChatSection: String { text("Thông tin về đoạn chat", "Chat info") }
-    public var customizeSection: String { text("Tùy chỉnh đoạn chat", "Customize chat") }
     public var mediaSection: String { text("File phương tiện và file", "Media & files") }
     public var privacySection: String { text("Quyền riêng tư và hỗ trợ", "Privacy & support") }
-    public var themeApplied: String { text("Chủ đề đoạn chat đang áp dụng", "Chat theme applied") }
-    public var quickEmojiLabel: String { text("Biểu tượng cảm xúc nhanh", "Quick reaction emoji") }
-    public var defaultThemeLabel: String { text("Sử dụng giao diện mặc định", "Using default appearance") }
     public var noSharedMedia: String { text("Chưa có file phương tiện nào trong đoạn chat này.", "No shared media in this conversation yet.") }
     public var restoreEncrypted: String { text("Khôi phục tin nhắn đã mã hóa", "Restore encrypted messages") }
     public var resyncChat: String { text("Đồng bộ lại đoạn chat", "Resync conversation") }
@@ -142,4 +145,9 @@ public struct L10n: Sendable {
         )
     }
     public var importConfirmAction: String { text("Nhập phiên", "Import Session") }
+
+    // MARK: - Message Reactions Modal
+    public var messageReactionsTitle: String { text("Cảm xúc về tin nhắn", "Message reactions") }
+    public var allReactionsTab: String { text("Tất cả", "All") }
+    public var clickToRemoveReaction: String { text("Nhấn để gỡ", "Click to remove") }
 }

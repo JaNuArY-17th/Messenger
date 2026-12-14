@@ -9,8 +9,9 @@
   }
 
   function scheduleFastLogScan() {
-    if (fastLogTimer) clearTimeout(fastLogTimer);
+    if (fastLogTimer) return;
     fastLogTimer = setTimeout(() => {
+      fastLogTimer = null;
       if (lastAuthStatus === "ready") {
         scanMessagesOnly(false);
       } else {
@@ -26,7 +27,7 @@
 
   function startPeriodicScanning() {
     setInterval(() => {
-      if (document.hidden) return;
+      if (document.hidden && lastAuthStatus === "ready") return scanMessagesOnly(false);
       scanNow(false);
     }, 4000);
   }

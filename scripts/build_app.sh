@@ -2,7 +2,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="MessengerNative"
+APP_NAME="Messenger"
+TARGET_NAME="MessengerNative"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
@@ -14,15 +15,15 @@ cd "$ROOT_DIR"
 swift build -c release
 
 BIN_PATH="$(swift build -c release --show-bin-path)"
-EXECUTABLE="$BIN_PATH/$APP_NAME"
-SWIFT_BUNDLE="$BIN_PATH/${APP_NAME}_${APP_NAME}.bundle"
+EXECUTABLE="$BIN_PATH/$TARGET_NAME"
+SWIFT_BUNDLE="$BIN_PATH/${TARGET_NAME}_${TARGET_NAME}.bundle"
 
 echo "==> Assembling $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
-cp "$EXECUTABLE" "$MACOS_DIR/$APP_NAME"
-chmod +x "$MACOS_DIR/$APP_NAME"
+cp "$EXECUTABLE" "$MACOS_DIR/$TARGET_NAME"
+chmod +x "$MACOS_DIR/$TARGET_NAME"
 cp "$ROOT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
 
 # Copy SwiftPM resource bundle + a direct CSS copy for guaranteed lookup.

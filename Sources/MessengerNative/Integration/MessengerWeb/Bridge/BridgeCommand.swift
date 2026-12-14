@@ -21,7 +21,10 @@ enum BridgeCommand: String, CaseIterable, Sendable {
     case replyToMessage
     case cancelReply
     case reactToMessage
+    case fetchReactionDetails
     case loadOlderMessages
+    case scrollToLatestMessages
+    case loadMoreThreads
     case switchFolder
     case searchThreads
     case startCall

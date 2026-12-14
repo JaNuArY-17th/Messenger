@@ -46,9 +46,12 @@
   function processSendQueue() {
     if (isSendingText || sendQueue.length === 0) return;
     isSendingText = true;
-    const rawText = sendQueue.shift();
+    const {rawText, threadId, messageId, replyRequestID, resolve} = sendQueue.shift();
+    const valid = () => extractThreadId(location.pathname) === threadId &&
+      replyMatches(threadId, messageId, replyRequestID);
 
-    const finishItem = () => {
+    const finishItem = (ok = false) => {
+      resolve(ok);
       isSendingText = false;
       if (sendQueue.length > 0) {
         setTimeout(processSendQueue, 20);
@@ -58,7 +61,7 @@
     const box =
       document.querySelector(META_SELECTORS.main_textbox) ||
       document.querySelector(META_SELECTORS.main_textbox_2);
-    if (!box) {
+    if (!box || !valid()) {
       finishItem();
       return;
     }
@@ -108,6 +111,7 @@
     }
 
     setTimeout(() => {
+      if (!box.isConnected || !valid()) return finishItem();
       const composer = findComposerRegion(box);
       const sendBtn = findEnabledSendButton(composer);
       if (sendBtn) {
@@ -117,20 +121,20 @@
       }
 
       const startedAt = Date.now();
-      let retriedEnter = false;
+
       const waitUntilCleared = () => {
         const elapsed = Date.now() - startedAt;
         if (cleanText(box.textContent).length === 0) {
           setTimeout(() => scanMessagesOnly(true), 150);
           setTimeout(() => scanMessagesOnly(true), 450);
           setTimeout(() => scanMessagesOnly(true), 900);
-          finishItem();
+          if (messageId) clearPreparedReply(replyRequestID, false);
+          finishItem(true);
           return;
         }
         // A send button click is already the send action. Retrying with Enter
         // while React is updating the composer can submit the same text twice.
         if (elapsed >= 1000) {
-          post({ type: "textSendState", status: "failed" });
           setTimeout(() => scanMessagesOnly(true), 200);
           finishItem();
           return;

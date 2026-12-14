@@ -13,6 +13,18 @@ public struct ParsedCookie: Equatable, Sendable {
     }
 }
 
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    private weak var target: (any WKScriptMessageHandler)?
+
+    init(_ target: any WKScriptMessageHandler) {
+        self.target = target
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
 @MainActor
 public final class MessengerWebEngine: NSObject {
     private static let logger = Logger(subsystem: "com.local.messengernative", category: "WebEngine")
@@ -86,11 +98,18 @@ public final class MessengerWebEngine: NSObject {
         self.webView = wv
         super.init()
 
-        controller.add(self, name: "messengerBridge")
+        controller.add(WeakScriptMessageHandler(self), name: "messengerBridge")
         wv.navigationDelegate = self
         wv.uiDelegate = self
 
         installLightweightContentRules()
+    }
+
+    deinit {
+        let controller = webView.configuration.userContentController
+        Task { @MainActor in
+            controller.removeScriptMessageHandler(forName: "messengerBridge")
+        }
     }
 
     public func start() {
@@ -320,18 +339,23 @@ public final class MessengerWebEngine: NSObject {
         webView.evaluateJavaScript(BridgeCommand.selectThread.statement(arguments: [encoded]), completionHandler: nil)
     }
 
-    public func sendText(_ text: String, completion: (@MainActor (Bool) -> Void)? = nil) {
-        guard let encoded = encodeJSONString(text) else {
-            if let completion {
-                Task { @MainActor in completion(false) }
-            }
-            return
-        }
-        webView.evaluateJavaScript(BridgeCommand.sendText.booleanStatement(arguments: [encoded])) { result, error in
-            let ok = (error == nil) && ((result as? Bool) == true)
-            if let completion {
-                Task { @MainActor in completion(ok) }
-            }
+    public func loadThreadURL(href: String) {
+        guard href.hasPrefix("/"),
+              let url = URL(string: "https://www.messenger.com\(href)") else { return }
+        logAuthEvent(stage: "threadHardReload")
+        webView.load(URLRequest(url: url))
+    }
+
+    func sendText(_ text: String, threadID: String, replyID: String?, replyRequestID: String?, requestID: String,
+                  completion: @escaping @MainActor (Bool) -> Void) {
+        Task {
+            let result = try? await webView.callAsyncJavaScript(
+                BridgeCommand.sendText.asyncReturn(arguments: ["text", "threadID", "replyID", "requestID", "replyRequestID"]),
+                arguments: ["text": text, "threadID": threadID, "replyID": replyID ?? "",
+                            "requestID": requestID, "replyRequestID": replyRequestID ?? ""],
+                in: nil, contentWorld: .page
+            )
+            completion((result as? Bool) == true)
         }
     }
 
@@ -373,26 +397,35 @@ public final class MessengerWebEngine: NSObject {
         }
     }
 
-    func replyToMessage(messageID: String, threadID: String) async -> Bool {
+    func replyToMessage(messageID: String, threadID: String, requestID: String) async -> ReplyPreparationStatus {
         do {
             let result = try await webView.callAsyncJavaScript(
-                BridgeCommand.replyToMessage.asyncReturn(arguments: ["messageID", "threadID"]),
-                arguments: ["messageID": messageID, "threadID": threadID],
+                BridgeCommand.replyToMessage.asyncReturn(arguments: ["messageID", "threadID", "requestID"]),
+                arguments: ["messageID": messageID, "threadID": threadID, "requestID": requestID],
                 in: nil, contentWorld: .page
             )
-            let ok = (result as? Bool) == true
-            if !ok {
-                Self.logger.warning("replyToMessage returned false for messageID=\(messageID, privacy: .public)")
+            guard let payload = result as? [String: Any],
+                  payload["requestID"] as? String == requestID,
+                  payload["threadID"] as? String == threadID,
+                  payload["messageID"] as? String == messageID,
+                  let rawStatus = payload["status"] as? String,
+                  let status = ReplyPreparationStatus(rawValue: rawStatus) else {
+                Self.logger.warning("Reply preparation returned an invalid response")
+                return .bridgeError
             }
-            return ok
+            if !status.isPrepared {
+                Self.logger.warning("Reply preparation failed: \(status.rawValue, privacy: .public)")
+            }
+            return status
         } catch {
             Self.logger.error("replyToMessage failed: \(error.localizedDescription, privacy: .public)")
-            return false
+            return .bridgeError
         }
     }
 
-    public func cancelReply() {
-        webView.evaluateJavaScript(BridgeCommand.cancelReply.statement(), completionHandler: nil)
+    public func cancelReply(requestID: String) {
+        guard let encoded = encodeJSONString(requestID) else { return }
+        webView.evaluateJavaScript(BridgeCommand.cancelReply.statement(arguments: [encoded]), completionHandler: nil)
     }
 
     func reactToMessage(messageID: String, threadID: String, emoji: String) {
@@ -402,25 +435,99 @@ public final class MessengerWebEngine: NSObject {
     }
 
     enum HistoryStatus: String {
-        case loaded, noChange, noViewport, cancelled, bridgeError
+        case loaded, noChange, noViewport, exhausted, cancelled, bridgeError
+    }
+
+    struct HistoryLoadResult {
+        let status: HistoryStatus
+        let messages: [ChatMessage]
+        let geometry: String
+        let beforeCount: Int
+        let afterCount: Int
+        let boundaryIndex: Int
     }
 
     private static let historyLog = Logger(subsystem: "com.local.messengernative", category: "History")
 
-    func loadOlderMessages(requestID: UUID, threadID: String, oldestID: String) async -> HistoryStatus {
-        Self.historyLog.info("History request started")
+    func fetchReactionDetails(messageID: String, threadID: String) async -> [MessageReactionDetail] {
+        let result = try? await webView.callAsyncJavaScript(
+            BridgeCommand.fetchReactionDetails.asyncReturn(arguments: ["messageID", "threadID"]),
+            arguments: ["messageID": messageID, "threadID": threadID],
+            in: nil, contentWorld: .page
+        )
+        guard let result = result as? [String: Any],
+              let json = result["itemsJSON"] as? String,
+              let data = json.data(using: .utf8) else {
+            return []
+        }
+        return (try? JSONDecoder().decode([MessageReactionDetail].self, from: data)) ?? []
+    }
+
+    func loadOlderMessages(requestID: UUID, threadID: String, oldestID: String) async -> HistoryLoadResult {
+        Self.historyLog.info("History request \(requestID.uuidString, privacy: .private) thread \(threadID, privacy: .private) boundary \(oldestID, privacy: .private) started")
         let result = try? await webView.callAsyncJavaScript(
             BridgeCommand.loadOlderMessages.asyncReturn(arguments: ["requestID", "threadID", "oldestID"]),
             arguments: ["requestID": requestID.uuidString, "threadID": threadID, "oldestID": oldestID],
             in: nil, contentWorld: .page
         )
-        guard let result = result as? [String: String], result["requestId"] == requestID.uuidString,
-              result["threadId"] == threadID, let status = result["status"] else {
+        guard let result = result as? [String: Any], result["requestId"] as? String == requestID.uuidString,
+              result["threadId"] as? String == threadID,
+              let rawStatus = result["status"] as? String,
+              let status = HistoryStatus(rawValue: rawStatus) else {
             Self.historyLog.error("History bridge returned no result")
-            return .bridgeError
+            return HistoryLoadResult(status: .bridgeError, messages: [], geometry: "", beforeCount: 0, afterCount: 0, boundaryIndex: -1)
         }
-        Self.historyLog.info("History finished \(status, privacy: .public), viewport \(result["geometry"] ?? "", privacy: .public), rows \(result["added"] ?? "0", privacy: .public)")
-        return HistoryStatus(rawValue: status) ?? .bridgeError
+        let messages: [ChatMessage]
+        if let json = result["messagesJSON"] as? String, let data = json.data(using: .utf8) {
+            messages = (try? JSONDecoder().decode([ChatMessage].self, from: data)) ?? []
+        } else {
+            messages = []
+        }
+        let geometry = result["geometry"] as? String ?? ""
+        let beforeCount = Int(result["beforeCount"] as? String ?? "0") ?? 0
+        let afterCount = Int(result["afterCount"] as? String ?? "0") ?? 0
+        let boundaryIndex = Int(result["boundaryIndex"] as? String ?? "-1") ?? -1
+        Self.historyLog.info("History request \(requestID.uuidString, privacy: .private) finished \(status.rawValue, privacy: .public), viewport \(geometry, privacy: .public), rows \(beforeCount, privacy: .public)->\(afterCount, privacy: .public), boundary index \(boundaryIndex, privacy: .public)")
+        return HistoryLoadResult(status: status, messages: messages, geometry: geometry, beforeCount: beforeCount, afterCount: afterCount, boundaryIndex: boundaryIndex)
+    }
+
+    enum ThreadLoadStatus: String {
+        case loaded, noChange, noViewport, cancelled, bridgeError
+    }
+
+    func scrollToLatestMessages(requestID: UUID, threadID: String) async -> [ChatMessage]? {
+        let value = try? await webView.callAsyncJavaScript(
+            BridgeCommand.scrollToLatestMessages.asyncReturn(arguments: ["requestID", "threadID"]),
+            arguments: ["requestID": requestID.uuidString, "threadID": threadID],
+            in: nil, contentWorld: .page
+        )
+        guard let json = value as? String else { return nil }
+        return try? JSONDecoder().decode([ChatMessage].self, from: Data(json.utf8))
+    }
+
+    func loadMoreThreads(requestID: UUID, knownIDs: [String]) async -> (status: ThreadLoadStatus, threads: [ThreadItem]) {
+        let result = try? await webView.callAsyncJavaScript(
+            BridgeCommand.loadMoreThreads.asyncReturn(arguments: ["requestID", "knownIDs"]),
+            arguments: ["requestID": requestID.uuidString, "knownIDs": knownIDs],
+            in: nil,
+            contentWorld: .page
+        )
+        guard let payload = result as? [String: Any],
+              payload["requestId"] as? String == requestID.uuidString,
+              let rawStatus = payload["status"] as? String,
+              let status = ThreadLoadStatus(rawValue: rawStatus) else {
+            return (.bridgeError, [])
+        }
+
+        let threads: [ThreadItem]
+        if let json = payload["threadsJSON"] as? String,
+           let data = json.data(using: .utf8) {
+            threads = (try? JSONDecoder().decode([ThreadItem].self, from: data)) ?? []
+        } else {
+            threads = []
+        }
+        Self.historyLog.info("Inbox \(requestID) \(rawStatus) rows \(threads.count)")
+        return (status, threads)
     }
 
     public func switchFolder(_ folder: InboxFolder) {

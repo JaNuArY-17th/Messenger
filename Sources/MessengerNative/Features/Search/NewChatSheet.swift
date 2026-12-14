@@ -3,6 +3,7 @@ import SwiftUI
 struct NewChatSheet: View {
     @Bindable var store: MessengerStore
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var isSearchFocused: Bool
     @State private var searchDebounceTask: Task<Void, Never>?
 
@@ -12,10 +13,23 @@ struct NewChatSheet: View {
     }
 
     var body: some View {
-        ZStack {
-            LiquidGlassBackground(accent: accent)
+        Group {
+            if liquidGlassEnabled {
+                sheetContent
+                    .padding(18)
+                    .liquidGlassSurface(cornerRadius: 14, shadowRadius: 18, shadowY: 8)
+            } else {
+                sheetContent
+                    .padding(18)
+                    .background(Color(nsColor: .controlBackgroundColor))
+            }
+        }
+        .frame(minWidth: 420, minHeight: 460)
+        .onAppear { isSearchFocused = true }
+    }
 
-            VStack(spacing: 14) {
+    private var sheetContent: some View {
+        VStack(spacing: 14) {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("New chat")
@@ -25,15 +39,9 @@ struct NewChatSheet: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button {
+                    CloseCircleButton(size: 28, iconSize: 11, accessibilityLabelText: "Close") {
                         store.closeNewChat()
-                    } label: {
-                        SolarIcon(name: .close, size: 11)
-                            .frame(width: 28, height: 28)
-                            .liquidGlassPill(accent: accent)
                     }
-                    .buttonStyle(.plain)
-                    .help("Close")
                     .keyboardShortcut(.cancelAction)
                 }
 
@@ -78,21 +86,25 @@ struct NewChatSheet: View {
                         }
 
                         if store.newChatSearchResults.isEmpty {
-                            emptySearchState
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 34)
+                            if trimmedQuery.count >= 2 && !store.newChatSearchHasCompleted {
+                                VStack(spacing: 4) {
+                                    NewChatRecipientSkeleton(titleWidth: 146)
+                                    NewChatRecipientSkeleton(titleWidth: 118)
+                                    NewChatRecipientSkeleton(titleWidth: 162)
+                                    NewChatRecipientSkeleton(titleWidth: 130)
+                                    NewChatRecipientSkeleton(titleWidth: 150)
+                                }
+                            } else {
+                                emptySearchState
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 34)
+                            }
                         }
                     }
                     .padding(.vertical, 4)
                 }
                 .frame(maxHeight: .infinity)
-            }
-            .padding(18)
-            .liquidGlassSurface(cornerRadius: 14, shadowRadius: 18, shadowY: 8)
-            .padding(12)
         }
-        .frame(minWidth: 420, minHeight: 460)
-        .onAppear { isSearchFocused = true }
     }
 
     @ViewBuilder
@@ -108,10 +120,6 @@ struct NewChatSheet: View {
                     .font(.googleSans(size: 11.5, weight: .regular))
                     .foregroundStyle(.tertiary)
             }
-        } else if !store.newChatSearchHasCompleted {
-            ProgressView()
-                .controlSize(.small)
-                .tint(accent)
         } else {
             VStack(spacing: 8) {
                 SolarIcon(name: .userCircle, size: 25)

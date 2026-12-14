@@ -109,6 +109,25 @@ final class BridgeDecodingTests: XCTestCase {
         XCTAssertEqual(msg.deliveryStatus, "Đã gửi")
     }
 
+    func testMessagesCanBeDecodedFromRouteThreadIDBeforeHeaderIsAvailable() throws {
+        let json = """
+        {
+          "type": "messages",
+          "protocolVersion": 1,
+          "threadID": "7015886435199386",
+          "messages": [
+            { "id": "m1", "domIndex": 0, "senderName": "A", "isOutgoing": false, "text": "Ready" }
+          ]
+        }
+        """.data(using: .utf8)!
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: Any])
+
+        let payload = try BridgeCodec.decodePayload(from: object)
+        XCTAssertEqual(payload.threadID, "7015886435199386")
+        XCTAssertNil(payload.activeHeader)
+        XCTAssertEqual(payload.messages?.map(\.id), ["m1"])
+    }
+
     @MainActor
     func testOptimisticMessageReconciliation() {
         let opt1 = ChatMessage(
@@ -923,7 +942,7 @@ final class BridgeDecodingTests: XCTestCase {
     }
 
     @MainActor
-    func testDecodeChatThemeAndStoreThemeCaching() throws {
+    func testLegacyChatThemePayloadIsIgnored() throws {
         let json = """
         {
           "type": "activeHeader",
@@ -949,16 +968,14 @@ final class BridgeDecodingTests: XCTestCase {
         """.data(using: .utf8)!
 
         let payload = try JSONDecoder().decode(BridgePayload.self, from: json)
-        let theme = try XCTUnwrap(payload.activeHeader?.theme)
-        XCTAssertEqual(theme.backgroundColorHex, "#331c20")
-        XCTAssertEqual(theme.outgoingBubbleHexes, ["#f4ece8"])
-        XCTAssertEqual(theme.outgoingTextHex, "#1c1e21")
-        XCTAssertEqual(theme.quickReactionEmoji, "🍌")
+        let header = try XCTUnwrap(payload.activeHeader)
+        XCTAssertEqual(header.threadId, "999")
+        XCTAssertEqual(header.title, "Meep Morp")
 
         let store = MessengerStore(autoStart: false)
         store.handleBridgePayload(payload)
-        XCTAssertEqual(store.activeChatTheme, theme)
-        XCTAssertEqual(store.themeByThread["999"], theme)
+        XCTAssertEqual(store.activeHeader?.threadId, "999")
+        XCTAssertEqual(store.activeHeader?.title, "Meep Morp")
     }
 
     func testMessageGroupingMatchesMessengerWebRules() {

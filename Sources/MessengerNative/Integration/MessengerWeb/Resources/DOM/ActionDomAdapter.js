@@ -1,5 +1,7 @@
 // DOM backed actions for auth, navigation, conversation, and composer.
   let activeHistoryRequest = null;
+  let activeThreadLoadRequest = null;
+  let threadSelectionGeneration = 0;
 
   // Collapse Messenger's optional details drawer so the headless page layout remains stable.
   function autoCollapseRightDrawer() {
@@ -415,15 +417,37 @@
     },
 
     selectThread(href) {
+      activeHistoryRequest = null;
+      activeThreadLoadRequest = null;
+      const gen = ++threadSelectionGeneration;
+      const scheduleSelectionScans = () => {
+        for (const delay of [120, 450, 1100, 2200]) {
+          setTimeout(() => {
+            if (threadSelectionGeneration === gen) scanNow(true);
+          }, delay);
+        }
+      };
       const grid = document.querySelector(META_SELECTORS.navigation_grid);
       if (grid) {
         const targetId = extractThreadId(href);
         const links = grid.querySelectorAll(META_SELECTORS.a_href_t);
         for (const a of links) {
           if (a.getAttribute("href") === href || (targetId && extractThreadId(a.getAttribute("href")) === targetId)) {
+            const hasSnippet = Array.from(a.querySelectorAll(META_SELECTORS.span_dir_auto)).filter((el) => {
+              if (el.closest(META_SELECTORS.abbr) || el.querySelector(META_SELECTORS.abbr)) return false;
+              if (el.getAttribute("aria-hidden") === "true") return false;
+              if (el.parentElement && el.parentElement.closest(META_SELECTORS.span_dir_auto)) return false;
+              const txt = extractTextWithEmoji(el);
+              return txt.length > 0 && txt !== "·";
+            }).length >= 2;
+            if (!hasSnippet) {
+              try {
+                window.dispatchEvent(new Event("focus"));
+                document.dispatchEvent(new Event("visibilitychange"));
+              } catch (_) {}
+            }
             a.click();
-            setTimeout(() => scanNow(true), 120);
-            setTimeout(() => scanNow(true), 450);
+            scheduleSelectionScans();
             return true;
           }
         }
@@ -448,15 +472,18 @@
       return true;
     },
 
-    sendText(text) {
+    sendText(text, threadId, messageId, requestId, replyRequestID) {
       const box =
         document.querySelector(META_SELECTORS.main_textbox) ||
         document.querySelector(META_SELECTORS.main_textbox_2);
       if (!box) return false;
 
-      sendQueue.push(String(text));
-      processSendQueue();
-      return true;
+      if (!threadId || extractThreadId(location.pathname) !== threadId ||
+          !replyMatches(threadId, messageId, replyRequestID)) return false;
+      return new Promise(resolve => {
+        sendQueue.push({rawText: String(text), threadId, messageId, requestID: requestId, replyRequestID, resolve});
+        processSendQueue();
+      });
     },
 
     sendQuickReaction() {
@@ -530,18 +557,37 @@
     },
 
     // Scoped strictly to article/row toolbar so we NEVER hit inert buttons on other rows
-    async replyToMessage(messageId, threadId) {
-      const article = hoverArticle(messageId, threadId);
-      if (!article) return false;
+    async replyToMessage(messageID, threadID, requestID) {
+      const result = status => ({requestID, threadID, messageID, status});
+      if (!requestID || !messageID || !threadID) return result("bridgeError");
+      if (extractThreadId(location.pathname) !== threadID) return result("wrongThread");
+      if (isSendingText) return result("busy");
+
+      clearPreparedReply();
+      const generation = replyGeneration;
+      activeReplyRequestID = requestID;
+      const isCurrent = () => generation === replyGeneration && activeReplyRequestID === requestID &&
+        extractThreadId(location.pathname) === threadID;
+      const fail = status => {
+        if (activeReplyRequestID === requestID) clearPreparedReply(requestID);
+        return result(status);
+      };
+      for (let i = 0; i < 20 && replyBannerButton() && isCurrent(); i++) {
+        await new Promise(resolve => setTimeout(resolve, 60));
+      }
+      if (!isCurrent()) return result("cancelled");
+      if (replyBannerButton()) return fail("bannerNotConfirmed");
+      const located = await locateReplyTarget(messageID, threadID, generation, requestID);
+      if (located.status !== "found") return located.status === "cancelled" ? result("cancelled") : fail(located.status);
 
       const replyLabel = /reply|trả lời/i;
-      const findReplyButton = (root, excludeOtherArticles) => {
+      const findReplyButton = (root, excludeOtherArticles, expectedArticle) => {
         if (!root) return null;
         return Array.from(root.querySelectorAll(META_SELECTORS.button_or_aria_control))
           .find(button => {
             if (excludeOtherArticles) {
               const ownerArticle = button.closest(META_SELECTORS.article);
-              if (ownerArticle && ownerArticle !== article) return false;
+              if (ownerArticle && ownerArticle !== expectedArticle) return false;
             }
             const label = `${button.getAttribute("aria-label") || ""} ${button.getAttribute("title") || ""} ${cleanText(button.textContent)}`;
             return replyLabel.test(label) &&
@@ -551,35 +597,47 @@
           }) || null;
       };
 
-      const row = article.closest("[role=\"row\"]");
-      for (let attempt = 0; attempt < 5; attempt++) {
+      let actionFound = false;
+      for (let attempt = 0; attempt < 15; attempt++) {
         await new Promise(resolve => setTimeout(resolve, 80));
-        if (!article.isConnected || extractThreadId(location.pathname) !== threadId) return false;
-        const toolbar = article.querySelector(META_SELECTORS.toolbar) || (row && row.querySelector(META_SELECTORS.toolbar));
+        if (!isCurrent()) return result("cancelled");
+        const currentArticle = findMessageArticle(messageID, threadID);
+        if (!currentArticle) continue;
+        const row = currentArticle.closest("[role=\"row\"]");
+        const toolbar = currentArticle.querySelector(META_SELECTORS.toolbar) || (row && row.querySelector(META_SELECTORS.toolbar));
         const replyBtn =
           (toolbar && findReplyButton(toolbar, false)) ||
-          findReplyButton(article, false) ||
-          findReplyButton(row, true);
+          findReplyButton(currentArticle, false) ||
+          findReplyButton(row, true, currentArticle);
         if (replyBtn) {
+          actionFound = true;
+          if (findMessageArticle(messageID, threadID) !== currentArticle) continue;
+          hoverArticle(messageID, threadID);
           replyBtn.click();
-          return true;
+          let visibleSamples = 0;
+          for (let i = 0; i < 20; i++) {
+            await new Promise(resolve => setTimeout(resolve, 65));
+            if (!isCurrent()) return result("cancelled");
+            const button = replyBannerButton();
+            if (button) {
+              visibleSamples++;
+              if (visibleSamples >= 2) {
+                preparedReply = {requestID, threadID, messageID};
+                return result("prepared");
+              }
+            } else {
+              visibleSamples = 0;
+            }
+          }
+          return fail("bannerNotConfirmed");
         }
       }
-      return false;
+      return fail(actionFound ? "bannerNotConfirmed" : "replyActionNotFound");
     },
 
     // Exact cancel button in sibling banner before composer region
-    cancelReply() {
-      const main = document.querySelector(META_SELECTORS.main);
-      if (!main) return false;
-      const closeBtn = main.querySelector(
-        META_SELECTORS.cancel_reply_buttons
-      );
-      if (closeBtn) {
-        closeBtn.click();
-        return true;
-      }
-      return false;
+    cancelReply(requestID) {
+      return clearPreparedReply(requestID);
     },
 
     // Fixed React: scoped to article toolbar, normalizes U+FE0F variation selector on <img alt="❤">
@@ -616,6 +674,7 @@
             document.querySelector(META_SELECTORS.menu_3);
           const scope = menu || document;
           const items = scope.querySelectorAll(META_SELECTORS.menuitemradio_button);
+          let clickedQuick = false;
           for (const el of items) {
             const label = normalizeEmoji(el.getAttribute("aria-label") || "").toLowerCase();
             const txt = normalizeEmoji(cleanText(el.textContent));
@@ -630,8 +689,34 @@
             );
             if (matched) {
               el.click();
+              clickedQuick = true;
               setTimeout(() => scanMessagesOnly(true), 250);
               break;
+            }
+          }
+
+          if (!clickedQuick) {
+            const moreBtn = Array.from(scope.querySelectorAll(META_SELECTORS.button_or_aria_control))
+              .find(btn =>
+                /more|khác|thêm|add/i.test(`${btn.getAttribute("aria-label") || ""} ${btn.getAttribute("title") || ""}`) &&
+                !btn.hasAttribute("aria-checked")
+              );
+            if (moreBtn) {
+              moreBtn.click();
+              setTimeout(() => {
+                if (extractThreadId(location.pathname) !== threadId) return;
+                const pickerButtons = document.querySelectorAll('[role="dialog"] button, [role="grid"] button, [role="listbox"] button, [role="menu"] button');
+                for (const btn of pickerButtons) {
+                  const img = btn.querySelector(META_SELECTORS.img_2);
+                  const alt = normalizeEmoji(img ? img.getAttribute("alt") : "");
+                  const txt = normalizeEmoji(cleanText(btn.textContent));
+                  if (alt === normTarget || txt === normTarget) {
+                    btn.click();
+                    setTimeout(() => scanMessagesOnly(true), 250);
+                    break;
+                  }
+                }
+              }, 180);
             }
           }
         }, 150);
@@ -640,18 +725,138 @@
       return true;
     },
 
+    async fetchReactionDetails(messageId, threadId) {
+      const fail = status => ({ status, itemsJSON: "[]" });
+      if (extractThreadId(location.pathname) !== threadId) return fail("cancelled");
+      const article = findMessageArticle(messageId, threadId);
+      if (!article) return fail("missing");
+
+      const btns = Array.from(article.querySelectorAll(META_SELECTORS.reaction_count_buttons))
+        .filter(btn => !btn.closest(META_SELECTORS.toolbar));
+      if (!btns.length) return fail("missing");
+
+      const beforeDialogs = new Set(Array.from(document.querySelectorAll(META_SELECTORS.dialog)));
+      btns[0].click();
+
+      const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+      const deadline = Date.now() + 1600;
+      let dialog = null;
+
+      while (Date.now() < deadline) {
+        await delay(60);
+        if (extractThreadId(location.pathname) !== threadId) break;
+        const dialogs = Array.from(document.querySelectorAll(META_SELECTORS.dialog));
+        dialog = dialogs.find(d => !beforeDialogs.has(d))
+          || dialogs.find(d =>
+            /cảm xúc|reaction/i.test(d.getAttribute("aria-label") || cleanText(d.textContent).slice(0, 80)) &&
+            d.querySelector('[role="tab"], img[src]')
+          );
+        if (dialog && dialog.querySelectorAll('img[src], svg image, [role="listitem"], [role="row"]').length > 0) {
+          await delay(90);
+          break;
+        }
+      }
+
+      if (!dialog) return fail("unavailable");
+
+      const items = [];
+      const seen = new Set();
+      try {
+        const candidateRows = Array.from(
+          dialog.querySelectorAll('[role="listitem"], [role="row"], [role="button"], a[href]')
+        ).filter(el => {
+          if (el.closest('[role="tablist"]') || el.getAttribute("role") === "tab") return false;
+          const label = (el.getAttribute("aria-label") || "").toLowerCase();
+          if (label.includes("đóng") || label.includes("close")) return false;
+          return Boolean(el.querySelector(META_SELECTORS.avatar_images) || el.querySelector('img'));
+        });
+
+        for (const row of candidateRows) {
+          const imgs = Array.from(row.querySelectorAll('img, svg image'));
+          let emoji = "";
+          let avatarURL = null;
+          for (const img of imgs) {
+            const alt = cleanText(img.getAttribute("alt"));
+            const src = img.currentSrc || img.getAttribute("src") ||
+              img.getAttribute("href") || img.getAttribute("xlink:href") || "";
+            if (isEmojiLike(alt)) {
+              emoji = alt;
+            } else if (!avatarURL && src && !src.startsWith("data:image/svg")) {
+              avatarURL = src;
+            }
+          }
+          if (!emoji) {
+            const match = cleanText(row.textContent).match(/\p{Extended_Pictographic}/u);
+            if (match) emoji = match[0];
+          }
+          if (!emoji) continue;
+
+          const spans = Array.from(row.querySelectorAll(META_SELECTORS.span_dir_auto))
+            .map(el => cleanText(el.textContent))
+            .filter(t => t && t !== emoji && !/^\d+$/.test(t));
+          const reactorName = spans[0] || "";
+          if (!reactorName) continue;
+
+          const subtitle = spans.length > 1 ? spans[1] : null;
+          const canRemove = Boolean(subtitle && /gỡ|remove/i.test(subtitle));
+          const link = row.tagName === "A" ? row : row.querySelector('a[href]');
+          const profileHref = link ? link.getAttribute("href") : null;
+
+          const dedupKey = `${reactorName}|${emoji}`;
+          if (seen.has(dedupKey)) continue;
+          seen.add(dedupKey);
+
+          items.push({
+            id: `${items.length}_${reactorName}_${emoji}`,
+            reactorName,
+            avatarURL,
+            emoji,
+            subtitle,
+            profileHref,
+            canRemove
+          });
+        }
+      } finally {
+        const closeBtn = Array.from(dialog.querySelectorAll(META_SELECTORS.button_or_aria_control))
+          .find(btn => /đóng|close/i.test(`${btn.getAttribute("aria-label") || ""} ${btn.getAttribute("title") || ""}`));
+        if (closeBtn) {
+          closeBtn.click();
+        } else {
+          dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+        }
+      }
+
+      return {
+        status: items.length ? "loaded" : "empty",
+        itemsJSON: JSON.stringify(items)
+      };
+    },
+
     async loadOlderMessages(requestId, threadId, oldestKnownId) {
       let geometry = "";
       let added = 0;
-      const result = status => ({ requestId, threadId, status, geometry, added: String(added) });
+      let beforeCount = 0;
+      let afterCount = 0;
+      let boundaryIndex = -1;
+      let messagesJSON = "[]";
+      const result = status => ({
+        requestId, threadId, status, geometry, added: String(added),
+        beforeCount: String(beforeCount), afterCount: String(afterCount),
+        boundaryIndex: String(boundaryIndex), messagesJSON
+      });
       if (extractThreadId(location.pathname) !== threadId) return result("cancelled");
       activeHistoryRequest = requestId;
       const current = () => activeHistoryRequest === requestId &&
         extractThreadId(location.pathname) === threadId;
       const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-      const deadline = Date.now() + 6000;
-      let nudged = false;
-      let windowIds = new Set((scrapeMessages() ?? []).map(message => message.id));
+      const deadline = Date.now() + 9000;
+      let previousIDs = null;
+      let stableSamples = 0;
+      let lastEdgeNudgeAt = 0;
+      const initialMessages = scrapeMessages() ?? [];
+      beforeCount = initialMessages.length;
+      let previousMessages = initialMessages;
+      let accumulatedMessages = initialMessages;
       while (current() && Date.now() < deadline) {
         const log = document.querySelector(META_SELECTORS.main_log);
         const owner = log && messageScrollOwner(log);
@@ -663,40 +868,114 @@
         const from = owner.scrollTop;
         const distance = Math.abs(from - historyEdge);
         geometry = `${owner.tagName} ${owner.clientHeight}/${owner.scrollHeight}, offset ${Math.round(from)} to ${historyEdge}`;
-        if (distance > 1) {
-          owner.scrollTop = from + Math.sign(historyEdge - from) * Math.min(distance, owner.clientHeight * 0.65);
-        } else if (!nudged && extent > 1) {
-          // A second gesture at an unchanged edge must produce a real scroll event.
-          nudged = true;
-          owner.scrollTop = historyEdge + (reverse ? 1 : -1) * Math.min(32, extent);
+        if (boundaryIndex > 0) {
+          // Hold this window still for the confirmation sample.
+        } else if (distance > 1) {
+          // Keep adjacent virtualized windows overlapping so the native boundary can
+          // be observed even when Messenger replaces rows during the scroll.
+          owner.scrollTop = from + Math.sign(historyEdge - from) * Math.min(distance, owner.clientHeight * 0.42);
+        } else if (extent > 1 && Date.now() - lastEdgeNudgeAt >= 650) {
+          // Re-trigger the history boundary while Messenger is fetching a page.
+          lastEdgeNudgeAt = Date.now();
+          owner.scrollTop = historyEdge + 1 * Math.min(24, extent);
           await delay(50);
           if (!current()) return result("cancelled");
-          owner.scrollTop = historyEdge;
+          if (owner.isConnected) owner.scrollTop = historyEdge;
         }
 
-        await delay(distance > 1 ? 180 : 250);
+        await delay(260);
         if (!current()) return result("cancelled");
-        const ids = (scrapeMessages() ?? []).map(message => message.id);
-        const oldestIndex = ids.indexOf(oldestKnownId);
-        if (oldestIndex > 0) {
-          added = oldestIndex;
-          scanMessagesOnly(true);
+        const messages = scrapeMessages() ?? [];
+        const ids = messages.map(message => message.id);
+        const identity = window.__MessengerMessageIdentity;
+        const stitched = identity?.prependOverlappingMessages(accumulatedMessages, previousMessages, messages);
+        if (!accumulatedMessages.length || ids.includes(oldestKnownId) && !accumulatedMessages.some(m => m.id === oldestKnownId)) {
+          accumulatedMessages = previousMessages = messages;
+        } else if (stitched?.connected) {
+          accumulatedMessages = stitched.messages;
+          previousMessages = messages;
+        }
+        afterCount = accumulatedMessages.length;
+        boundaryIndex = accumulatedMessages.findIndex(message => message.id === oldestKnownId);
+        if (previousIDs && ids.length === previousIDs.length && ids.every((id, index) => id === previousIDs[index])) {
+          stableSamples += 1;
+        } else {
+          stableSamples = 0;
+        }
+        previousIDs = ids;
+
+        if (boundaryIndex > 0 && stableSamples >= 1) {
+          added = boundaryIndex;
+          messagesJSON = JSON.stringify(accumulatedMessages);
+          scheduleFastLogScan();
           return result("loaded");
         }
-        if (ids.some(id => windowIds.has(id))) {
-          // Publish overlapping intermediate windows before the next step virtualizes them.
-          scanMessagesOnly(false);
-          windowIds = new Set(ids);
-        } else if (ids.length && windowIds.size && owner.isConnected) {
-          // A jump with no common rows cannot be safely ordered. Back off and retry.
-          owner.scrollTop = (from + owner.scrollTop) / 2;
-          await delay(180);
-        }
+
+        // Only report exhaustion when the DOM itself confirms the boundary is
+        // stable and has no scrollable history range. A stalled network request
+        // with a scrollable viewport remains retryable (noChange).
+        if (extent <= 1 && boundaryIndex === 0 && stableSamples >= 4) return result("exhausted");
       }
       return result(current() ? "noChange" : "cancelled");
     },
 
+    async loadMoreThreads(requestId, knownIDs) {
+      activeThreadLoadRequest = requestId;
+      const known = new Set(knownIDs);
+      const tail = knownIDs.at(-1);
+      const rows = new Map();
+      const finish = status => ({requestId, status, threadsJSON: JSON.stringify([...rows.values()])});
+      const deadline = Date.now() + 6500;
+      let nudged = false;
+      try {
+        while (activeThreadLoadRequest === requestId && Date.now() < deadline) {
+          const page = scrapeThreads() || [];
+          const index = page.findIndex(item => item.id === tail);
+          if (index >= 0 || page.some(item => rows.has(item.id))) {
+            for (const item of page.slice(Math.max(0, index))) rows.set(item.id, item);
+            if ([...rows.keys()].some(id => !known.has(id))) return finish("loaded");
+          }
+          const owner = threadScrollOwner();
+          if (!owner) return finish("noViewport");
+          const end = owner.scrollHeight - owner.clientHeight;
+          if (owner.scrollTop < end - 1) {
+            owner.scrollTop = Math.min(end, owner.scrollTop + owner.clientHeight * 0.68);
+          } else if (!nudged) {
+            nudged = true;
+            owner.scrollTop = Math.max(0, end - 36);
+          }
+          await new Promise(resolve => setTimeout(resolve, 160));
+        }
+        return finish(activeThreadLoadRequest === requestId ? "noChange" : "cancelled");
+      } finally {
+        if (activeThreadLoadRequest === requestId) activeThreadLoadRequest = null;
+      }
+    },
+
+    async scrollToLatestMessages(requestId, threadId) {
+      activeHistoryRequest = requestId;
+      let previous = null;
+      const deadline = Date.now() + 6000;
+      while (activeHistoryRequest === requestId && extractThreadId(location.pathname) === threadId && Date.now() < deadline) {
+        const log = document.querySelector(META_SELECTORS.main_log);
+        const owner = log && messageScrollOwner(log);
+        if (!owner) { await new Promise(resolve => setTimeout(resolve, 150)); continue; }
+        const reverse = owner.scrollTop < -1 || getComputedStyle(owner).flexDirection === "column-reverse";
+        owner.scrollTop = reverse ? 0 : owner.scrollHeight;
+        await new Promise(resolve => setTimeout(resolve, 200));
+        if (!owner.isConnected) continue;
+        if (activeHistoryRequest !== requestId || extractThreadId(location.pathname) !== threadId) return null;
+        const distance = reverse ? -owner.scrollTop : owner.scrollHeight - owner.clientHeight - owner.scrollTop;
+        const messages = scrapeMessages();
+        const last = messages?.at(-1)?.id;
+        if (distance <= 2 && last && last === previous) return JSON.stringify(messages);
+        previous = distance <= 2 ? last : null;
+      }
+      return null;
+    },
+
     switchFolder(folder) {
+      activeThreadLoadRequest = null;
       const nav = document.querySelector(META_SELECTORS.navigation);
       if (!nav) return false;
       const map = {
@@ -719,6 +998,7 @@
     },
 
     searchThreads(query) {
+      if (query) activeThreadLoadRequest = null;
       const input = document.querySelector(META_SELECTORS.navigation_combobox_navigation);
       if (!input) return false;
       input.focus();

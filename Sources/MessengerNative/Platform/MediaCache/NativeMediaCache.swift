@@ -48,7 +48,7 @@ public final class NativeMediaCache {
         guard let url = URL(string: urlString) else { return nil }
 
         let sessionRef = self.session
-        let task = Task<NSImage?, Never> {
+        let task = Task<NSImage?, Never>.detached(priority: .userInitiated) {
             do {
                 var request = URLRequest(url: url)
                 request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", forHTTPHeaderField: "User-Agent")

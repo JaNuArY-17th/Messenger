@@ -7,6 +7,7 @@ struct SettingsView: View {
     var onClose: (() -> Void)? = nil
     var size = CGSize(width: 900, height: 620)
     @Environment(\.liquidGlassEnabled) private var glassIsEnabled
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var selectedSection: SettingsSection = .appearance
 
@@ -14,83 +15,21 @@ struct SettingsView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(store.l10n.settings)
-                    .font(.googleSans(size: 19, weight: .bold))
-                    .padding(.horizontal, 12)
-                    .padding(.top, 8)
-                    .padding(.bottom, 10)
-
-                ForEach(SettingsSection.allCases) { section in
-                    Button {
-                        selectedSection = section
-                    } label: {
-                        Label {
-                            Text(section.title(store.l10n))
-                                .font(.googleSans(size: 13, weight: selectedSection == section ? .semibold : .medium))
-                        } icon: {
-                            SolarIcon(name: section.icon, size: 15)
-                                .frame(width: 20)
-                        }
-                        .foregroundStyle(selectedSection == section ? accent : Color.primary.opacity(0.78))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background {
-                            if selectedSection == section {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(accent.opacity(0.14))
-                            }
-                        }
-                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Spacer(minLength: 0)
-            }
-            .padding(12)
-            .frame(width: 190)
-            .frame(maxHeight: .infinity, alignment: .topLeading)
-            .background(glassIsEnabled ? Color.primary.opacity(0.035) : Color(nsColor: .controlBackgroundColor))
+            sidebarColumn
 
             Rectangle()
                 .fill(Color.primary.opacity(0.08))
-                .frame(width: 1)
+                .frame(width: 0.5)
 
             VStack(spacing: 0) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(selectedSection.title(store.l10n))
-                            .font(.googleSans(size: 18, weight: .bold))
-                        Text(selectedSection.subtitle(store.l10n))
-                            .font(.googleSans(size: 11.5))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if let onClose {
-                        Button(action: onClose) {
-                            SolarIcon(name: .close, size: 14)
-                                .foregroundStyle(.secondary)
-                                .frame(width: 30, height: 30)
-                                .background(glassIsEnabled ? Color.primary.opacity(0.07) : Color(nsColor: .controlBackgroundColor), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("Close Settings")
-                        .accessibilityLabel("Close Settings")
-                        .keyboardShortcut(.cancelAction)
-                    }
-                }
-                .padding(.horizontal, 24)
-                .padding(.top, 20)
-                .padding(.bottom, 12)
+                headerBar
 
                 Rectangle()
                     .fill(Color.primary.opacity(0.08))
                     .frame(height: 0.5)
 
-                ScrollView {
-                    Group {
+                CustomScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
                         switch selectedSection {
                         case .appearance:
                             appearanceContent
@@ -108,105 +47,400 @@ struct SettingsView: View {
         .liquidGlassSurface(cornerRadius: 14, shadowRadius: 26, shadowY: 12)
     }
 
-    private var appearanceContent: some View {
-        Form {
-            Section(store.l10n.appearanceTitle) {
-                Picker(store.l10n.languageLabel, selection: $store.appLanguage) {
-                    ForEach(AppLanguage.allCases) { lang in
-                        Text(lang.title(for: store.appLanguage)).tag(lang)
+    private var sidebarColumn: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(store.l10n.settings)
+                .font(.googleSans(size: 19, weight: .bold))
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                .padding(.bottom, 10)
+
+            ForEach(SettingsSection.allCases) { section in
+                let isSelected = selectedSection == section
+                Button {
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        selectedSection = section
                     }
-                }
-
-                Picker(store.l10n.colorSchemeLabel, selection: $appearanceColorScheme) {
-                    ForEach(AppearanceColorScheme.allCases) { mode in
-                        Text(mode.title).tag(mode.rawValue)
+                } label: {
+                    HStack(spacing: 10) {
+                        SolarIcon(name: section.icon, size: 15)
+                            .frame(width: 20)
+                        Text(section.title(store.l10n))
+                            .font(.googleSans(size: 13, weight: isSelected ? .semibold : .medium))
+                            .lineLimit(1)
                     }
-                }
-                .pickerStyle(.segmented)
-
-                Toggle(store.l10n.liquidGlassLabel, isOn: $liquidGlassEnabled)
-
-                Text(liquidGlassEnabled
-                     ? "Translucent materials, highlights and glass edges are enabled throughout the app."
-                     : "Uses solid adaptive surfaces without glass materials or borders.")
-                    .font(.googleSans(size: 11.5))
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("Chat Appearance") {
-                Picker("Accent Theme", selection: $store.accentTheme) {
-                    ForEach(AccentTheme.allCases) { theme in
-                        HStack {
-                            Circle()
-                                .fill(theme.color)
-                                .frame(width: 10, height: 10)
-                            Text(theme.rawValue)
+                    .foregroundStyle(isSelected ? accent : Color.primary.opacity(0.78))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background {
+                        if isSelected {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(accent.opacity(colorScheme == .dark ? 0.18 : 0.12))
                         }
-                        .tag(theme)
                     }
+                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
-
-                Picker("Bubble Density", selection: $store.bubbleDensity) {
-                    ForEach(BubbleDensity.allCases) { density in
-                        Text(density.rawValue).tag(density)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                Slider(value: $store.messageFontSize, in: 12...18, step: 0.5) {
-                    Text("Font Size (\(String(format: "%.1f", store.messageFontSize)) pt)")
-                }
-
-                Slider(value: $store.bubbleCornerRadius, in: 14...24, step: 1) {
-                    Text("Bubble Roundness (\(Int(store.bubbleCornerRadius)) pt)")
-                }
+                .buttonStyle(.plain)
             }
 
-            Section("Icon Credits") {
-                Text("Solar Icons by 480 Design")
-                Link("Creative Commons Attribution 4.0", destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
-            }
+            Spacer(minLength: 0)
         }
-        .formStyle(.grouped)
+        .padding(12)
+        .frame(width: 200)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .background(glassIsEnabled ? Color.primary.opacity(0.035) : Color.primary.opacity(colorScheme == .dark ? 0.03 : 0.02))
     }
 
-    private var engineContent: some View {
-        Form {
-            Section(store.l10n.notificationsSection) {
-                Toggle(store.l10n.enableNotificationsLabel, isOn: $store.notificationsEnabled)
-                Text(store.l10n.notificationsHint)
+    private var headerBar: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(selectedSection.title(store.l10n))
+                    .font(.googleSans(size: 18, weight: .bold))
+                Text(selectedSection.subtitle(store.l10n))
                     .font(.googleSans(size: 11.5))
                     .foregroundStyle(.secondary)
             }
+            Spacer()
+            if let onClose {
+                CloseCircleButton(
+                    size: 30,
+                    iconSize: 13,
+                    accessibilityLabelText: "Close Settings",
+                    action: onClose
+                )
+                .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 18)
+        .padding(.bottom, 12)
+    }
 
-            Section("Headless Native Engine") {
-                Toggle("Ultra-Lite Mode (block hidden fonts, video & image paint)", isOn: $store.ultraLiteMode)
+    // MARK: - Appearance Tab
 
-                LabeledContent("DOM Nodes", value: "\(store.metrics.domNodeCount)")
-                LabeledContent("Hidden Images / SVGs", value: "\(store.metrics.imageCount) / \(store.metrics.svgCount)")
-                LabeledContent("Synced Threads / Messages", value: "\(store.metrics.threadCount) / \(store.metrics.messageCount)")
+    private var appearanceContent: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            settingsCard(title: store.l10n.appearanceTitle) {
+                settingsRow(title: store.l10n.languageLabel) {
+                    segmentedPills(
+                        items: AppLanguage.allCases,
+                        selection: $store.appLanguage,
+                        label: { $0.title(for: store.appLanguage) }
+                    )
+                }
+
+                rowDivider
+
+                settingsRow(title: store.l10n.colorSchemeLabel) {
+                    segmentedPills(
+                        items: AppearanceColorScheme.allCases,
+                        selection: Binding(
+                            get: { AppearanceColorScheme(rawValue: appearanceColorScheme) ?? .system },
+                            set: { appearanceColorScheme = $0.rawValue }
+                        ),
+                        label: { $0.title }
+                    )
+                }
+
+                rowDivider
+
+                settingsRow(
+                    title: store.l10n.liquidGlassLabel,
+                    subtitle: liquidGlassEnabled
+                        ? "Translucent materials, highlights and glass edges enabled."
+                        : "Uses solid adaptive surfaces without glass materials or borders."
+                ) {
+                    Toggle("", isOn: $liquidGlassEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(accent)
+                }
             }
 
-            Section("Session & Maintenance") {
-                HStack(spacing: 8) {
-                    Button("Reload Hidden Engine") { store.engine.reload() }
-                    Button("Force Sync") { store.engine.forceSync() }
-                    Button("Clear Image Cache") { NativeMediaCache.shared.clear() }
+            settingsCard(title: "Chat Appearance") {
+                settingsRow(title: "Accent Theme") {
+                    HStack(spacing: 8) {
+                        ForEach(AccentTheme.allCases) { theme in
+                            let selected = store.accentTheme == theme
+                            Button {
+                                store.accentTheme = theme
+                            } label: {
+                                Circle()
+                                    .fill(theme.color)
+                                    .frame(width: 20, height: 20)
+                                    .overlay {
+                                        if selected {
+                                            Circle()
+                                                .strokeBorder(Color.white, lineWidth: 2)
+                                                .padding(2)
+                                        }
+                                    }
+                                    .shadow(color: selected ? theme.color.opacity(0.45) : .clear, radius: 5)
+                            }
+                            .buttonStyle(.plain)
+                            .help(theme.rawValue)
+                            .accessibilityLabel(theme.rawValue)
+                        }
+                    }
                 }
 
-                Button("Restore Encrypted Messages") {
-                    store.openRestoreMessagesSheet()
+                rowDivider
+
+                settingsRow(title: "Bubble Density") {
+                    segmentedPills(
+                        items: BubbleDensity.allCases,
+                        selection: $store.bubbleDensity,
+                        label: { $0.rawValue }
+                    )
                 }
 
-                HStack {
-                    Spacer()
-                    Button("Sign Out", role: .destructive) {
-                        store.engine.clearSessionData()
+                rowDivider
+
+                settingsRow(
+                    title: "Font Size",
+                    badge: "\(String(format: "%.1f", store.messageFontSize)) pt"
+                ) {
+                    Slider(value: $store.messageFontSize, in: 12...18, step: 0.5)
+                        .tint(accent)
+                        .frame(width: 200)
+                }
+
+                rowDivider
+
+                settingsRow(
+                    title: "Bubble Roundness",
+                    badge: "\(Int(store.bubbleCornerRadius)) pt"
+                ) {
+                    Slider(value: $store.bubbleCornerRadius, in: 14...24, step: 1)
+                        .tint(accent)
+                        .frame(width: 200)
+                }
+            }
+
+            settingsCard(title: "Icon Credits") {
+                settingsRow(title: "Solar Icons by 480 Design") {
+                    Link(destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!) {
+                        Text("CC BY 4.0")
+                            .font(.googleSans(size: 12, weight: .semibold))
+                            .foregroundStyle(accent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(accent.opacity(0.12), in: Capsule())
                     }
                 }
             }
         }
-        .formStyle(.grouped)
+    }
+
+    // MARK: - Engine Tab
+
+    private var engineContent: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            settingsCard(title: store.l10n.notificationsSection) {
+                settingsRow(
+                    title: store.l10n.enableNotificationsLabel,
+                    subtitle: store.l10n.notificationsHint
+                ) {
+                    Toggle("", isOn: $store.notificationsEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(accent)
+                }
+            }
+
+            settingsCard(title: "Headless Native Engine") {
+                settingsRow(
+                    title: "Ultra-Lite Mode",
+                    subtitle: "Block hidden fonts, video and image paint in background WebView."
+                ) {
+                    Toggle("", isOn: $store.ultraLiteMode)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(accent)
+                }
+
+                rowDivider
+
+                settingsRow(title: "DOM Nodes") {
+                    metricBadge("\(store.metrics.domNodeCount)")
+                }
+
+                rowDivider
+
+                settingsRow(title: "Hidden Images / SVGs") {
+                    metricBadge("\(store.metrics.imageCount) / \(store.metrics.svgCount)")
+                }
+
+                rowDivider
+
+                settingsRow(title: "Synced Threads / Messages") {
+                    metricBadge("\(store.metrics.threadCount) / \(store.metrics.messageCount)")
+                }
+            }
+
+            settingsCard(title: "Session & Maintenance") {
+                settingsRow(title: "Engine Actions") {
+                    HStack(spacing: 8) {
+                        actionPill("Reload Engine") { store.engine.reload() }
+                        actionPill("Force Sync") { store.engine.forceSync() }
+                        actionPill("Clear Cache") { NativeMediaCache.shared.clear() }
+                    }
+                }
+
+                rowDivider
+
+                settingsRow(title: "Encrypted History") {
+                    actionPill("Restore Encrypted Messages", emphasized: true) {
+                        store.openRestoreMessagesSheet()
+                    }
+                }
+
+                rowDivider
+
+                settingsRow(title: "Account Session") {
+                    Button {
+                        store.engine.clearSessionData()
+                    } label: {
+                        Text("Sign Out")
+                            .font(.googleSans(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(Color.red.opacity(0.88), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    // MARK: - Design Helpers
+
+    private func settingsCard<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.googleSans(size: 12.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+
+            VStack(spacing: 0) {
+                content()
+            }
+            .background(
+                Color.primary.opacity(colorScheme == .dark ? 0.055 : 0.035),
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
+            .overlay {
+                if glassIsEnabled {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.10 : 0.32), lineWidth: 0.75)
+                }
+            }
+        }
+    }
+
+    private func settingsRow<Control: View>(
+        title: String,
+        subtitle: String? = nil,
+        badge: String? = nil,
+        @ViewBuilder control: () -> Control
+    ) -> some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.googleSans(size: 13, weight: .medium))
+                        .foregroundStyle(.primary)
+
+                    if let badge {
+                        Text(badge)
+                            .font(.googleSans(size: 11, weight: .semibold))
+                            .foregroundStyle(accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(accent.opacity(0.12), in: Capsule())
+                    }
+                }
+
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.googleSans(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Spacer(minLength: 12)
+
+            control()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+    }
+
+    private var rowDivider: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(0.065))
+            .frame(height: 0.5)
+            .padding(.horizontal, 14)
+    }
+
+    private func segmentedPills<T: Hashable & Identifiable>(
+        items: [T],
+        selection: Binding<T>,
+        label: @escaping (T) -> String
+    ) -> some View {
+        HStack(spacing: 4) {
+            ForEach(items) { item in
+                let isSelected = selection.wrappedValue == item
+                Button {
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        selection.wrappedValue = item
+                    }
+                } label: {
+                    Text(label(item))
+                        .font(.googleSans(size: 11.5, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? .white : .secondary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(
+                            isSelected ? accent : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func metricBadge(_ value: String) -> some View {
+        Text(value)
+            .font(.googleSans(size: 12, weight: .semibold).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06), in: Capsule())
+    }
+
+    private func actionPill(_ title: String, emphasized: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.googleSans(size: 12, weight: .semibold))
+                .foregroundStyle(emphasized ? accent : .primary.opacity(0.88))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(
+                    emphasized
+                        ? accent.opacity(colorScheme == .dark ? 0.18 : 0.12)
+                        : Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07),
+                    in: Capsule()
+                )
+        }
+        .buttonStyle(.plain)
     }
 }
 
