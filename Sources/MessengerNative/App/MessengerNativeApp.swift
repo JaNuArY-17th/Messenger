@@ -6,7 +6,7 @@ struct MessengerNativeApp: App {
     @State private var store = MessengerStore()
     @State private var backendProcess = BackendProcess.shared
     @AppStorage("messenger.appearance.colorScheme") private var appearanceColorScheme = AppearanceColorScheme.system.rawValue
-    @AppStorage("messenger.appearance.liquidGlassEnabled") private var liquidGlassEnabled = false
+    @AppStorage("messenger.appearance.liquidGlassEnabled") private var liquidGlassEnabled = true
 
     private var preferredColorScheme: ColorScheme? {
         AppearanceColorScheme(rawValue: appearanceColorScheme)?.preferredColorScheme
@@ -27,7 +27,7 @@ struct MessengerNativeApp: App {
                 appearanceColorScheme: $appearanceColorScheme,
                 liquidGlassEnabled: $liquidGlassEnabled
             )
-                .frame(minWidth: 800, minHeight: 540)
+                .frame(minWidth: 1060, minHeight: 580)
                 .tint(store.accentTheme.color)
                 .environment(\.font, .googleSans(size: 13))
                 .environment(\.liquidGlassEnabled, liquidGlassEnabled)
@@ -59,7 +59,7 @@ struct MessengerNativeApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact)
-        .defaultSize(width: 1100, height: 720)
+        .defaultSize(width: 1260, height: 760)
         .commands {
             CommandGroup(after: .sidebar) {
                 Button("Quick Switcher...") {

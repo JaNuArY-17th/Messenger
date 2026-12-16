@@ -28,10 +28,6 @@ struct NavigationRailView: View {
         return nil
     }
 
-    #if DEBUG && INJECTION
-    @ObservedObject var injection = InjectionObserver.shared
-    #endif
-
     var body: some View {
         VStack(spacing: 8) {
             ForEach(visibleFolders) { folder in
@@ -43,7 +39,7 @@ struct NavigationRailView: View {
             footer
         }
         .padding(.horizontal, isExpanded ? 4 : 2)
-        .padding(.top, 26)
+        .padding(.top, 10)
         .padding(.bottom, 10)
         .frame(width: railWidth)
         .frame(maxHeight: .infinity)

@@ -20,10 +20,6 @@ struct QuickSwitcherView: View {
         }
     }
 
-    #if DEBUG && INJECTION
-    @ObservedObject var injection = InjectionObserver.shared
-    #endif
-
     var body: some View {
         Group {
             if liquidGlassEnabled {
@@ -38,7 +34,7 @@ struct QuickSwitcherView: View {
             } else {
                 switcherContent
                     .padding(16)
-                    .background(MessengerDesktop(scheme: colorScheme).canvas)
+                    .background(Color(nsColor: .controlBackgroundColor))
             }
         }
         .frame(width: 468)
@@ -62,7 +58,7 @@ struct QuickSwitcherView: View {
                 SolarIcon(name: .magnifier, size: 14)
                     .foregroundStyle(.secondary)
 
-                TextField(store.l10n.searchMessenger, text: $query)
+                TextField("Jump to conversation…", text: $query)
                     .textFieldStyle(.plain)
                     .font(.googleSans(size: 12))
                     .focused($isFocused)
@@ -140,10 +136,6 @@ private struct QuickSwitcherRow: View {
 
     @State private var isHovering = false
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
-
-    #if DEBUG && INJECTION
-    @ObservedObject var injection = InjectionObserver.shared
-    #endif
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)

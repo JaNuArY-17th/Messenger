@@ -191,7 +191,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
     }
 
     private var bubbleShape: UnevenRoundedRectangle {
-        let full = cornerRadius
+        let full = max(cornerRadius, 18)
         let tight: CGFloat = 4
         if message.isOutgoing {
             switch groupPosition {
@@ -218,23 +218,18 @@ struct MessageBubbleView: View, @MainActor Equatable {
         }
     }
 
-    @Environment(\.conversationTheme) private var theme
     @Environment(\.chatMoving) private var chatMoving
     private var showHoverToolbar: Bool {
         !chatMoving &&
         !message.isOptimistic && !message.id.hasPrefix("failed_") && (isHovering || isHoveringToolbar || showReactionPicker)
     }
 
-    #if DEBUG && INJECTION
-    @ObservedObject var injection = InjectionObserver.shared
-    #endif
-
     var body: some View {
         VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 2) {
             if let sectionTime = message.sectionTimestamp, !sectionTime.isEmpty {
                 Text(sectionTime)
                     .font(.googleSans(size: 11.5, weight: .medium))
-                    .foregroundStyle(Color.chatColor(theme?.adminText) ?? .secondary)
+                    .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 10)
             }
@@ -242,8 +237,8 @@ struct MessageBubbleView: View, @MainActor Equatable {
             if showSenderLabel && !message.isOutgoing && !message.senderName.isEmpty {
                 Text(message.senderName)
                     .font(.googleSans(size: 11, weight: .medium))
-                    .foregroundStyle(Color.chatColor(theme?.adminText) ?? .secondary)
-                    .padding(.leading, 36)
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 34)
                     .padding(.top, 4)
             }
 
@@ -253,10 +248,10 @@ struct MessageBubbleView: View, @MainActor Equatable {
                         CachedAvatarView(
                             urlString: message.senderAvatarURL ?? incomingAvatarURL,
                             title: message.senderName.isEmpty ? incomingTitle : message.senderName,
-                            size: 28
+                            size: 26
                         )
                     } else {
-                        Color.clear.frame(width: 28, height: 1)
+                        Color.clear.frame(width: 26, height: 1)
                     }
                 } else {
                     Spacer(minLength: 0)
@@ -527,7 +522,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
     }
 
     private var singleLineMessageBoxHeight: CGFloat {
-        ceil(fontSize * 1.25) + (isCompact ? 12 : 16)
+        ceil(fontSize * 1.25) + (isCompact ? 14 : 18)
     }
 
     private func hoverTimestampBox(_ text: String) -> some View {
@@ -726,19 +721,18 @@ struct MessageBubbleView: View, @MainActor Equatable {
     }
 
     private var incomingBubbleColor: Color {
-        Color.chatColor(theme?.incoming) ?? MessengerDesktop(scheme: colorScheme).field
+        Color(.sRGB, white: colorScheme == .dark ? 0.30 : 0.91, opacity: 1)
     }
 
     private var textBubble: some View {
         Text(message.text)
-            .font(.googleSans(size: fontSize))
+            .font(.googleSans(size: fontSize, weight: .regular))
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
-            .foregroundStyle(Color.chatColor(message.isOutgoing ? theme?.outgoingText : theme?.incomingText)
-                             ?? (message.isOutgoing ? Color.white : Color.primary))
+            .foregroundStyle(message.isOutgoing ? Color.white : Color.primary)
             .opacity(message.isOptimistic ? 0.68 : 1)
-            .padding(.horizontal, isCompact ? 10 : 12)
-            .padding(.vertical, isCompact ? 6 : 8)
+            .padding(.horizontal, isCompact ? 12 : 14)
+            .padding(.vertical, isCompact ? 7 : 9)
             .onGeometryChange(for: CGFloat.self) { geometry in
                 message.replyTo != nil && message.attachments.isEmpty ? geometry.size.height / 2 : 0
             } action: { height in
@@ -747,6 +741,37 @@ struct MessageBubbleView: View, @MainActor Equatable {
             .background {
                 bubbleShape.fill(message.isOutgoing ? accentColor : incomingBubbleColor)
             }
+            .overlay {
+                if liquidGlassEnabled && message.isOutgoing {
+                    bubbleShape.strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.45), Color.white.opacity(0.06)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.8
+                    )
+                } else if liquidGlassEnabled {
+                    bubbleShape.strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(colorScheme == .dark ? 0.24 : 0.60),
+                                Color.white.opacity(colorScheme == .dark ? 0.06 : 0.18)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.8
+                    )
+                }
+            }
+            .shadow(
+                color: liquidGlassEnabled && message.isOutgoing
+                    ? accentColor.opacity(colorScheme == .dark ? 0.24 : 0.18)
+                    : (liquidGlassEnabled ? Color.black.opacity(colorScheme == .dark ? 0.16 : 0.05) : .clear),
+                radius: message.isOutgoing ? 8 : 5,
+                y: 2
+            )
     }
 
     private var hoverActions: some View {

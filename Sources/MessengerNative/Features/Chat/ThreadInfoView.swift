@@ -54,20 +54,17 @@ struct ThreadInfoView: View {
         store.activeMessages.flatMap { $0.attachments.filter { $0.kind == "link" } }
     }
 
-    #if DEBUG && INJECTION
-    @ObservedObject var injection = InjectionObserver.shared
-    #endif
-
     var body: some View {
         CustomScrollView {
             VStack(spacing: 18) {
                 // Top Profile Header
                 VStack(spacing: 8) {
-                    CachedAvatarView(urlString: avatarURL, title: title, size: 80)
+                    CachedAvatarView(urlString: avatarURL, title: title, size: 74)
+                        .shadow(color: Color.black.opacity(0.18), radius: 10, y: 4)
 
                     VStack(spacing: 2) {
                         Text(title)
-                            .font(.googleSans(size: 18, weight: .bold))
+                            .font(.googleSans(size: 16.5, weight: .bold))
                             .multilineTextAlignment(.center)
                             .lineLimit(2)
 

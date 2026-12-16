@@ -16,7 +16,7 @@ public enum AccentTheme: String, CaseIterable, Identifiable, Sendable {
 
     public var color: Color {
         switch self {
-        case .messengerBlue: return Color(red: 0.035, green: 0.29, blue: 0.98)
+        case .messengerBlue: return Color(red: 0.00, green: 0.52, blue: 1.00)
         case .system: return .accentColor
         case .indigo: return .indigo
         case .emerald: return Color(red: 0.08, green: 0.68, blue: 0.45)
@@ -358,7 +358,7 @@ public final class MessengerStore {
         self.accentTheme = defaults.string(forKey: PrefKey.accentTheme).flatMap(AccentTheme.init(rawValue:)) ?? .messengerBlue
         self.bubbleDensity = defaults.string(forKey: PrefKey.bubbleDensity).flatMap(BubbleDensity.init(rawValue:)) ?? .comfortable
         let savedFontSize = defaults.double(forKey: PrefKey.messageFontSize)
-        self.messageFontSize = savedFontSize > 0 ? savedFontSize : 15.0
+        self.messageFontSize = savedFontSize > 0 ? savedFontSize : 14.0
         let savedRadius = defaults.double(forKey: PrefKey.bubbleCornerRadius)
         self.bubbleCornerRadius = savedRadius > 0 ? savedRadius : 18.0
         self.appLanguage = defaults.string(forKey: PrefKey.appLanguage).flatMap(AppLanguage.init(rawValue:)) ?? .system

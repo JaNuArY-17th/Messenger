@@ -48,10 +48,6 @@ struct SkeletonBone: View {
     var cornerRadius: CGFloat = 6
     var tint: Color? = nil
 
-    #if DEBUG && INJECTION
-    @ObservedObject var injection = InjectionObserver.shared
-    #endif
-
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         Color.clear
@@ -65,10 +61,6 @@ struct SkeletonBone: View {
 struct SkeletonCircle: View {
     let size: CGFloat
     var tint: Color? = nil
-
-    #if DEBUG && INJECTION
-    @ObservedObject var injection = InjectionObserver.shared
-    #endif
 
     var body: some View {
         Color.clear
@@ -85,13 +77,9 @@ struct ThreadRowSkeleton: View {
     var titleWidth: CGFloat = 124
     var snippetWidth: CGFloat = 176
 
-    #if DEBUG && INJECTION
-    @ObservedObject var injection = InjectionObserver.shared
-    #endif
-
     var body: some View {
-        HStack(spacing: 12) {
-            SkeletonCircle(size: isCompact ? 42 : MessengerDesktop.avatarSize)
+        HStack(spacing: 11) {
+            SkeletonCircle(size: isCompact ? 36 : 44)
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
@@ -103,8 +91,8 @@ struct ThreadRowSkeleton: View {
                 SkeletonBone(width: snippetWidth, height: 10, cornerRadius: 5)
             }
         }
-        .padding(.horizontal, 8)
-        .frame(height: isCompact ? 52 : MessengerDesktop.rowHeight)
+        .padding(.horizontal, 10)
+        .padding(.vertical, isCompact ? 6 : 8)
         .accessibilityHidden(true)
     }
 }
@@ -116,12 +104,8 @@ struct ThreadListSkeletonView: View {
     private static let titleWidths: [CGFloat] = [128, 96, 146, 112, 134, 88, 140, 106, 122]
     private static let snippetWidths: [CGFloat] = [178, 142, 192, 154, 168, 128, 184, 148, 164]
 
-    #if DEBUG && INJECTION
-    @ObservedObject var injection = InjectionObserver.shared
-    #endif
-
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 4) {
             ForEach(0..<count, id: \.self) { index in
                 ThreadRowSkeleton(
                     isCompact: isCompact,
@@ -136,10 +120,6 @@ struct ThreadListSkeletonView: View {
 
 struct RemoteSearchRowSkeleton: View {
     var titleWidth: CGFloat = 136
-
-    #if DEBUG && INJECTION
-    @ObservedObject var injection = InjectionObserver.shared
-    #endif
 
     var body: some View {
         HStack(spacing: 10) {
@@ -157,12 +137,8 @@ struct NewChatRecipientSkeleton: View {
     var titleWidth: CGFloat = 144
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
 
-    #if DEBUG && INJECTION
-    @ObservedObject var injection = InjectionObserver.shared
-    #endif
-
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 11) {
             SkeletonCircle(size: 38)
             SkeletonBone(width: titleWidth, height: 12.5, cornerRadius: 5)
             Spacer()
@@ -186,10 +162,6 @@ struct ChatMessagesSkeletonView: View {
     private var outgoingTint: Color {
         accent.opacity(colorScheme == .dark ? 0.22 : 0.16)
     }
-
-    #if DEBUG && INJECTION
-    @ObservedObject var injection = InjectionObserver.shared
-    #endif
 
     var body: some View {
         VStack(spacing: 14) {
@@ -243,10 +215,6 @@ struct OlderMessagesSkeletonView: View {
     private var outgoingTint: Color {
         accent.opacity(colorScheme == .dark ? 0.22 : 0.16)
     }
-
-    #if DEBUG && INJECTION
-    @ObservedObject var injection = InjectionObserver.shared
-    #endif
 
     var body: some View {
         VStack(spacing: 6) {
