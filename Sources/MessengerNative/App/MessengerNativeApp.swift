@@ -14,10 +14,11 @@ struct MessengerNativeApp: App {
 
     init() {
         GoogleSansFont.registerBundledFaces()
+        AppFontManager.shared.registerAllStoredFonts()
     }
 
     var body: some Scene {
-        WindowGroup("MessengerNative", id: "main") {
+        WindowGroup("Messenger", id: "main") {
             MainSplitView(
                 store: store,
                 appearanceColorScheme: $appearanceColorScheme,
@@ -48,7 +49,9 @@ struct MessengerNativeApp: App {
                 }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
                     // Resume the Messenger connection promptly after macOS wakes.
-                    store.forceSync()
+                    if store.authState == .ready {
+                        store.forceSync()
+                    }
                 }
         }
         .windowStyle(.hiddenTitleBar)

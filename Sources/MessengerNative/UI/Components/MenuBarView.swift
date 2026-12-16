@@ -16,7 +16,7 @@ struct MenuBarContentView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Label {
-                        Text("MessengerNative")
+                        Text("Messenger")
                     } icon: {
                         SolarIcon(name: .chatRound, size: 16)
                     }

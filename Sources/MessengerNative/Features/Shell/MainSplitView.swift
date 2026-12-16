@@ -2,11 +2,17 @@ import SwiftUI
 import AppKit
 
 struct MainSplitView: View {
+    private static let panelAnimation: Animation = .spring(response: 0.28, dampingFraction: 0.88)
+
     @Bindable var store: MessengerStore
     @Binding var appearanceColorScheme: String
     @Binding var liquidGlassEnabled: Bool
+    @AppStorage("messenger.navigationRailExpanded") private var isNavRailExpanded = true
     @State private var sidebarWidth: CGFloat = 300
     @State private var sidebarDragStartWidth: CGFloat?
+    @State private var isChatListCollapsed = false
+    @State private var isPanelAnimating = false
+    @State private var panelAnimationTask: Task<Void, Never>?
     @State private var isSettingsPresented = false
 
     var body: some View {
@@ -19,70 +25,139 @@ struct MainSplitView: View {
                     LiquidGlassBackground(accent: store.accentTheme.color)
                         .ignoresSafeArea(.container, edges: .top)
 
-                    HStack(spacing: 12) {
-                        NavigationRailView(store: store) {
-                            isSettingsPresented = true
-                        }
+                    GeometryReader { splitGeo in
+                        let showInfo = !store.isE2EEPinChallengeActive
+                            && store.showThreadInfo
+                            && (store.selectedThreadID != nil || store.activeHeader != nil)
+                        let targetRailWidth: CGFloat = isNavRailExpanded ? 190 : 50
+                        let targetSidebarWidth: CGFloat = isChatListCollapsed ? 0 : sidebarWidth
+                        let targetInfoWidth: CGFloat = showInfo ? 296 : 0
+                        let totalGaps: CGFloat = 24 + (isChatListCollapsed ? 0 : 12) + 12 + (showInfo ? 12 : 0)
+                        let targetChatWidth = max(320, splitGeo.size.width - targetRailWidth - targetSidebarWidth - targetInfoWidth - totalGaps)
+                        let stabilizedMaxBubbleWidth = max(220, min(((targetChatWidth - 32) * 0.52 / 4).rounded() * 4, 560))
 
-                        ZStack {
-                            SidebarView(store: store)
+                        HStack(spacing: 0) {
+                            NavigationRailView(
+                                store: store,
+                                isExpanded: $isNavRailExpanded,
+                                onToggleExpand: {
+                                    animatePanelChange {
+                                        isNavRailExpanded.toggle()
+                                    }
+                                },
+                                onOpenSettings: {
+                                    isSettingsPresented = true
+                                }
+                            )
+
+                            Color.clear
+                                .frame(width: isChatListCollapsed ? 0 : 12, height: 1)
+
+                            ZStack {
+                                SidebarView(store: store, onCollapseChatList: {
+                                    animatePanelChange {
+                                        isChatListCollapsed = true
+                                    }
+                                })
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                            if store.isE2EEPinChallengeActive {
-                                E2EEPinOverlayView(store: store)
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    .transition(.opacity)
-                                    .zIndex(1)
+                                if store.isE2EEPinChallengeActive {
+                                    E2EEPinOverlayView(store: store)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                        .transition(.opacity)
+                                        .zIndex(1)
+                                }
                             }
-                        }
-                        .frame(width: sidebarWidth)
-                        .liquidGlassSurface(cornerRadius: 14)
-                        .overlay(alignment: .trailing) {
-                            sidebarResizeHandle
-                                .offset(x: 4)
-                                .zIndex(2)
-                        }
-
-                        ZStack {
-                            if !store.isE2EEPinChallengeActive
-                                && (store.selectedThreadID != nil || store.activeHeader != nil) {
-                                ChatView(store: store)
-                            } else {
-                                emptyDetailState
+                            .frame(width: sidebarWidth)
+                            .liquidGlassSurface(cornerRadius: 14)
+                            .frame(width: isChatListCollapsed ? 0 : sidebarWidth, alignment: .leading)
+                            .clipped()
+                            .opacity(isChatListCollapsed ? 0 : 1)
+                            .allowsHitTesting(!isChatListCollapsed)
+                            .overlay(alignment: .trailing) {
+                                if !isChatListCollapsed {
+                                    sidebarResizeHandle
+                                        .offset(x: 4)
+                                        .zIndex(2)
+                                }
                             }
 
-                            if !store.isE2EEPinChallengeActive,
-                               (store.selectedThreadID != nil || store.activeHeader != nil),
-                               store.previewImageURL != nil {
-                                PhotoViewerOverlay(store: store)
-                                    .transition(.opacity)
-                                    .zIndex(5)
+                            Color.clear
+                                .frame(width: 12, height: 1)
+
+                            ZStack {
+                                if !store.isE2EEPinChallengeActive
+                                    && (store.selectedThreadID != nil || store.activeHeader != nil) {
+                                    ChatView(
+                                        store: store,
+                                        isChatListCollapsed: isChatListCollapsed,
+                                        stabilizedMaxBubbleWidth: stabilizedMaxBubbleWidth,
+                                        isPanelAnimating: isPanelAnimating,
+                                        onExpandChatList: {
+                                            animatePanelChange {
+                                                isChatListCollapsed = false
+                                            }
+                                        }
+                                    )
+                                } else {
+                                    emptyDetailState
+                                }
+
+                                if !store.isE2EEPinChallengeActive,
+                                   (store.selectedThreadID != nil || store.activeHeader != nil),
+                                   store.previewImageURL != nil {
+                                    PhotoViewerOverlay(store: store)
+                                        .transition(.opacity)
+                                        .zIndex(5)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .frostedSquircleSurface(cornerRadius: 14)
+                            .clipped()
+
+                            if showInfo {
+                                Color.clear
+                                    .frame(width: 12, height: 1)
+
+                                ThreadInfoView(store: store)
+                                    .frame(width: 296)
+                                    .frostedSquircleSurface(cornerRadius: 14)
+                                    .transition(.move(edge: .trailing).combined(with: .opacity))
                             }
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .frostedSquircleSurface(cornerRadius: 14)
-
-                        if !store.isE2EEPinChallengeActive
-                            && store.showThreadInfo
-                            && (store.selectedThreadID != nil || store.activeHeader != nil) {
-                            ThreadInfoView(store: store)
-                                .frame(width: 296)
-                                .frostedSquircleSurface(cornerRadius: 14)
-                                .transition(.move(edge: .trailing).combined(with: .opacity))
+                        .padding([.horizontal, .bottom], 12)
+                        .animation(Self.panelAnimation, value: isNavRailExpanded)
+                        .animation(Self.panelAnimation, value: isChatListCollapsed)
+                        .animation(Self.panelAnimation, value: store.showThreadInfo)
+                        .onChange(of: store.selectedThreadID == nil && store.activeHeader == nil) { _, noSelection in
+                            if noSelection && isChatListCollapsed {
+                                animatePanelChange {
+                                    isChatListCollapsed = false
+                                }
+                            }
                         }
                     }
-                    .padding([.horizontal, .bottom], 12)
-                    .animation(.easeInOut(duration: 0.2), value: store.showThreadInfo)
                 }
                 .transition(.opacity)
             }
         }
+        .overlay {
+            if let inspectingMessage = store.inspectingReactionsForMessage {
+                ReactionDetailsModal(store: store, message: inspectingMessage)
+                    .transition(.opacity)
+                    .zIndex(15)
+            }
+        }
+        .animation(.easeInOut(duration: 0.16), value: store.inspectingReactionsForMessage != nil)
         .overlay {
             if isSettingsPresented {
                 GeometryReader { geometry in
                     ZStack {
                         Color.black.opacity(0.46)
                             .ignoresSafeArea()
+                            .onTapGesture {
+                                isSettingsPresented = false
+                            }
 
                         SettingsView(
                             store: store,
@@ -115,16 +190,79 @@ struct MainSplitView: View {
             }
         }
         .animation(.easeInOut(duration: 0.22), value: store.authState == .ready)
-        .sheet(isPresented: $store.showQuickSwitcher) {
-            QuickSwitcherView(store: store)
+        .overlay {
+            if store.showQuickSwitcher {
+                ZStack {
+                    Color.black.opacity(0.36)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            store.showQuickSwitcher = false
+                        }
+
+                    QuickSwitcherView(store: store)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .shadow(color: .black.opacity(0.32), radius: 22, y: 10)
+                }
+                .transition(.opacity)
+                .zIndex(25)
+            }
         }
-        .sheet(isPresented: $store.showNewChatSheet, onDismiss: {
-            store.finishNewChatSheetDismissal()
-        }) {
-            NewChatSheet(store: store)
+        .animation(.easeInOut(duration: 0.16), value: store.showQuickSwitcher)
+        .overlay {
+            if store.showNewChatSheet {
+                ZStack {
+                    Color.black.opacity(0.42)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            store.closeNewChat()
+                        }
+
+                    NewChatSheet(store: store)
+                        .frame(maxWidth: 460, maxHeight: 540)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .shadow(color: .black.opacity(0.32), radius: 22, y: 10)
+                }
+                .transition(.opacity)
+                .zIndex(30)
+            }
         }
-        .sheet(isPresented: $store.showRestoreSheet) {
-            RestoreMessagesSheet(store: store)
+        .animation(.easeInOut(duration: 0.16), value: store.showNewChatSheet)
+        .onChange(of: store.showNewChatSheet) { _, isShown in
+            if !isShown {
+                store.finishNewChatSheetDismissal()
+            }
+        }
+        .overlay {
+            if store.showRestoreSheet {
+                ZStack {
+                    Color.black.opacity(0.46)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            store.showRestoreSheet = false
+                        }
+
+                    RestoreMessagesSheet(store: store)
+                        .fixedSize()
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .shadow(color: .black.opacity(0.32), radius: 22, y: 10)
+                }
+                .transition(.opacity)
+                .zIndex(35)
+            }
+        }
+        .animation(.easeInOut(duration: 0.16), value: store.showRestoreSheet)
+    }
+
+    private func animatePanelChange(_ mutation: () -> Void) {
+        panelAnimationTask?.cancel()
+        isPanelAnimating = true
+        withAnimation(Self.panelAnimation) {
+            mutation()
+        }
+        panelAnimationTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(320))
+            guard !Task.isCancelled else { return }
+            isPanelAnimating = false
         }
     }
 

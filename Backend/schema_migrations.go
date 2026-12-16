@@ -4,9 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 )
 
-const currentDatabaseSchemaVersion = 5
+const currentDatabaseSchemaVersion = 8
 
 func checkDatabaseSchemaVersion(db *sql.DB) error {
 	var version int
@@ -58,6 +59,69 @@ func migrateDatabaseSchema(ctx context.Context, db *sql.DB) error {
 			if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS contacts (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', avatar_url TEXT NOT NULL DEFAULT ''); CREATE TABLE IF NOT EXISTS thread_participants (thread_id TEXT NOT NULL, contact_id TEXT NOT NULL, nickname TEXT NOT NULL DEFAULT '', PRIMARY KEY(thread_id, contact_id)); CREATE INDEX IF NOT EXISTS thread_participants_thread ON thread_participants(thread_id)`); err != nil {
 				return fmt.Errorf("schema migration %d: create contact and participant storage: %w", next, err)
 			}
+		case 6:
+			columnUpgrades := []struct {
+				table     string
+				column    string
+				statement string
+			}{
+				{"threads", "avatar_url", `ALTER TABLE threads ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''`},
+				{"messages", "send_status", `ALTER TABLE messages ADD COLUMN send_status INTEGER NOT NULL DEFAULT 0`},
+				{"messages", "reply_to_id", `ALTER TABLE messages ADD COLUMN reply_to_id TEXT NOT NULL DEFAULT ''`},
+				{"messages", "reply_to_sender_id", `ALTER TABLE messages ADD COLUMN reply_to_sender_id TEXT NOT NULL DEFAULT ''`},
+				{"messages", "reply_to_snippet", `ALTER TABLE messages ADD COLUMN reply_to_snippet TEXT NOT NULL DEFAULT ''`},
+				{"messages", "unsent", `ALTER TABLE messages ADD COLUMN unsent INTEGER NOT NULL DEFAULT 0`},
+				{"message_attachments", "attachment_kind", `ALTER TABLE message_attachments ADD COLUMN attachment_kind TEXT NOT NULL DEFAULT ''`},
+				{"message_attachments", "file_size", `ALTER TABLE message_attachments ADD COLUMN file_size INTEGER NOT NULL DEFAULT 0`},
+				{"message_attachments", "duration_ms", `ALTER TABLE message_attachments ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0`},
+				{"message_attachments", "media_key", `ALTER TABLE message_attachments ADD COLUMN media_key BLOB`},
+				{"message_attachments", "file_sha256", `ALTER TABLE message_attachments ADD COLUMN file_sha256 BLOB`},
+				{"message_attachments", "file_enc_sha256", `ALTER TABLE message_attachments ADD COLUMN file_enc_sha256 BLOB`},
+				{"message_attachments", "direct_path", `ALTER TABLE message_attachments ADD COLUMN direct_path TEXT NOT NULL DEFAULT ''`},
+				{"message_attachments", "media_type", `ALTER TABLE message_attachments ADD COLUMN media_type TEXT NOT NULL DEFAULT ''`},
+				{"message_attachments", "is_encrypted", `ALTER TABLE message_attachments ADD COLUMN is_encrypted INTEGER NOT NULL DEFAULT 0`},
+			}
+			for _, upgrade := range columnUpgrades {
+				if err := ensureTableColumn(db, upgrade.table, upgrade.column, upgrade.statement); err != nil {
+					return fmt.Errorf("schema migration %d: add %s.%s: %w", next, upgrade.table, upgrade.column, err)
+				}
+			}
+			if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS thread_read_receipts (thread_id TEXT NOT NULL, contact_id TEXT NOT NULL, read_at INTEGER NOT NULL, PRIMARY KEY(thread_id, contact_id)); CREATE INDEX IF NOT EXISTS thread_read_receipts_thread ON thread_read_receipts(thread_id)`); err != nil {
+				return fmt.Errorf("schema migration %d: create read receipts storage: %w", next, err)
+			}
+		case 7:
+			if err := ensureTableColumn(db, "message_attachments", "local_data", `ALTER TABLE message_attachments ADD COLUMN local_data BLOB`); err != nil {
+				return fmt.Errorf("schema migration %d: add message_attachments.local_data: %w", next, err)
+			}
+		case 8:
+			v8Columns := []struct {
+				table     string
+				column    string
+				statement string
+			}{
+				{"message_attachments", "object_id", `ALTER TABLE message_attachments ADD COLUMN object_id TEXT NOT NULL DEFAULT ''`},
+				{"message_attachments", "server_media_type", `ALTER TABLE message_attachments ADD COLUMN server_media_type TEXT NOT NULL DEFAULT ''`},
+				{"message_attachments", "url_expires_at", `ALTER TABLE message_attachments ADD COLUMN url_expires_at INTEGER NOT NULL DEFAULT 0`},
+			}
+			for _, upgrade := range v8Columns {
+				if err := ensureTableColumn(db, upgrade.table, upgrade.column, upgrade.statement); err != nil {
+					return fmt.Errorf("schema migration %d: add %s.%s: %w", next, upgrade.table, upgrade.column, err)
+				}
+			}
+			if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS hybrid_thread_mappings (fb_thread_key TEXT PRIMARY KEY, wa_thread_jid TEXT NOT NULL, thread_type INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS hybrid_thread_mappings_wa ON hybrid_thread_mappings(wa_thread_jid); CREATE TABLE IF NOT EXISTS thread_cutovers (e2ee_thread_id TEXT PRIMARY KEY, open_thread_id TEXT NOT NULL, show_open_history INTEGER NOT NULL DEFAULT 1, timestamp_ms INTEGER NOT NULL DEFAULT 0)`); err != nil {
+				return fmt.Errorf("schema migration %d: create hybrid mapping and cutover storage: %w", next, err)
+			}
+			// Reset prematurely poisoned pagination bounds and incomplete/empty E2EE backfill cursors.
+			if exists, err := tableExists(ctx, db, "thread_message_ranges"); err != nil {
+				return fmt.Errorf("schema migration %d: check thread_message_ranges: %w", next, err)
+			} else if exists {
+				if _, err := db.ExecContext(ctx, `DELETE FROM thread_message_ranges`); err != nil {
+					return fmt.Errorf("schema migration %d: reset message ranges: %w", next, err)
+				}
+			}
+			if err := clearPoisonedEncryptedBackfillCursors(ctx, db); err != nil {
+				return fmt.Errorf("schema migration %d: reset E2EE backfill cursors: %w", next, err)
+			}
 		default:
 			return fmt.Errorf("no migration registered for schema version %d", next)
 		}
@@ -70,6 +134,13 @@ func migrateDatabaseSchema(ctx context.Context, db *sql.DB) error {
 }
 
 func ensureTableColumn(db *sql.DB, table, column, alterStatement string) error {
+	var tableCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&tableCount); err != nil {
+		return err
+	}
+	if tableCount == 0 {
+		return nil
+	}
 	rows, err := db.Query(fmt.Sprintf(`PRAGMA table_info("%s")`, table))
 	if err != nil {
 		return err
@@ -95,4 +166,63 @@ func ensureTableColumn(db *sql.DB, table, column, alterStatement string) error {
 	}
 	_, err = db.Exec(alterStatement)
 	return err
+}
+
+func tableExists(ctx context.Context, db *sql.DB, table string) (bool, error) {
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&count); err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+func clearPoisonedEncryptedBackfillCursors(ctx context.Context, db *sql.DB) error {
+	hasMeta, err := tableExists(ctx, db, "backend_meta")
+	if err != nil || !hasMeta {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM backend_meta WHERE key LIKE 'secure_history_backfill:%' AND (value = 'failed' OR value NOT LIKE '%"complete":true%')`); err != nil {
+		return err
+	}
+	hasMessages, err := tableExists(ctx, db, "messages")
+	if err != nil || !hasMessages {
+		return err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT key FROM backend_meta WHERE key LIKE 'secure_history_backfill:%'`)
+	if err != nil {
+		return err
+	}
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, key := range keys {
+		// Key format: secure_history_backfill:<userID>:<threadID>
+		parts := strings.SplitN(key, ":", 3)
+		if len(parts) != 3 || parts[2] == "" {
+			continue
+		}
+		var msgCount int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE thread_id=?`, parts[2]).Scan(&msgCount); err != nil {
+			return err
+		}
+		if msgCount == 0 {
+			if _, err := db.ExecContext(ctx, `DELETE FROM backend_meta WHERE key=?`, key); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

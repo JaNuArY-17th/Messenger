@@ -108,9 +108,15 @@ struct NativeAuthView: View {
                     .multilineTextAlignment(.center)
             }
 
-            ProgressView()
-                .controlSize(.regular)
-                .padding(.vertical, 6)
+            VStack(spacing: 2) {
+                ThreadRowSkeleton(isCompact: true, titleWidth: 112, snippetWidth: 158)
+                ThreadRowSkeleton(isCompact: true, titleWidth: 94, snippetWidth: 138)
+                ThreadRowSkeleton(isCompact: true, titleWidth: 126, snippetWidth: 148)
+            }
+            .padding(8)
+            .frame(width: 310)
+            .liquidGlassSurface(cornerRadius: 14, tint: accent, shadowRadius: 14, shadowY: 6)
+            .padding(.vertical, 4)
         }
     }
 

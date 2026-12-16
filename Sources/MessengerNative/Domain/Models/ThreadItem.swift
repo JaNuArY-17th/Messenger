@@ -38,6 +38,12 @@ public struct ThreadItem: Identifiable, Codable, Hashable, Sendable {
     public let isActive: Bool
     public let isE2EE: Bool
     public let isMuted: Bool
+    public let lastActivityTimestampMs: Int64?
+    public let unreadCount: Int
+    public let muteExpireTimeMs: Int64?
+    public let participantIDs: [String]
+    public let folder: String?
+    public let dataSource: String?
 
     public init(
         id: String,
@@ -49,7 +55,13 @@ public struct ThreadItem: Identifiable, Codable, Hashable, Sendable {
         isUnread: Bool = false,
         isActive: Bool = false,
         isE2EE: Bool = false,
-        isMuted: Bool = false
+        isMuted: Bool = false,
+        lastActivityTimestampMs: Int64? = nil,
+        unreadCount: Int = 0,
+        muteExpireTimeMs: Int64? = nil,
+        participantIDs: [String] = [],
+        folder: String? = nil,
+        dataSource: String? = nil
     ) {
         self.id = id
         self.href = href
@@ -61,10 +73,17 @@ public struct ThreadItem: Identifiable, Codable, Hashable, Sendable {
         self.isActive = isActive
         self.isE2EE = isE2EE
         self.isMuted = isMuted
+        self.lastActivityTimestampMs = lastActivityTimestampMs
+        self.unreadCount = unreadCount
+        self.muteExpireTimeMs = muteExpireTimeMs
+        self.participantIDs = participantIDs
+        self.folder = folder
+        self.dataSource = dataSource
     }
 
     enum CodingKeys: String, CodingKey {
         case id, href, title, snippet, timestampText, avatarURL, isUnread, isActive, isE2EE, isMuted
+        case lastActivityTimestampMs, unreadCount, muteExpireTimeMs, participantIDs, folder, dataSource
     }
 
     public init(from decoder: Decoder) throws {
@@ -79,5 +98,11 @@ public struct ThreadItem: Identifiable, Codable, Hashable, Sendable {
         isActive = try c.decodeIfPresent(Bool.self, forKey: .isActive) ?? false
         isE2EE = try c.decodeIfPresent(Bool.self, forKey: .isE2EE) ?? false
         isMuted = try c.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
+        lastActivityTimestampMs = try c.decodeIfPresent(Int64.self, forKey: .lastActivityTimestampMs)
+        unreadCount = try c.decodeIfPresent(Int.self, forKey: .unreadCount) ?? (isUnread ? 1 : 0)
+        muteExpireTimeMs = try c.decodeIfPresent(Int64.self, forKey: .muteExpireTimeMs)
+        participantIDs = try c.decodeIfPresent([String].self, forKey: .participantIDs) ?? []
+        folder = try c.decodeIfPresent(String.self, forKey: .folder)
+        dataSource = try c.decodeIfPresent(String.self, forKey: .dataSource)
     }
 }

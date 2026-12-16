@@ -70,11 +70,6 @@ public enum MessageGrouping {
         }
     }
 
-    /// Computes the grouping records for a newly prepended cursor page and the one
-    /// existing row whose previous neighbor changed. Returns nil when the page cannot
-    /// be safely evaluated without the full history (for example an empty sender at
-    /// its leading edge or duplicate IDs inside the fetched page). The caller checks
-    /// page-to-window overlap using the count returned by the page merger.
     static func prependedPageUpdates(
         _ older: [ChatMessage],
         existing: [ChatMessage],
@@ -124,8 +119,9 @@ public enum MessageGrouping {
     ) -> Bool {
         guard first.isOutgoing == second.isOutgoing else { return false }
         guard (second.sectionTimestamp ?? "").isEmpty else { return false }
+        if let a = first.senderID, let b = second.senderID, a != b { return false }
         guard firstSender == secondSender else { return false }
-        guard first.seenByAvatars.isEmpty else { return false }
+        guard first.seenByAvatars.isEmpty && first.readReceipts.isEmpty else { return false }
         guard first.reactions.isEmpty && second.reactions.isEmpty else { return false }
         guard (first.deliveryStatus ?? "").isEmpty else { return false }
         guard second.replyTo == nil else { return false }
@@ -134,7 +130,7 @@ public enum MessageGrouping {
     }
 }
 
-struct MessageBubbleView: View {
+struct MessageBubbleView: View, @MainActor Equatable {
     let message: ChatMessage
     let groupPosition: BubbleGroupPosition
     let showSenderLabel: Bool
@@ -143,8 +139,8 @@ struct MessageBubbleView: View {
     let incomingAvatarURL: String?
     let incomingTitle: String
     let accentColor: Color
-    var chatTheme: ChatTheme? = nil
     let fontSize: Double
+    var fontID: String = AppFontManager.defaultFontID
     let cornerRadius: Double
     let isCompact: Bool
     let l10n: L10n
@@ -154,11 +150,37 @@ struct MessageBubbleView: View {
     let onOpenAttachment: (MessageAttachment) -> Void
     var onRetry: (() -> Void)? = nil
     var onDelete: (() -> Void)? = nil
+    var onShowReactionDetails: (() -> Void)? = nil
+
+    static func == (lhs: MessageBubbleView, rhs: MessageBubbleView) -> Bool {
+        lhs.message == rhs.message &&
+        lhs.groupPosition == rhs.groupPosition &&
+        lhs.showSenderLabel == rhs.showSenderLabel &&
+        lhs.topSpacing == rhs.topSpacing &&
+        lhs.maxBubbleWidth == rhs.maxBubbleWidth &&
+        lhs.incomingAvatarURL == rhs.incomingAvatarURL &&
+        lhs.incomingTitle == rhs.incomingTitle &&
+        lhs.accentColor == rhs.accentColor &&
+        lhs.fontSize == rhs.fontSize &&
+        lhs.fontID == rhs.fontID &&
+        lhs.cornerRadius == rhs.cornerRadius &&
+        lhs.isCompact == rhs.isCompact &&
+        lhs.l10n.isVietnamese == rhs.l10n.isVietnamese &&
+        (lhs.onRetry != nil) == (rhs.onRetry != nil) &&
+        (lhs.onDelete != nil) == (rhs.onDelete != nil)
+    }
 
     @State private var isHovering = false
     @State private var isHoveringToolbar = false
+    @State private var isHoveringBubble = false
+    @State private var showBubbleTimestamp = false
+    @State private var bubbleTimestampTask: Task<Void, Never>?
     @State private var showReactionPicker = false
-    @State private var hoverResetTask: Task<Void, Never>?
+    @State private var showFullEmojiPicker = false
+    @State private var hoveredReactionEmoji: String?
+    @State private var isHoveringReactionBar = false
+    @State private var reactionDismissMonitor: Any?
+    @State private var showReactionDetails = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
 
@@ -196,7 +218,9 @@ struct MessageBubbleView: View {
         }
     }
 
+    @Environment(\.chatMoving) private var chatMoving
     private var showHoverToolbar: Bool {
+        !chatMoving &&
         !message.isOptimistic && !message.id.hasPrefix("failed_") && (isHovering || isHoveringToolbar || showReactionPicker)
     }
 
@@ -238,6 +262,7 @@ struct MessageBubbleView: View {
                         CappedWidthLayout(maxWidth: maxBubbleWidth) {
                             replyPreview(reply)
                         }
+                        .padding(.bottom, -3)
                     }
 
                     HStack(alignment: .center, spacing: 8) {
@@ -248,6 +273,16 @@ struct MessageBubbleView: View {
                         CappedWidthLayout(maxWidth: maxBubbleWidth) {
                             messageBodyContent
                         }
+                        .onHover { hovering in
+                            updateBubbleHover(hovering)
+                        }
+                        .overlay(alignment: .bottomTrailing) {
+                            if !message.reactions.isEmpty {
+                                reactionBadgePill
+                                    .offset(x: -2, y: 14)
+                            }
+                        }
+                        .padding(.bottom, message.reactions.isEmpty ? 0 : 15)
                         .contextMenu {
                                 if !message.text.isEmpty {
                                     Button {
@@ -270,43 +305,6 @@ struct MessageBubbleView: View {
                         if !message.isOutgoing {
                             hoverToolbarSlot
                         }
-                    }
-
-                    // Liquid Glass reactions chips
-                    if !message.reactions.isEmpty {
-                        HStack(spacing: 4) {
-                            ForEach(message.reactions) { reaction in
-                                Button {
-                                    onReact(reaction.emoji)
-                                } label: {
-                                    HStack(spacing: 3) {
-                                        Text(reaction.emoji)
-                                            .font(.googleSans(size: 12, weight: .regular))
-                                        if reaction.count > 1 {
-                                            Text("\(reaction.count)")
-                                                .font(.googleSans(size: 11, weight: .semibold))
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(
-                                        Capsule().fill(
-                                            liquidGlassEnabled
-                                                ? Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.08)
-                                                : Color(nsColor: .controlBackgroundColor)
-                                        )
-                                    )
-                                    .overlay {
-                                        if liquidGlassEnabled {
-                                            Capsule().strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.45), lineWidth: 0.7)
-                                        }
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .offset(y: -4)
                     }
 
                     // Delivery status / Failed retry
@@ -334,31 +332,11 @@ struct MessageBubbleView: View {
                             }
                         }
                         .padding(.top, 2)
-                    } else if let status = message.deliveryStatus, !status.isEmpty {
-                        Text(message.isOptimistic ? l10n.sendingStatus : status)
+                    } else if let status = localizedDeliveryStatus, !status.isEmpty {
+                        Text(status)
                             .font(.googleSans(size: 10.5, weight: .medium))
                             .foregroundStyle(.secondary)
                             .padding(.top, 1)
-                    }
-
-                    // Seen-by receipt avatars
-                    if message.isOutgoing && !message.seenByAvatars.isEmpty {
-                        HStack(spacing: -4) {
-                            ForEach(message.seenByAvatars, id: \.self) { avatarURL in
-                                CachedAvatarView(
-                                    urlString: avatarURL,
-                                    title: incomingTitle,
-                                    size: 14
-                                )
-                                .overlay {
-                                    if liquidGlassEnabled {
-                                        Circle()
-                                            .strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 1)
-                                    }
-                                }
-                            }
-                        }
-                        .padding(.top, 2)
                     }
                 }
 
@@ -367,18 +345,97 @@ struct MessageBubbleView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: message.isOutgoing ? .trailing : .leading)
+
+            // Seen-by receipt avatars (1-on-1 & group, shown on both outgoing and incoming messages)
+            if !effectiveReadReceipts.isEmpty {
+                readReceiptsRow
+            }
         }
         .padding(.top, topSpacing)
         .frame(maxWidth: .infinity)
+        .zIndex(showReactionPicker ? 100 : 0)
         .contentShape(Rectangle())
         .onHover { hovering in
             isHovering = hovering
-            if hovering {
-                hoverResetTask?.cancel()
-            } else {
-                scheduleHoverReset()
+        }
+        .onChange(of: chatMoving) { _, moving in
+            if moving {
+                bubbleTimestampTask?.cancel()
+                bubbleTimestampTask = nil
+                showBubbleTimestamp = false
+            } else if isHoveringBubble {
+                updateBubbleHover(true)
             }
         }
+        .onDisappear {
+            bubbleTimestampTask?.cancel()
+            bubbleTimestampTask = nil
+        }
+    }
+
+    private var localizedDeliveryStatus: String? {
+        if message.isOptimistic { return l10n.sendingStatus }
+        guard let raw = message.deliveryStatus, !raw.isEmpty else { return nil }
+        switch raw.lowercased() {
+        case "sending": return l10n.sendingStatus
+        case "sent": return l10n.sentStatus
+        case "delivered": return l10n.deliveredStatus
+        default: return raw
+        }
+    }
+
+    private var effectiveReadReceipts: [MessageReadReceipt] {
+        if !message.readReceipts.isEmpty {
+            return message.readReceipts
+        }
+        if !message.seenByAvatars.isEmpty {
+            return message.seenByAvatars.enumerated().map { idx, url in
+                MessageReadReceipt(userID: "dom_seen_\(idx)", name: nil, readTimestampMs: nil, avatarURL: url)
+            }
+        }
+        return []
+    }
+
+    private var readReceiptsTooltip: String {
+        let names = effectiveReadReceipts
+            .compactMap { $0.name?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !names.isEmpty else { return "" }
+        return l10n.seenBy(names.joined(separator: ", "))
+    }
+
+    private var readReceiptsRow: some View {
+        let receipts = effectiveReadReceipts
+        let maxVisible = 5
+        let visible = Array(receipts.prefix(maxVisible))
+        let overflow = max(0, receipts.count - maxVisible)
+
+        return HStack(spacing: -3) {
+            ForEach(visible) { receipt in
+                CachedAvatarView(
+                    urlString: receipt.avatarURL,
+                    title: (receipt.name?.isEmpty == false ? receipt.name! : incomingTitle),
+                    size: 14
+                )
+                .overlay {
+                    Circle()
+                        .strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 1)
+                }
+            }
+
+            if overflow > 0 {
+                Text("+\(overflow)")
+                    .font(.googleSans(size: 8.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
+                    .frame(height: 14)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    .padding(.leading, 5)
+            }
+        }
+        .help(readReceiptsTooltip)
+        .padding(.top, 2)
+        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     private var hoverToolbarSlot: some View {
@@ -387,57 +444,188 @@ struct MessageBubbleView: View {
             .allowsHitTesting(showHoverToolbar)
             .onHover { hovering in
                 isHoveringToolbar = hovering
-                if hovering {
-                    hoverResetTask?.cancel()
-                } else {
-                    scheduleHoverReset()
+            }
+            .overlay(alignment: message.isOutgoing ? .trailing : .leading) {
+                if showBubbleTimestamp && !chatMoving,
+                   let ts = formattedHoverTimestamp, !ts.isEmpty {
+                    hoverTimestampBox(ts)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(height: singleLineMessageBoxHeight)
+                        .offset(x: message.isOutgoing ? 4 : -4)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
                 }
             }
+            .zIndex(showBubbleTimestamp ? 20 : 0)
     }
 
+    private func updateBubbleHover(_ hovering: Bool) {
+        isHoveringBubble = hovering
+        bubbleTimestampTask?.cancel()
+        bubbleTimestampTask = nil
+        if !hovering || chatMoving || message.isOptimistic || message.id.hasPrefix("failed_") {
+            showBubbleTimestamp = false
+            return
+        }
+        bubbleTimestampTask = Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard isHoveringBubble && !chatMoving else { return }
+                withAnimation(.easeOut(duration: 0.14)) {
+                    showBubbleTimestamp = true
+                }
+            }
+        }
+    }
+
+    private var formattedHoverTimestamp: String? {
+        Self.formatHoverTimestamp(
+            timestampMs: message.timestampMs,
+            fallbackText: message.timestampText,
+            isVietnamese: l10n.isVietnamese
+        )
+    }
+
+    static func formatHoverTimestamp(
+        timestampMs: Int64?,
+        fallbackText: String,
+        isVietnamese: Bool,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> String? {
+        if let tsMs = timestampMs, tsMs > 0 {
+            let date = Date(timeIntervalSince1970: TimeInterval(tsMs) / 1000.0)
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: isVietnamese ? "vi_VN" : "en_US")
+            formatter.calendar = calendar
+            formatter.timeZone = calendar.timeZone
+
+            if calendar.isDate(date, inSameDayAs: now) {
+                formatter.dateFormat = "HH:mm"
+                return formatter.string(from: date)
+            }
+            if let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day,
+               days >= 1 && days < 7 {
+                formatter.dateFormat = "EEE HH:mm"
+                return formatter.string(from: date)
+            }
+            if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
+                formatter.dateFormat = "dd/MM HH:mm"
+                return formatter.string(from: date)
+            }
+            formatter.dateFormat = "dd/MM/yyyy HH:mm"
+            return formatter.string(from: date)
+        }
+        let trimmed = fallbackText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private var singleLineMessageBoxHeight: CGFloat {
+        ceil(fontSize * 1.25) + (isCompact ? 14 : 18)
+    }
+
+    private func hoverTimestampBox(_ text: String) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        return Text(text)
+            .font(.googleSans(size: 11, weight: .medium))
+            .foregroundStyle(
+                liquidGlassEnabled
+                    ? Color.primary.opacity(0.92)
+                    : (colorScheme == .dark ? Color.white.opacity(0.92) : Color.primary.opacity(0.88))
+            )
+            .lineLimit(1)
+            .padding(.horizontal, 9)
+            .frame(maxHeight: .infinity)
+            .background {
+                if liquidGlassEnabled {
+                    shape
+                        .fill(.ultraThinMaterial)
+                        .overlay {
+                            shape.fill(
+                                colorScheme == .dark
+                                    ? Color.black.opacity(0.32)
+                                    : Color.white.opacity(0.45)
+                            )
+                        }
+                } else {
+                    shape.fill(
+                        colorScheme == .dark
+                            ? Color(red: 0.20, green: 0.20, blue: 0.22)
+                            : MessengerSolidPalette.input(for: colorScheme)
+                    )
+                }
+            }
+            .overlay {
+                shape.strokeBorder(
+                    liquidGlassEnabled
+                        ? Color.white.opacity(colorScheme == .dark ? 0.18 : 0.50)
+                        : Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08),
+                    lineWidth: liquidGlassEnabled ? 0.75 : 0.5
+                )
+            }
+            .shadow(
+                color: .black.opacity(liquidGlassEnabled ? (colorScheme == .dark ? 0.26 : 0.10) : 0.08),
+                radius: liquidGlassEnabled ? 6 : 3,
+                y: 1
+            )
+    }
+
+    @State private var replyOverlap: CGFloat = 0
+
     private func replyPreview(_ reply: ReplyPreview) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
+        VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 4) {
+            HStack(spacing: 4) {
                 SolarIcon(name: .reply, size: 13)
                 Text(reply.senderName)
+                    .font(.googleSans(size: 12, weight: .regular))
                     .lineLimit(1)
             }
-            .font(.googleSans(size: 12, weight: .semibold))
             .foregroundStyle(.primary)
 
             Text(reply.snippet)
                 .font(.googleSans(size: 13, weight: .regular))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
-                .padding(.leading, 19)
-        }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 8)
-        .background(
-            liquidGlassEnabled
-                ? Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.06)
-                : Color(nsColor: .controlBackgroundColor),
-            in: RoundedRectangle(cornerRadius: 22, style: .continuous)
-        )
-        .overlay {
-            if liquidGlassEnabled {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.45), lineWidth: 0.75)
-            }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background {
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: 18,
+                        bottomLeadingRadius: message.isOutgoing ? 16 : 0,
+                        bottomTrailingRadius: message.isOutgoing ? 0 : 16,
+                        topTrailingRadius: 18,
+                        style: .continuous
+                    )
+                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.05))
+                    .padding(.bottom, -replyOverlap)
+                }
         }
     }
 
     private var messageBodyContent: some View {
-        VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 3) {
-            ForEach(message.attachments.filter { $0.kind == "image" }) { attachment in
-                CachedPhotoView(urlString: attachment.url, maxWidth: min(280, maxBubbleWidth)) {
+        let grouped = partitionAttachments(message.attachments)
+        return VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 3) {
+            ForEach(grouped.images) { attachment in
+                CachedPhotoView(
+                    urlString: attachment.url,
+                    maxWidth: min(280, maxBubbleWidth),
+                    ratio: attachment.aspectRatio.map { CGFloat($0) },
+                    cornerRadius: 16
+                ) {
                     onPreviewImage(attachment.url)
                 }
                 .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
             }
 
-            ForEach(message.attachments.filter { $0.kind == "sticker" }) { attachment in
-                CachedPhotoView(urlString: attachment.url, maxWidth: 96) {}
+            ForEach(grouped.stickers) { attachment in
+                CachedPhotoView(
+                    urlString: attachment.url,
+                    maxWidth: 96,
+                    ratio: attachment.aspectRatio.map { CGFloat($0) },
+                    cornerRadius: 0
+                ) {}
             }
 
             if !message.text.isEmpty {
@@ -451,45 +639,41 @@ struct MessageBubbleView: View {
                 }
             }
 
-            ForEach(message.attachments.filter { ["file", "video", "audio"].contains($0.kind) }) { file in
+            ForEach(grouped.files) { file in
+                let pillLabel = HStack(spacing: 6) {
+                    SolarIcon(name: file.kind == "video" ? .videoCamera : .fileSend, size: 13)
+                    Text(file.title ?? l10n.attachmentLabel)
+                        .lineLimit(1)
+                }
+                .font(.googleSans(size: 12, weight: .medium))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .background(
+                    liquidGlassEnabled
+                        ? Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.06)
+                        : Color(nsColor: .controlBackgroundColor),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
+                .overlay {
+                    if liquidGlassEnabled {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.42), lineWidth: 0.75)
+                    }
+                }
+
                 if file.url.hasPrefix("messengernative-media://") {
                     Button { onOpenAttachment(file) } label: {
-                        HStack(spacing: 6) {
-                            SolarIcon(name: file.kind == "video" ? .videoCamera : .fileSend, size: 13)
-                            Text(file.title ?? l10n.attachmentLabel)
-                                .lineLimit(1)
-                        }
-                        .font(.googleSans(size: 12, weight: .medium))
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 7)
-                        .background(
-                            liquidGlassEnabled
-                                ? Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.06)
-                                : Color(nsColor: .controlBackgroundColor),
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        )
-                        .overlay {
-                            if liquidGlassEnabled {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.42), lineWidth: 0.75)
-                            }
-                        }
+                        pillLabel
                     }
                     .buttonStyle(.plain)
                 } else if let url = URL(string: file.url) {
                     Link(destination: url) {
-                        HStack(spacing: 6) {
-                            SolarIcon(name: .fileSend, size: 13)
-                            Text(file.title ?? l10n.attachmentLabel).lineLimit(1)
-                        }
-                        .font(.googleSans(size: 12, weight: .medium))
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 7)
+                        pillLabel
                     }
                 }
             }
 
-            ForEach(message.attachments.filter { $0.kind == "link" }) { link in
+            ForEach(grouped.links) { link in
                 if let url = URL(string: link.url) {
                     Link(destination: url) {
                         HStack(spacing: 6) {
@@ -518,38 +702,26 @@ struct MessageBubbleView: View {
         }
     }
 
-    private func scheduleHoverReset() {
-        hoverResetTask?.cancel()
-        hoverResetTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(120))
+    private func partitionAttachments(_ attachments: [MessageAttachment]) -> (images: [MessageAttachment], stickers: [MessageAttachment], files: [MessageAttachment], links: [MessageAttachment]) {
+        guard !attachments.isEmpty else { return ([], [], [], []) }
+        var images: [MessageAttachment] = []
+        var stickers: [MessageAttachment] = []
+        var files: [MessageAttachment] = []
+        var links: [MessageAttachment] = []
+        for item in attachments {
+            switch item.kind {
+            case "image": images.append(item)
+            case "sticker": stickers.append(item)
+            case "file", "video", "audio": files.append(item)
+            case "link": links.append(item)
+            default: break
+            }
         }
+        return (images, stickers, files, links)
     }
 
-    private var outgoingColors: [Color] {
-        let scraped = chatTheme?.resolvedOutgoingBubbleColors ?? []
-        if scraped.count >= 2 {
-            return scraped
-        }
-        if let single = scraped.first {
-            return [single, single]
-        }
-        return [accentColor.opacity(0.92), accentColor]
-    }
-
-    private var outgoingTextColor: Color {
-        if chatTheme?.resolvedOutgoingBubbleColors.isEmpty == false,
-           let text = chatTheme?.resolvedOutgoingTextColor {
-            return text
-        }
-        return .white
-    }
-
-    private var incomingTextColor: Color {
-        if chatTheme?.resolvedIncomingBubbleColor != nil,
-           let text = chatTheme?.resolvedIncomingTextColor {
-            return text
-        }
-        return .primary
+    private var incomingBubbleColor: Color {
+        Color(.sRGB, white: colorScheme == .dark ? 0.30 : 0.91, opacity: 1)
     }
 
     private var textBubble: some View {
@@ -557,32 +729,17 @@ struct MessageBubbleView: View {
             .font(.googleSans(size: fontSize, weight: .regular))
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
-            .foregroundStyle(message.isOutgoing ? outgoingTextColor : incomingTextColor)
+            .foregroundStyle(message.isOutgoing ? Color.white : Color.primary)
+            .opacity(message.isOptimistic ? 0.68 : 1)
             .padding(.horizontal, isCompact ? 12 : 14)
             .padding(.vertical, isCompact ? 7 : 9)
+            .onGeometryChange(for: CGFloat.self) { geometry in
+                message.replyTo != nil && message.attachments.isEmpty ? geometry.size.height / 2 : 0
+            } action: { height in
+                replyOverlap = height
+            }
             .background {
-                if !liquidGlassEnabled {
-                    if message.isOutgoing {
-                        bubbleShape.fill(outgoingColors.first ?? accentColor)
-                    } else {
-                        bubbleShape.fill(chatTheme?.resolvedIncomingBubbleColor ?? Color(nsColor: .controlBackgroundColor))
-                    }
-                } else if message.isOutgoing {
-                    bubbleShape
-                        .fill(
-                            LinearGradient(
-                                colors: outgoingColors,
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                } else {
-                    if let incomingColor = chatTheme?.resolvedIncomingBubbleColor {
-                        bubbleShape.fill(incomingColor.opacity(0.88))
-                    } else {
-                        bubbleShape.fill(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.065))
-                    }
-                }
+                bubbleShape.fill(message.isOutgoing ? accentColor : incomingBubbleColor)
             }
             .overlay {
                 if liquidGlassEnabled && message.isOutgoing {
@@ -615,7 +772,6 @@ struct MessageBubbleView: View {
                 radius: message.isOutgoing ? 8 : 5,
                 y: 2
             )
-            .opacity(message.isOptimistic ? 0.68 : 1.0)
     }
 
     private var hoverActions: some View {
@@ -635,24 +791,136 @@ struct MessageBubbleView: View {
         .animation(.easeOut(duration: 0.12), value: showHoverToolbar)
     }
 
+    private func hasReaction(_ emoji: String) -> Bool {
+        let target = ReactionSummary.normalizeEmoji(emoji)
+        return message.reactions.contains { ReactionSummary.normalizeEmoji($0.emoji) == target }
+    }
+
+    private var reactionBadgePill: some View {
+        let summary = ReactionSummary.summarize(message.reactions)
+        let isSingle = summary.displayedEmojis.count == 1 && summary.totalCount == 1
+        let pillBackground = colorScheme == .dark ? Color(white: 0.19) : Color.white
+        let cutoutBorder = colorScheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.12) : Color(white: 0.96)
+
+        return Button {
+            if let onShowReactionDetails {
+                onShowReactionDetails()
+            } else if message.reactions.count == 1, let only = message.reactions.first {
+                onReact(only.emoji)
+            } else {
+                showReactionDetails.toggle()
+            }
+        } label: {
+            HStack(spacing: 2) {
+                ForEach(summary.displayedEmojis, id: \.self) { emoji in
+                    Text(emoji)
+                        .font(.system(size: 11))
+                }
+                if summary.totalCount > 1 {
+                    Text("\(summary.totalCount)")
+                        .font(.googleSans(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 1.5)
+                }
+            }
+            .padding(.horizontal, isSingle ? 3 : 5)
+            .frame(minWidth: 20, minHeight: 20)
+            .background(pillBackground, in: Capsule())
+            .overlay {
+                Capsule()
+                    .strokeBorder(cutoutBorder, lineWidth: 1.5)
+            }
+            .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 3, y: 1)
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showReactionDetails, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(message.reactions) { reaction in
+                    Button {
+                        onReact(reaction.emoji)
+                        showReactionDetails = false
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(reaction.emoji)
+                                .font(.system(size: 16))
+                            Spacer(minLength: 12)
+                            Text("\(max(1, reaction.count))")
+                                .font(.googleSans(size: 12, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(8)
+            .frame(minWidth: 110)
+        }
+    }
+
     private var reactionPickerBar: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 2) {
             ForEach(quickEmojis, id: \.self) { emoji in
+                let isSelected = hasReaction(emoji)
+                let isHovered = hoveredReactionEmoji == emoji
                 Button {
                     onReact(emoji)
                     showReactionPicker = false
                 } label: {
                     Text(emoji)
-                        .font(.googleSans(size: 16, weight: .regular))
+                        .font(.system(size: 25))
+                        .scaleEffect(isHovered ? 1.22 : 1.0)
+                        .frame(width: 38, height: 38)
+                        .background(
+                            isSelected
+                                ? Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.11)
+                                : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        )
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .onHover { hovering in
+                    withAnimation(.spring(response: 0.2, dampingFraction: 0.7)) {
+                        if hovering {
+                            hoveredReactionEmoji = emoji
+                        } else if hoveredReactionEmoji == emoji {
+                            hoveredReactionEmoji = nil
+                        }
+                    }
+                }
             }
+
+            Button {
+                showReactionPicker = false
+                showFullEmojiPicker = true
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34, height: 34)
+                    .background(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08), in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 4)
+            .help(l10n.react)
         }
-        .padding(.horizontal, 10)
-        .frame(height: actionButtonSize)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
         .fixedSize(horizontal: true, vertical: false)
-        .liquidGlassPill(accent: accentColor)
-        .shadow(color: liquidGlassEnabled ? .black.opacity(0.14) : .clear, radius: 8, y: 3)
+        .background(
+            colorScheme == .dark ? Color(white: 0.16) : Color.white,
+            in: Capsule()
+        )
+        .overlay {
+            Capsule()
+                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(colorScheme == .dark ? 0.36 : 0.14), radius: 12, y: 4)
+        .onHover { isHoveringReactionBar = $0 }
     }
 
     private var actionButtonBackground: Color {
@@ -710,9 +978,50 @@ struct MessageBubbleView: View {
         .buttonStyle(.plain)
         .help(l10n.react)
         .accessibilityLabel(l10n.react)
-        .popover(isPresented: $showReactionPicker, arrowEdge: .top) {
-            reactionPickerBar
-                .padding(6)
+        .overlay(alignment: .top) {
+            if showReactionPicker {
+                reactionPickerBar
+                    .offset(y: -56)
+                    .transition(.scale(scale: 0.9, anchor: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.22, dampingFraction: 0.8), value: showReactionPicker)
+        .popover(isPresented: $showFullEmojiPicker, arrowEdge: .top) {
+            EmojiPickerView { emoji in
+                onReact(emoji)
+                showFullEmojiPicker = false
+            }
+        }
+        .onChange(of: showReactionPicker) { _, presented in
+            if presented {
+                installReactionDismissMonitor()
+            } else {
+                removeReactionDismissMonitor()
+                hoveredReactionEmoji = nil
+                isHoveringReactionBar = false
+            }
+        }
+        .onDisappear {
+            removeReactionDismissMonitor()
+        }
+    }
+
+    private func installReactionDismissMonitor() {
+        removeReactionDismissMonitor()
+        reactionDismissMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
+            if showReactionPicker && !isHoveringReactionBar && !isHoveringToolbar {
+                DispatchQueue.main.async {
+                    showReactionPicker = false
+                }
+            }
+            return event
+        }
+    }
+
+    private func removeReactionDismissMonitor() {
+        if let monitor = reactionDismissMonitor {
+            NSEvent.removeMonitor(monitor)
+            reactionDismissMonitor = nil
         }
     }
 }
@@ -734,5 +1043,37 @@ private struct CappedWidthLayout: Layout {
             anchor: .topLeading,
             proposal: ProposedViewSize(size)
         )
+    }
+}
+
+struct ReactionSummary: Equatable {
+    let displayedEmojis: [String]
+    let totalCount: Int
+
+    static func summarize(_ reactions: [MessageReaction]) -> ReactionSummary {
+        let sorted = reactions.sorted { $0.count > $1.count }
+        var seen = Set<String>()
+        var emojis: [String] = []
+        for reaction in sorted {
+            let norm = normalizeEmoji(reaction.emoji)
+            if seen.insert(norm).inserted {
+                emojis.append(reaction.emoji)
+                if emojis.count == 3 { break }
+            }
+        }
+        let total = reactions.reduce(0) { $0 + max(1, $1.count) }
+        return ReactionSummary(displayedEmojis: emojis, totalCount: total)
+    }
+
+    static func normalizeEmoji(_ emoji: String) -> String {
+        emoji.replacingOccurrences(of: "\u{FE0F}", with: "")
+    }
+}
+
+private struct ChatMovingKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    var chatMoving: Bool {
+        get { self[ChatMovingKey.self] }
+        set { self[ChatMovingKey.self] = newValue }
     }
 }

@@ -8,6 +8,7 @@ final class BackendProcess {
     private static let logger = Logger(subsystem: "com.local.messengernative", category: "Backend")
     private var process: Process?
     private var inputPipe: Pipe?
+    private var logFileHandle: FileHandle?
     private(set) var socketPath: String?
     private(set) var stagingDirectory: URL?
     private(set) var activeAccountID: String?
@@ -69,7 +70,10 @@ final class BackendProcess {
         child.arguments = ["-socket", socketURL.path, "-database", databaseURL.path]
         child.standardInput = pipe.fileHandleForReading
         child.standardOutput = FileHandle.nullDevice
-        child.standardError = FileHandle.nullDevice
+        let logURL = supportDirectory.appendingPathComponent("backend.log")
+        let errorLogHandle = Self.openRotatingLogFile(at: logURL)
+        self.logFileHandle = errorLogHandle
+        child.standardError = errorLogHandle ?? FileHandle.nullDevice
         child.terminationHandler = { [weak self] child in
             Task { @MainActor in
                 Self.logger.error("Backend helper exited with status \(child.terminationStatus)")
@@ -77,6 +81,8 @@ final class BackendProcess {
                     self?.process = nil
                     self?.inputPipe?.fileHandleForWriting.closeFile()
                     self?.inputPipe = nil
+                    self?.logFileHandle?.closeFile()
+                    self?.logFileHandle = nil
                 }
             }
         }
@@ -98,9 +104,29 @@ final class BackendProcess {
 
     func stop() {
         closeInputPipe()
+        logFileHandle?.closeFile()
+        logFileHandle = nil
         guard let process, process.isRunning else { return }
         process.terminate()
         self.process = nil
+    }
+
+    private static func openRotatingLogFile(at url: URL) -> FileHandle? {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: url.path) {
+            fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        } else {
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            if let attrs = try? fm.attributesOfItem(atPath: url.path),
+               let size = attrs[.size] as? NSNumber,
+               size.int64Value > 5 * 1024 * 1024 {
+                try? Data().write(to: url, options: .atomic)
+                try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            }
+        }
+        guard let handle = try? FileHandle(forWritingTo: url) else { return nil }
+        _ = try? handle.seekToEnd()
+        return handle
     }
 
     func closeInputPipe() {

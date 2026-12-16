@@ -33,6 +33,13 @@ public enum BubbleDensity: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
+public enum ThreadLoadState: Equatable, Sendable {
+    case idle
+    case loading(threadID: String)
+    case recovering(threadID: String)
+    case emptyTimeout(threadID: String)
+}
+
 struct PendingFileSend: Sendable {
     enum Source: Sendable {
         case file(URL)
@@ -76,6 +83,8 @@ public final class MessengerStore {
     private var historyStatusTask: Task<Void, Never>?
     private var historyStatusLoadTask: Task<Void, Never>?
     private var typingPollTask: Task<Void, Never>?
+    private var activeThreadLoadTask: Task<Void, Never>?
+    private var activeThreadSelectionGeneration: UInt64 = 0
     private var draftSaveTasks: [String: Task<Void, Never>] = [:]
     private var draftRevisionByKey: [String: UInt64] = [:]
 
@@ -140,9 +149,11 @@ public final class MessengerStore {
     private(set) var historyHasMoreBefore: Bool?
     private(set) var historyAvailability = "unknown"
     private(set) var historyConnectionStatus = "disconnected"
-    public var themeByThread: [String: ChatTheme] = [:]
     public var draftsByThread: [String: String] = [:]
     public var replyingToMessage: ChatMessage?
+    public var preparingReply: Bool = false
+    public var replyFailed: Bool = false
+    public var replyFailureMessage: String?
     public private(set) var isSendingFile = false
     public var fileSendErrorMessage: String?
     private var pendingFileQueue: [PendingFileSend] = []
@@ -151,10 +162,25 @@ public final class MessengerStore {
     private var pendingThreadSwitchAt: Date?
     private var historyRequest: UUID?
     private(set) var historyLoadNeedsRetry = false
+    public var isLoadingThreads: Bool = false
+    public var isSearchingRemote: Bool = false
+    public var threadBackfillBatchCount: Int = -1
+    public var threadBackfillDelayMs: Int = 2000
+    public private(set) var threadBackfillStatus: String = "idle"
+    public private(set) var threadBackfillPagesLoaded: Int = 0
+    public var threadLoadState: ThreadLoadState = .idle
+    public var latestRevision: Int = 0
+    public var incomingSendersByThread: [String: Set<String>] = [:]
+    public var inspectingReactionsForMessage: ChatMessage?
+    public var reactionDetails: [MessageReactionDetail] = []
+    public var isLoadingReactionDetails: Bool = false
+    private var reactionDetailsByMessageID: [String: [MessageReactionDetail]] = [:]
+    private var threadIsGroupByID: [String: Bool] = [:]
     private var isNewChatSearchActive = false
     private var groupingByMessageIDByThread: [String: MessageGroupingCache] = [:]
     private var groupingGenerationByThread: [String: UInt64] = [:]
     private var groupingRevisionByThread: [String: UInt64] = [:]
+    private var initialHistoryFetchedThreads: Set<String> = []
 
     // UI state
     public var searchQuery: String = ""
@@ -221,6 +247,26 @@ public final class MessengerStore {
         return messagesByThread[tid] ?? []
     }
 
+    public var renderedMessages: [ChatMessage] {
+        activeMessages
+    }
+
+    public var renderedMessageGrouping: [MessageGroupInfo] {
+        renderedMessages.map { messageGroupingInfo(for: $0.id) }
+    }
+
+    public var historyReachedBeginning: Bool {
+        !hasMoreCachedHistory && historyHasMoreBefore == false
+    }
+
+    public var hasHiddenCachedOlderMessages: Bool {
+        hasMoreCachedHistory
+    }
+
+    func indexForVisibleMessage(_ id: String) -> Int? {
+        activeMessages.firstIndex(where: { $0.id == id })
+    }
+
     public func messageGroupingInfo(for messageID: String) -> MessageGroupInfo {
         guard let tid = selectedThreadID ?? activeHeader?.threadId else {
             return MessageGroupInfo(position: .single, samePrev: false, sameNext: false)
@@ -234,11 +280,6 @@ public final class MessengerStore {
     public var activeThread: ThreadItem? {
         guard let tid = selectedThreadID ?? activeHeader?.threadId else { return nil }
         return threads.first(where: { $0.id == tid })
-    }
-
-    public var activeChatTheme: ChatTheme? {
-        guard let tid = selectedThreadID ?? activeHeader?.threadId else { return activeHeader?.theme }
-        return themeByThread[tid] ?? activeHeader?.theme
     }
 
     public var currentDraft: String {
@@ -723,8 +764,12 @@ public final class MessengerStore {
                     backfillState: backfill,
                     state: result.state
                 )
+                self.initialHistoryFetchedThreads.removeAll()
                 if backfill != "complete" {
                     self.refreshEncryptedHistoryStatus(socketPath: socketPath)
+                }
+                if let activeThreadID = self.selectedThreadID {
+                    try? await self.loadNativeMessages(threadID: activeThreadID, socketPath: socketPath)
                 }
             } catch {
                 self.restoreErrorMessage = error.localizedDescription
@@ -821,10 +866,10 @@ public final class MessengerStore {
     }
 
     private func activateNativeSession(login: BackendLoginResult, page: BackendThreadPage, socketPath: String, eventCursor: Int64) {
-        activateNativeSession(name: login.name, username: login.username, accountID: String(login.userID), page: page, socketPath: socketPath, eventCursor: eventCursor)
+        activateNativeSession(name: login.name, username: login.username, avatarURL: login.avatarURL, accountID: String(login.userID), page: page, socketPath: socketPath, eventCursor: eventCursor)
     }
 
-    private func activateNativeSession(name: String, username: String, accountID: String, page: BackendThreadPage, socketPath: String, eventCursor: Int64) {
+    private func activateNativeSession(name: String, username: String, avatarURL: String? = nil, accountID: String, page: BackendThreadPage, socketPath: String, eventCursor: Int64) {
         if BackendProcess.shared.activeAccountID != accountID {
             NativeMediaCache.shared.clear()
         }
@@ -832,23 +877,19 @@ public final class MessengerStore {
         encryptedHistoryStatus = nil
         isE2EEPinChallengeDismissed = false
         restoreErrorMessage = nil
-        messengerProfile = MessengerProfile(name: name, username: username)
+        messengerProfile = MessengerProfile(name: name, avatarURL: avatarURL?.isEmpty == false ? avatarURL : nil, username: username)
         nativeBackendSocketPath = socketPath
         threadPageCursor = page.nextCursor
         threadPageFolder = selectedFolder
         hasMoreThreads = page.hasMore
         isLoadingMoreThreads = false
-        self.threads = page.threads.map {
-            ThreadItem(
-                id: $0.id,
-                href: "/t/\($0.id)/",
-                title: $0.title,
-                snippet: $0.snippet,
-                timestampText: "",
-                isUnread: $0.unread,
-                isMuted: $0.muted
-            )
+        threadIsGroupByID = [:]
+        for row in page.threads {
+            if let isGroup = row.isGroup {
+                threadIsGroupByID[row.id] = isGroup
+            }
         }
+        self.threads = page.threads.map { ThreadPageMerger.mapThread($0) }
         threadGeneration &+= 1
         authState = .ready
         updateUnreadCount(titleCount: page.unreadCount)
@@ -976,13 +1017,23 @@ public final class MessengerStore {
                         try await refreshNativeTypingIndicator(threadID: selectedThreadID, socketPath: socketPath)
                     }
                 } else {
-                    let changedThreadIDs = Set(batch.events.map(\.threadID))
+                    var changedThreadIDs = Set<String>()
+                    var typingThreadIDs = Set<String>()
+                    for event in batch.events {
+                        if event.threadID.hasPrefix("typing:") {
+                            typingThreadIDs.insert(String(event.threadID.dropFirst("typing:".count)))
+                        } else {
+                            changedThreadIDs.insert(event.threadID)
+                        }
+                    }
                     if !changedThreadIDs.isEmpty {
                         try await loadNativeThreads(socketPath: socketPath)
                         if let selectedThreadID, changedThreadIDs.contains(selectedThreadID) {
                             try await loadNativeMessages(threadID: selectedThreadID, socketPath: socketPath)
                             try await refreshNativeTypingIndicator(threadID: selectedThreadID, socketPath: socketPath)
                         }
+                    } else if let selectedThreadID, typingThreadIDs.contains(selectedThreadID) {
+                        try await refreshNativeTypingIndicator(threadID: selectedThreadID, socketPath: socketPath)
                     }
                 }
             } catch is CancellationError {
@@ -1007,6 +1058,9 @@ public final class MessengerStore {
     // MARK: - User Actions
 
     public func selectThread(_ thread: ThreadItem) {
+        activeThreadLoadTask?.cancel()
+        activeThreadSelectionGeneration &+= 1
+        let selectionGen = activeThreadSelectionGeneration
         pendingThreadSwitchID = thread.id
         pendingThreadSwitchAt = Date()
         if selectedThreadID != thread.id {
@@ -1017,25 +1071,41 @@ public final class MessengerStore {
         isOtherTyping = false
         composerFocusTrigger += 1
         if let socketPath = nativeBackendSocketPath {
-            activeHeader = ActiveThreadHeader(threadId: thread.id, href: thread.href, title: thread.title)
+            activeHeader = ActiveThreadHeader(
+                threadId: thread.id,
+                href: thread.href,
+                title: thread.title,
+                avatarURL: thread.avatarURL,
+                isGroup: threadIsGroupByID[thread.id],
+                isE2EE: thread.isE2EE
+            )
             if let accountID = BackendProcess.shared.activeAccountID {
                 loadDraft(accountID: accountID, threadID: thread.id, socketPath: socketPath)
             }
-            Task { [weak self] in
-                try? await self?.refreshNativeTypingIndicator(threadID: thread.id, socketPath: socketPath)
-            }
-            Task { [weak self] in
+            activeThreadLoadTask = Task { [weak self] in
                 guard let self else { return }
                 let api = BackendAPIClient(socketPath: socketPath)
-                Task { [weak self] in
+                let typingTask = Task { @MainActor [weak self] in
+                    try? await self?.refreshNativeTypingIndicator(threadID: thread.id, socketPath: socketPath)
+                }
+                let readTask = Task { @MainActor [weak self] in
                     try? await api.markThreadRead(threadID: thread.id)
-                    try? await self?.loadNativeThreads(socketPath: socketPath)
+                    guard let self, !Task.isCancelled, self.activeThreadSelectionGeneration == selectionGen else { return }
+                    try? await self.loadNativeThreads(socketPath: socketPath)
                 }
                 do {
                     try await self.loadNativeMessages(threadID: thread.id, socketPath: socketPath)
+                } catch is CancellationError {
+                    typingTask.cancel()
+                    readTask.cancel()
+                    return
                 } catch {
-                    self.fileSendErrorMessage = error.localizedDescription
+                    if self.activeThreadSelectionGeneration == selectionGen {
+                        self.fileSendErrorMessage = error.localizedDescription
+                    }
                 }
+                await typingTask.value
+                await readTask.value
             }
             return
         }
@@ -1044,6 +1114,9 @@ public final class MessengerStore {
 
     private func selectThreadByID(_ threadID: String) {
         guard let socketPath = nativeBackendSocketPath else { return }
+        activeThreadLoadTask?.cancel()
+        activeThreadSelectionGeneration &+= 1
+        let selectionGen = activeThreadSelectionGeneration
         if selectedThreadID != threadID {
             NativeResponsivenessMetrics.shared.beginConversationSelection(threadID: threadID)
         }
@@ -1052,50 +1125,191 @@ public final class MessengerStore {
         if let accountID = BackendProcess.shared.activeAccountID {
             loadDraft(accountID: accountID, threadID: threadID, socketPath: socketPath)
         }
-        Task { [weak self] in
-            try? await self?.refreshNativeTypingIndicator(threadID: threadID, socketPath: socketPath)
-        }
-        Task { [weak self] in
+        activeThreadLoadTask = Task { [weak self] in
+            guard let self else { return }
+            try? await self.refreshNativeTypingIndicator(threadID: threadID, socketPath: socketPath)
+            guard !Task.isCancelled, self.activeThreadSelectionGeneration == selectionGen else { return }
             do {
-                try await self?.loadNativeMessages(threadID: threadID, socketPath: socketPath)
-                try await self?.loadNativeThreads(socketPath: socketPath)
+                try await self.loadNativeMessages(threadID: threadID, socketPath: socketPath)
+                guard !Task.isCancelled, self.activeThreadSelectionGeneration == selectionGen else { return }
+                try await self.loadNativeThreads(socketPath: socketPath)
+            } catch is CancellationError {
+                return
             } catch {
-                self?.fileSendErrorMessage = error.localizedDescription
+                if self.activeThreadSelectionGeneration == selectionGen {
+                    self.fileSendErrorMessage = error.localizedDescription
+                }
             }
         }
     }
 
-    private func loadNativeMessages(threadID: String, socketPath: String, before: Int64? = nil, beforeMessageID: String? = nil) async throws {
-        let page = try await BackendAPIClient(socketPath: socketPath).messages(
-            threadID: threadID,
-            before: before,
-            beforeMessageID: beforeMessageID
-        )
-        guard selectedThreadID == threadID else { return }
-        let existing = before == nil ? [] : (messagesByThread[threadID] ?? [])
-        let (fetched, combined) = await Task.detached(priority: .userInitiated) {
-            let formatter = DateFormatter()
-            formatter.timeStyle = .short
-            formatter.dateStyle = .none
-            let fetched = page.messages.reversed().map { row in
-                ChatMessage(
-                    id: row.id,
-                    senderName: row.outgoing ? "You" : row.senderID,
-                    isOutgoing: row.outgoing,
-                    text: row.body,
-                    timestampText: formatter.string(from: Date(timeIntervalSince1970: Double(row.timestamp) / 1000)),
-                    attachments: row.attachments,
-                    reactions: row.reactions.map { MessageReaction(emoji: $0.emoji, count: $0.count) }
-                )
+    nonisolated static func confirmText(_ messages: [ChatMessage], optimisticID: String, serverID: String) -> [ChatMessage] {
+        let alreadySynced = messages.contains { $0.id == serverID }
+        return messages.compactMap { message in
+            guard message.id == optimisticID || message.id == "uncertain_" + optimisticID else { return message }
+            guard !alreadySynced else { return nil }
+            return ChatMessage(id: serverID, senderName: message.senderName, isOutgoing: true,
+                               text: message.text, timestampText: message.timestampText,
+                               replyTo: message.replyTo, deliveryStatus: "sent")
+        }
+    }
+
+    nonisolated static func mergeLatestPage(_ fetched: [ChatMessage], with existing: [ChatMessage]) -> [ChatMessage] {
+        guard !existing.isEmpty else { return fetched }
+        guard !fetched.isEmpty else {
+            return MessageReconciler.reconcileMessages(existing: existing, incoming: [])
+        }
+        let fetchedIDs = Set(fetched.map(\.id))
+        let oldestFetchedTimestamp = fetched.first?.timestampMs ?? Int64.max
+        var preservedOlder: [ChatMessage] = []
+        for msg in existing {
+            if msg.isOptimistic || msg.id.hasPrefix("failed_") || msg.id.hasPrefix("uncertain_") {
+                continue
             }
-            // Cursor order is already authoritative. Keep mapping and the O(n)
-            // overlap filter off MainActor so a large history cannot stall SwiftUI.
-            let combined = before == nil
-                ? fetched
-                : MessageReconciler.prependOlderPage(fetched, to: existing)
-            return (fetched, combined)
-        }.value
-        guard selectedThreadID == threadID, nativeBackendSocketPath == socketPath else { return }
+            if fetchedIDs.contains(msg.id) {
+                continue
+            }
+            if let ts = msg.timestampMs, ts <= oldestFetchedTimestamp {
+                preservedOlder.append(msg)
+            } else if msg.timestampMs == nil {
+                // Keep older cached items before the first fetched item if timestamps are absent.
+                if let firstFetchedIdx = existing.firstIndex(where: { fetchedIDs.contains($0.id) }),
+                   let msgIdx = existing.firstIndex(where: { $0.id == msg.id }),
+                   msgIdx < firstFetchedIdx {
+                    preservedOlder.append(msg)
+                }
+            }
+        }
+        let merged = preservedOlder + fetched
+        return MessageReconciler.reconcileMessages(existing: existing, incoming: merged)
+    }
+
+    private func loadNativeMessages(threadID: String, socketPath: String, before: Int64? = nil, beforeMessageID: String? = nil) async throws {
+        if before == nil, (messagesByThread[threadID] ?? []).isEmpty {
+            threadLoadState = .loading(threadID: threadID)
+        }
+        defer {
+            if threadLoadState == .loading(threadID: threadID) || threadLoadState == .recovering(threadID: threadID) {
+                threadLoadState = .idle
+            }
+        }
+        do {
+            var page = try await BackendAPIClient(socketPath: socketPath).messages(
+                threadID: threadID,
+                before: before,
+                beforeMessageID: beforeMessageID
+            )
+            guard selectedThreadID == threadID else { return }
+            if before == nil,
+               page.messages.isEmpty,
+               page.connectionStatus == "connected",
+               page.historyState != "exhausted",
+               page.historyState != "restore_required",
+               !initialHistoryFetchedThreads.contains(threadID) {
+                initialHistoryFetchedThreads.insert(threadID)
+                threadLoadState = .recovering(threadID: threadID)
+                if let result = try? await BackendAPIClient(socketPath: socketPath).loadOlderMessages(threadID: threadID, beforeMessageID: nil),
+                   result.messagesFetched > 0 {
+                    page = try await BackendAPIClient(socketPath: socketPath).messages(
+                        threadID: threadID,
+                        before: nil,
+                        beforeMessageID: nil
+                    )
+                    guard selectedThreadID == threadID else { return }
+                } else {
+                    // Refresh status page in case backend transitioned to restore_required or exhausted.
+                    if let updatedPage = try? await BackendAPIClient(socketPath: socketPath).messages(threadID: threadID, before: nil, beforeMessageID: nil) {
+                        guard selectedThreadID == threadID else { return }
+                        page = updatedPage
+                    }
+                }
+            }
+            let existing = messagesByThread[threadID] ?? []
+            let fallbackPeerTitle = (threadIsGroupByID[threadID] == true) ? nil : activeThread?.title
+            let isVietnamese = appLanguage == .vietnamese
+            let initialGeneration = groupingGenerationByThread[threadID]
+            let (fetched, mergedPage, reactionDetailsMap) = await Task.detached(priority: .userInitiated) {
+                let formatter = DateFormatter()
+                formatter.timeStyle = .short
+                formatter.dateStyle = .none
+                let sectionFormatter = DateFormatter()
+                sectionFormatter.locale = Locale(identifier: isVietnamese ? "vi_VN" : "en_US")
+                let calendar = Calendar.current
+                let now = Date()
+
+                let ordered = Array(page.messages.reversed())
+                var prevTimestampMs: Int64 = 0
+                var detailsMap: [String: [MessageReactionDetail]] = [:]
+                let fetched: [ChatMessage] = ordered.enumerated().map { idx, row in
+                    let date = Date(timeIntervalSince1970: Double(row.timestamp) / 1000.0)
+                    var sectionTS: String? = nil
+                    let gapMs = row.timestamp - prevTimestampMs
+                    if row.timestamp > 0 && (idx == 0 || gapMs >= 20 * 60 * 1000 || !calendar.isDate(date, inSameDayAs: Date(timeIntervalSince1970: Double(prevTimestampMs) / 1000.0))) {
+                        if calendar.isDate(date, inSameDayAs: now) {
+                            sectionFormatter.dateFormat = "HH:mm"
+                        } else if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
+                            sectionFormatter.dateFormat = "EEE, dd/MM HH:mm"
+                        } else {
+                            sectionFormatter.dateFormat = "dd/MM/yyyy HH:mm"
+                        }
+                        sectionTS = sectionFormatter.string(from: date)
+                    }
+                    if row.timestamp > 0 {
+                        prevTimestampMs = row.timestamp
+                    }
+
+                    let resolvedSenderName: String
+                    if row.outgoing {
+                        resolvedSenderName = "You"
+                    } else if let name = row.senderName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, name != row.senderID {
+                        resolvedSenderName = name
+                    } else if let peer = fallbackPeerTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !peer.isEmpty {
+                        resolvedSenderName = peer
+                    } else {
+                        resolvedSenderName = row.senderName ?? row.senderID
+                    }
+
+                    let cleanBody = (row.body == "[Attachment]" && !row.attachments.isEmpty) ? "" : row.body
+                    if let details = row.reactionDetails, !details.isEmpty {
+                        detailsMap[row.id] = details
+                    }
+                    return ChatMessage(
+                        id: row.id,
+                        senderName: resolvedSenderName,
+                        senderID: row.senderID,
+                        senderAvatarURL: row.senderAvatarURL?.isEmpty == false ? row.senderAvatarURL : nil,
+                        isOutgoing: row.outgoing,
+                        text: cleanBody,
+                        timestampText: formatter.string(from: date),
+                        timestampMs: row.timestamp > 0 ? row.timestamp : nil,
+                        sectionTimestamp: sectionTS,
+                        attachments: row.attachments,
+                        reactions: row.reactions.map { MessageReaction(emoji: $0.emoji, count: $0.count, actorIDs: $0.actorIDs ?? []) },
+                        replyTo: row.replyTo,
+                        deliveryStatus: row.deliveryStatus,
+                        readReceipts: row.readReceipts ?? []
+                    )
+                }
+                // Cursor order is already authoritative. Keep mapping and the O(n)
+                // overlap filter off MainActor so a large history cannot stall SwiftUI.
+                let combined = before == nil
+                    ? Self.mergeLatestPage(fetched, with: existing)
+                    : MessageReconciler.prependOlderPage(fetched, to: existing)
+                return (fetched, combined, detailsMap)
+            }.value
+            guard selectedThreadID == threadID, nativeBackendSocketPath == socketPath else { return }
+            // A send may have settled while the detached page mapper was running.
+            let current = messagesByThread[threadID] ?? []
+            let combined = groupingGenerationByThread[threadID] == initialGeneration ? mergedPage : (before == nil
+                ? Self.mergeLatestPage(fetched, with: current)
+                : MessageReconciler.prependOlderPage(fetched, to: current))
+            for (messageID, details) in reactionDetailsMap {
+                reactionDetailsByMessageID[messageID] = details
+            }
+        let senders = Set(fetched.filter { !$0.isOutgoing && !$0.senderName.isEmpty }.map(\.senderName))
+        if !senders.isEmpty {
+            incomingSendersByThread[threadID, default: []].formUnion(senders)
+        }
         hasMoreCachedHistory = page.hasMoreCached
         historyHasMoreBefore = page.hasMoreBefore
         historyAvailability = page.historyState
@@ -1121,10 +1335,20 @@ public final class MessengerStore {
         } else {
             setMessages(combined, for: threadID)
         }
+        } catch {
+            if before == nil, (messagesByThread[threadID] ?? []).isEmpty {
+                threadLoadState = .emptyTimeout(threadID: threadID)
+            }
+            throw error
+        }
     }
 
     private func loadNativeThreads(socketPath: String) async throws {
         let folder = selectedFolder
+        if threads.isEmpty {
+            isLoadingThreads = true
+        }
+        defer { isLoadingThreads = false }
         let page = try await BackendAPIClient(socketPath: socketPath).threadPage(folder: folder)
         guard selectedFolder == folder, nativeBackendSocketPath == socketPath else { return }
         var existing: [ThreadItem] = []
@@ -1146,19 +1370,64 @@ public final class MessengerStore {
         }
         guard threadGeneration == generation, let merge else { return }
         if !existing.isEmpty { notifyNewUnread(merge.unreadNotificationCandidates) }
+        for row in page.threads {
+            if let isGroup = row.isGroup {
+                threadIsGroupByID[row.id] = isGroup
+            }
+        }
         threads = merge.threads
         threadGeneration &+= 1
         threadPageFolder = folder
         threadPageCursor = page.nextCursor
         hasMoreThreads = page.hasMore
         updateUnreadCount(titleCount: page.unreadCount)
+        syncActiveHeaderFromThreads()
+    }
+
+    private func syncActiveHeaderFromThreads() {
+        guard let tid = selectedThreadID ?? activeHeader?.threadId,
+              let thread = threads.first(where: { $0.id == tid }) else { return }
+        let updated = ActiveThreadHeader(
+            threadId: thread.id,
+            href: thread.href,
+            title: thread.title.isEmpty ? (activeHeader?.title ?? "") : thread.title,
+            subtitle: activeHeader?.subtitle ?? "",
+            avatarURL: thread.avatarURL ?? activeHeader?.avatarURL,
+            isGroup: threadIsGroupByID[thread.id] ?? activeHeader?.isGroup,
+            isE2EE: thread.isE2EE
+        )
+        if activeHeader != updated {
+            activeHeader = updated
+        }
     }
 
     func loadMoreNativeThreads() {
         guard !isLoadingMoreThreads,
-              hasMoreThreads,
-              let socketPath = nativeBackendSocketPath,
-              let cursor = threadPageCursor else { return }
+              let socketPath = nativeBackendSocketPath else { return }
+        if !hasMoreThreads || threadPageCursor == nil {
+            let folder = selectedFolder
+            let generation = threadGeneration
+            isLoadingMoreThreads = true
+            Task { [weak self] in
+                guard let self else { return }
+                defer { self.isLoadingMoreThreads = false }
+                do {
+                    let result = try await BackendAPIClient(socketPath: socketPath).fetchMoreRemoteThreads()
+                    guard self.nativeBackendSocketPath == socketPath,
+                          self.selectedFolder == folder,
+                          self.threadGeneration == generation else { return }
+                    if result.threadsFetched > 0 {
+                        try await self.loadNativeThreads(socketPath: socketPath)
+                    } else {
+                        self.hasMoreThreads = result.hasMore
+                    }
+                } catch {
+                    self.fileSendErrorMessage = error.localizedDescription
+                }
+            }
+            return
+        }
+        guard let cursor = threadPageCursor else { return }
         let folder = selectedFolder
         let generation = threadGeneration
         isLoadingMoreThreads = true
@@ -1177,11 +1446,17 @@ public final class MessengerStore {
                 guard self.nativeBackendSocketPath == socketPath,
                       self.selectedFolder == folder,
                       self.threadGeneration == generation else { return }
+                for row in page.threads {
+                    if let isGroup = row.isGroup {
+                        self.threadIsGroupByID[row.id] = isGroup
+                    }
+                }
                 self.threads.append(contentsOf: appended)
                 self.threadGeneration &+= 1
                 self.threadPageCursor = page.nextCursor
                 self.hasMoreThreads = page.hasMore
                 self.updateUnreadCount(titleCount: page.unreadCount)
+                self.syncActiveHeaderFromThreads()
             } catch {
                 self.fileSendErrorMessage = error.localizedDescription
             }
@@ -1325,24 +1600,15 @@ public final class MessengerStore {
         sendTextMessage(text, clearDraft: true)
     }
 
-    private func sendTextMessage(_ text: String, clearDraft: Bool) {
+    private func sendTextMessage(_ text: String, clearDraft: Bool, retryReply: ReplyPreview? = nil) {
         let tid = selectedThreadID ?? activeHeader?.threadId ?? "active"
         let existingMessages = messagesByThread[tid] ?? []
-        let normalized = MessageReconciler.normalizeMessageText(text)
-        let confirmedMatches = existingMessages
-            .filter { !$0.isOptimistic && !$0.id.hasPrefix("failed_") }
-            .suffix(10)
-            .filter { $0.isOutgoing && MessageReconciler.normalizeMessageText($0.text) == normalized }
-            .count
-        let pendingOptimisticMatches = existingMessages
-            .filter { $0.isOptimistic && $0.isOutgoing && MessageReconciler.normalizeMessageText($0.text) == normalized }
-            .count
-        let baselineCount = confirmedMatches + pendingOptimisticMatches
-        let replyPreview: ReplyPreview? = replyingToMessage.map {
-            ReplyPreview(senderName: $0.isOutgoing ? "You" : $0.senderName, snippet: $0.text)
-        }
-        let replyToMessageID = replyingToMessage?.id
-        let optID = "opt_\(UUID().uuidString)"
+        let replyPreview: ReplyPreview? = clearDraft ? replyingToMessage.map {
+            ReplyPreview(senderName: $0.isOutgoing ? "You" : $0.senderName, snippet: $0.text, targetID: $0.id)
+        } : retryReply
+        let replyToMessageID = replyPreview?.targetID
+        let requestID = UUID().uuidString
+        let optID = "opt_text_" + requestID
         let optimistic = ChatMessage(
             id: optID,
             senderName: "You",
@@ -1352,8 +1618,7 @@ public final class MessengerStore {
             replyTo: replyPreview,
             deliveryStatus: "Sending",
             isOptimistic: true,
-            optimisticCreatedAt: Date(),
-            optimisticBaselineCount: baselineCount
+            optimisticCreatedAt: Date()
         )
         NativeResponsivenessMetrics.shared.beginOptimisticSend(messageID: optID)
         setMessages(existingMessages + [optimistic], for: tid)
@@ -1363,9 +1628,14 @@ public final class MessengerStore {
         }
 
         if let socketPath = nativeBackendSocketPath {
-            let requestID = UUID().uuidString
+            let accountID = BackendProcess.shared.activeAccountID
             Task { [weak self] in
-                guard let self else { return }
+                guard let self, BackendProcess.shared.activeAccountID == accountID else { return }
+                let deadline = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(35)) } catch { return }
+                    self?.markMessageAsUncertain(id: optID, in: tid)
+                }
+                defer { deadline.cancel() }
                 do {
                     let result = try await BackendAPIClient(socketPath: socketPath).sendText(
                         threadID: tid,
@@ -1373,19 +1643,26 @@ public final class MessengerStore {
                         body: text,
                         replyToMessageID: replyToMessageID
                     )
-                    if result.state == "queued" || result.state == "sending" {
+                    guard BackendProcess.shared.activeAccountID == accountID else { return }
+                    guard result.clientRequestID == requestID else {
+                        self.markMessageAsUncertain(id: optID, in: tid)
                         return
                     }
                     if result.state == "failed" {
                         self.markMessageAsFailed(id: optID, in: tid)
                         return
                     }
-                    guard result.state == "sent" else {
+                    guard result.state == "sent", let id = result.messageID, !id.isEmpty else {
                         self.markMessageAsUncertain(id: optID, in: tid)
                         await self.reloadUncertainSends(socketPath: socketPath)
                         return
                     }
-                    try await self.loadNativeMessages(threadID: tid, socketPath: socketPath)
+                    if let current = self.messagesByThread[tid] {
+                        self.setMessages(Self.confirmText(current, optimisticID: optID, serverID: id), for: tid)
+                    }
+                    if self.selectedThreadID == tid {
+                        try? await self.loadNativeMessages(threadID: tid, socketPath: socketPath)
+                    }
                 } catch {
                     self.markMessageAsUncertain(id: optID, in: tid)
                     await self.reloadUncertainSends(socketPath: socketPath)
@@ -1400,7 +1677,7 @@ public final class MessengerStore {
 
     public func retryFailedMessage(_ message: ChatMessage) {
         deleteFailedMessage(message)
-        sendTextMessage(message.text, clearDraft: false)
+        sendTextMessage(message.text, clearDraft: false, retryReply: message.replyTo)
     }
 
     public func deleteFailedMessage(_ message: ChatMessage) {
@@ -1453,10 +1730,43 @@ public final class MessengerStore {
         Task { [weak self] in
             do {
                 try await BackendAPIClient(socketPath: socketPath).forceSync()
+                self?.refreshThreadBackfillSettings()
                 try await self?.loadNativeThreads(socketPath: socketPath)
                 if let threadID = self?.selectedThreadID ?? self?.activeHeader?.threadId {
                     try await self?.loadNativeMessages(threadID: threadID, socketPath: socketPath)
                 }
+            } catch {
+                self?.fileSendErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    public func refreshThreadBackfillSettings() {
+        guard let socketPath = nativeBackendSocketPath else { return }
+        Task { [weak self] in
+            guard let self,
+                  let snapshot = try? await BackendAPIClient(socketPath: socketPath).threadBackfillSettings() else { return }
+            self.threadBackfillBatchCount = snapshot.batchCount
+            self.threadBackfillDelayMs = snapshot.batchDelayMs
+            self.threadBackfillStatus = snapshot.status
+            self.threadBackfillPagesLoaded = snapshot.regularPagesLoaded + snapshot.e2eePagesLoaded
+        }
+    }
+
+    public func updateThreadBackfillSettings(batchCount: Int, batchDelayMs: Int) {
+        threadBackfillBatchCount = batchCount
+        threadBackfillDelayMs = batchDelayMs
+        guard let socketPath = nativeBackendSocketPath else { return }
+        Task { [weak self] in
+            do {
+                let snapshot = try await BackendAPIClient(socketPath: socketPath).updateThreadBackfillSettings(
+                    batchCount: batchCount,
+                    batchDelayMs: batchDelayMs
+                )
+                self?.threadBackfillBatchCount = snapshot.batchCount
+                self?.threadBackfillDelayMs = snapshot.batchDelayMs
+                self?.threadBackfillStatus = snapshot.status
+                self?.threadBackfillPagesLoaded = snapshot.regularPagesLoaded + snapshot.e2eePagesLoaded
             } catch {
                 self?.fileSendErrorMessage = error.localizedDescription
             }
@@ -1478,6 +1788,17 @@ public final class MessengerStore {
     public func signOut() {
         authTask?.cancel()
         authTask = nil
+        authSubmitResetTask?.cancel()
+        authSubmitResetTask = nil
+        activeThreadLoadTask?.cancel()
+        activeThreadLoadTask = nil
+        activeThreadSelectionGeneration &+= 1
+        historyStatusTask?.cancel()
+        historyStatusTask = nil
+        historyStatusLoadTask?.cancel()
+        historyStatusLoadTask = nil
+        typingPollTask?.cancel()
+        typingPollTask = nil
         isGrabbingBrowserCookies = false
         browserGrabStatusMessage = nil
         browserGrabErrorMessage = nil
@@ -1491,14 +1812,43 @@ public final class MessengerStore {
         draftRevisionByKey.removeAll()
         draftsByThread.removeAll()
         let socketPath = nativeBackendSocketPath
-        let logoutAPI = socketPath.map { BackendAPIClient(socketPath: $0) }
+        let activeAccountID = BackendProcess.shared.activeAccountID
+        let logoutAPI = socketPath.map { path in
+            if let activeAccountID, !activeAccountID.isEmpty {
+                return BackendAPIClient(socketPath: path).scoped(to: activeAccountID)
+            }
+            return BackendAPIClient(socketPath: path)
+        }
+        historyStatusLoadTask?.cancel()
+        historyStatusLoadTask = nil
+        historyStatusTask?.cancel()
+        historyStatusTask = nil
+        isE2EEPinChallengeDismissed = false
+        encryptedHistoryStatus = nil
+        restoreErrorMessage = nil
+        showRestoreSheet = false
+        isSubmittingRestore = false
         SessionCredentialStore.delete()
         nativeBackendSocketPath = nil
         BackendProcess.shared.setActiveAccountID(nil)
         NativeMediaCache.shared.clear()
         messengerProfile = nil
         uncertainSends = []
+        pendingFileQueue.removeAll()
+        isSendingFile = false
+        fileSendErrorMessage = nil
+        replyingToMessage = nil
+        inspectingReactionsForMessage = nil
+        reactionDetails = []
+        isLoadingReactionDetails = false
+        threadLoadState = .idle
+        isOtherTyping = false
+        isLoadingThreads = false
+        isSearchingRemote = false
         threads = []
+        threadIsGroupByID = [:]
+        incomingSendersByThread = [:]
+        reactionDetailsByMessageID = [:]
         threadGeneration &+= 1
         selectedThreadID = nil
         activeHeader = nil
@@ -1507,6 +1857,7 @@ public final class MessengerStore {
         groupingByMessageIDByThread = [:]
         groupingGenerationByThread = [:]
         groupingRevisionByThread = [:]
+        initialHistoryFetchedThreads.removeAll()
         remoteSearchResults = []
         newChatSearchResults = []
         authState = .needsAuth(AuthPromptInfo(stage: "nativeLogin", title: "Sign in to Messenger", message: "Connect your Messenger account to load conversations."))
@@ -1636,8 +1987,40 @@ public final class MessengerStore {
             isSendingFile = false
             drainNextQueuedFile()
         }
+        let requestID = UUID().uuidString
+        let optimisticID = "opt_media_\(requestID)"
+        var previewImageData: Data?
+        if mimeType.lowercased().hasPrefix("image/") {
+            previewImageData = await Task.detached(priority: .userInitiated) {
+                try? Data(contentsOf: sourceURL)
+            }.value
+            if let previewImageData {
+                let optimisticURL = "messengernative-media://media/\(requestID)"
+                NativeMediaCache.shared.seedImage(data: previewImageData, for: optimisticURL)
+                let attachment = MessageAttachment(
+                    id: requestID,
+                    kind: "image",
+                    url: optimisticURL,
+                    title: originalFilename,
+                    mimeType: mimeType
+                )
+                let optimisticMsg = ChatMessage(
+                    id: optimisticID,
+                    senderName: "You",
+                    isOutgoing: true,
+                    text: "",
+                    timestampMs: Int64(Date().timeIntervalSince1970 * 1000),
+                    attachments: [attachment],
+                    deliveryStatus: "sending",
+                    isOptimistic: true
+                )
+                var current = messagesByThread[threadID] ?? []
+                current.append(optimisticMsg)
+                setMessages(current, for: threadID)
+                latestRevision &+= 1
+            }
+        }
         do {
-            let requestID = UUID().uuidString
             let result = try await BackendAPIClient(socketPath: socketPath).sendFile(
                 threadID: threadID,
                 clientRequestID: requestID,
@@ -1647,9 +2030,28 @@ public final class MessengerStore {
                 stagingDirectory: stagingDirectory
             )
             guard result.state == "sent" else { throw BackendAPIError.fileSendUncertain }
+            if let previewImageData, let attID = result.attachmentID, !attID.isEmpty {
+                let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+                let encoded = attID.addingPercentEncoding(withAllowedCharacters: allowed) ?? attID
+                NativeMediaCache.shared.seedImage(data: previewImageData, for: "messengernative-media://media/\(encoded)")
+            }
+            if var current = messagesByThread[threadID] {
+                let beforeCount = current.count
+                current.removeAll { $0.id == optimisticID }
+                if current.count != beforeCount {
+                    setMessages(current, for: threadID)
+                }
+            }
             try await loadNativeMessages(threadID: threadID, socketPath: socketPath)
             fileSendErrorMessage = nil
         } catch {
+            if var current = messagesByThread[threadID] {
+                let beforeCount = current.count
+                current.removeAll { $0.id == optimisticID }
+                if current.count != beforeCount {
+                    setMessages(current, for: threadID)
+                }
+            }
             fileSendErrorMessage = error.localizedDescription
             await reloadUncertainSends(socketPath: socketPath)
         }
@@ -1735,7 +2137,16 @@ public final class MessengerStore {
                             self.isLoadingOlderMessages = false
                             return
                         }
-                        _ = try await BackendAPIClient(socketPath: socketPath).loadOlderMessages(threadID: threadID, beforeMessageID: oldestID)
+                        let result = try await BackendAPIClient(socketPath: socketPath).loadOlderMessages(threadID: threadID, beforeMessageID: oldestID)
+                        if result.historyState == "restore_required" {
+                            guard self.historyRequest == requestID else { return }
+                            self.historyAvailability = "restore_required"
+                            self.historyHasMoreBefore = nil
+                            self.historyLoadNeedsRetry = false
+                            self.historyRequest = nil
+                            self.isLoadingOlderMessages = false
+                            return
+                        }
                         try await self.loadNativeMessages(threadID: threadID, socketPath: socketPath, before: timestamp, beforeMessageID: oldestID)
                     }
                     guard self.historyRequest == requestID else { return }
@@ -1755,22 +2166,70 @@ public final class MessengerStore {
     public func triggerRemoteSearch() {
         if let socketPath = nativeBackendSocketPath {
             let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !query.isEmpty else { remoteSearchResults = []; return }
+            guard !query.isEmpty else {
+                isSearchingRemote = false
+                remoteSearchResults = []
+                return
+            }
+            isSearchingRemote = true
             Task { [weak self] in
                 do {
                     let rows = try await BackendAPIClient(socketPath: socketPath).searchThreads(query)
                     guard let self, self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == query else { return }
+                    self.isSearchingRemote = false
                     self.remoteSearchResults = rows.enumerated().map { index, row in
-                        RemoteSearchResult(index: index, title: row.title, nativeThreadID: row.threadID)
+                        RemoteSearchResult(index: index, title: row.title, avatarURL: row.avatarURL, nativeThreadID: row.threadID)
                     }
                 } catch {
-                    self?.remoteSearchResults = []
+                    if let self, self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == query {
+                        self.isSearchingRemote = false
+                        self.remoteSearchResults = []
+                    }
                 }
             }
             return
         }
+        isSearchingRemote = false
         remoteSearchResults = []
         fileSendErrorMessage = "The local Messenger backend is not connected."
+    }
+
+    public func openReactionDetails(for message: ChatMessage) {
+        guard !message.reactions.isEmpty else { return }
+        inspectingReactionsForMessage = message
+        reactionDetails = reactionDetailsByMessageID[message.id] ?? []
+        isLoadingReactionDetails = false
+    }
+
+    public func closeReactionDetails() {
+        inspectingReactionsForMessage = nil
+        reactionDetails = []
+        isLoadingReactionDetails = false
+    }
+
+    func readHistory() {
+        // Native backend keeps history window in memory; no DOM scrollback lock needed.
+    }
+
+    func jumpToLatest() {
+        latestRevision &+= 1
+    }
+
+    public func retryActiveThreadLoad() {
+        guard let threadID = selectedThreadID ?? activeHeader?.threadId,
+              let socketPath = nativeBackendSocketPath else {
+            forceSync()
+            return
+        }
+        initialHistoryFetchedThreads.remove(threadID)
+        threadLoadState = .recovering(threadID: threadID)
+        Task { [weak self] in
+            do {
+                try await self?.loadNativeMessages(threadID: threadID, socketPath: socketPath)
+            } catch {
+                self?.fileSendErrorMessage = error.localizedDescription
+            }
+        }
     }
 
     public func openNewChat() {

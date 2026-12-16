@@ -26,7 +26,8 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
     }
 
     public func updateDockBadge(unreadCount: Int) {
-        NSApp.dockTile.badgeLabel = unreadCount > 0 ? "\(unreadCount)" : nil
+        guard isBundledApp, let app = NSApp else { return }
+        app.dockTile.badgeLabel = unreadCount > 0 ? "\(unreadCount)" : nil
     }
 
     public func notifyIncomingMessage(threadTitle: String, body: String, threadId: String) {

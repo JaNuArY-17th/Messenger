@@ -24,16 +24,21 @@ enum MessageReconciler {
         ChatMessage(
             id: message.id,
             senderName: message.senderName,
+            senderID: message.senderID,
             senderAvatarURL: message.senderAvatarURL,
             isOutgoing: message.isOutgoing,
             text: message.text,
             timestampText: message.timestampText,
+            timestampMs: message.timestampMs,
+            offlineThreadingID: message.offlineThreadingID,
             sectionTimestamp: message.sectionTimestamp,
             attachments: message.attachments,
             reactions: message.reactions,
             replyTo: message.replyTo,
             deliveryStatus: message.deliveryStatus,
             seenByAvatars: message.seenByAvatars,
+            readReceipts: message.readReceipts,
+            dataSource: message.dataSource,
             isOptimistic: message.isOptimistic,
             optimisticCreatedAt: createdAt,
             optimisticBaselineCount: baselineCount
@@ -42,9 +47,13 @@ enum MessageReconciler {
 
     /// Reconciles optimistic local sends with messages confirmed by the backend.
     static func reconcileMessages(existing: [ChatMessage], incoming: [ChatMessage]) -> [ChatMessage] {
+        // Native text sends are settled by request ID, never by matching body text.
+        let tracked = existing.filter {
+            $0.id.hasPrefix("opt_text_") || $0.id.hasPrefix("failed_opt_text_") || $0.id.hasPrefix("uncertain_opt_text_")
+        }
         let now = Date()
         let recentOptimistic = existing.filter { message in
-            guard message.isOptimistic else { return false }
+            guard message.isOptimistic, !message.id.hasPrefix("opt_text_") else { return false }
             guard let createdAt = message.optimisticCreatedAt else { return true }
             return now.timeIntervalSince(createdAt) <= 12
         }
@@ -110,7 +119,7 @@ enum MessageReconciler {
 
         var consumedCounts: [String: Int] = [:]
         let pendingOptimistic = existing.filter { opt in
-            guard opt.isOptimistic else { return false }
+            guard opt.isOptimistic, !opt.id.hasPrefix("opt_text_") else { return false }
             if let createdAt = opt.optimisticCreatedAt, now.timeIntervalSince(createdAt) > 12 {
                 return false
             }
@@ -125,7 +134,7 @@ enum MessageReconciler {
             }
             return true
         }
-        return annotatedIncoming + pendingOptimistic
+        return annotatedIncoming + pendingOptimistic + tracked
     }
 
     /// Insert each new run next to a shared message and refresh rows already in the cache.

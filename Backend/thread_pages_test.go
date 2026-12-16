@@ -17,7 +17,7 @@ func newThreadPageTestMux(t *testing.T) *http.ServeMux {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if _, err := db.Exec(`CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, snippet TEXT, updated_at INTEGER, unread INTEGER, folder TEXT); CREATE TABLE thread_mutes (thread_id TEXT PRIMARY KEY, muted INTEGER); INSERT INTO threads VALUES ('c', 'C', '', 100, 1, 'inbox'), ('b', 'B', '', 100, 0, 'inbox'), ('a', 'A', '', 100, 1, 'inbox'), ('older', 'Older', '', 90, 1, 'inbox'), ('archive', 'Archive', '', 200, 1, 'archived')`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE backend_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE contacts (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', avatar_url TEXT NOT NULL DEFAULT ''); CREATE TABLE thread_participants (thread_id TEXT NOT NULL, contact_id TEXT NOT NULL, nickname TEXT NOT NULL DEFAULT '', PRIMARY KEY(thread_id, contact_id)); CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, snippet TEXT, avatar_url TEXT NOT NULL DEFAULT '', updated_at INTEGER, unread INTEGER, folder TEXT, is_group INTEGER NOT NULL DEFAULT 0, is_e2ee INTEGER NOT NULL DEFAULT 0); CREATE TABLE thread_mutes (thread_id TEXT PRIMARY KEY, muted INTEGER); INSERT INTO threads (id, title, snippet, updated_at, unread, folder) VALUES ('c', 'C', '', 100, 1, 'inbox'), ('b', 'B', '', 100, 0, 'inbox'), ('a', 'A', '', 100, 1, 'inbox'), ('older', 'Older', '', 90, 1, 'inbox'), ('archive', 'Archive', '', 200, 1, 'archived')`); err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()

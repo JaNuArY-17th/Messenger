@@ -6,22 +6,51 @@ struct ThreadPageMergeResult: Sendable {
 }
 
 enum ThreadPageMerger {
+    static func mapThread(_ row: BackendThread, now: Date = Date(), calendar: Calendar = .current) -> ThreadItem {
+        ThreadItem(
+            id: row.id,
+            href: "/t/\(row.id)/",
+            title: row.title,
+            snippet: row.snippet,
+            timestampText: formatThreadTimestamp(row.updatedAt, now: now, calendar: calendar),
+            avatarURL: row.avatarURL?.isEmpty == false ? row.avatarURL : nil,
+            isUnread: row.unread,
+            isE2EE: row.isE2EE ?? false,
+            isMuted: row.muted,
+            lastActivityTimestampMs: row.updatedAt > 0 ? row.updatedAt : nil
+        )
+    }
+
+    static func formatThreadTimestamp(_ timestampMs: Int64, now: Date = Date(), calendar: Calendar = .current) -> String {
+        guard timestampMs > 0 else { return "" }
+        let date = Date(timeIntervalSince1970: TimeInterval(timestampMs) / 1000.0)
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        if calendar.isDate(date, inSameDayAs: now) {
+            formatter.dateFormat = "HH:mm"
+            return formatter.string(from: date)
+        }
+        if let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day,
+           days >= 1 && days < 7 {
+            formatter.dateFormat = "EEE"
+            return formatter.string(from: date)
+        }
+        if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
+            formatter.dateFormat = "dd/MM"
+            return formatter.string(from: date)
+        }
+        formatter.dateFormat = "dd/MM/yy"
+        return formatter.string(from: date)
+    }
+
     static func replacingFirstPage(
         _ page: [BackendThread],
         in existing: [ThreadItem],
         retainExistingPages: Bool
     ) -> ThreadPageMergeResult {
-        let updated = page.map { row in
-            ThreadItem(
-                id: row.id,
-                href: "/t/\(row.id)/",
-                title: row.title,
-                snippet: row.snippet,
-                timestampText: "",
-                isUnread: row.unread,
-                isMuted: row.muted
-            )
-        }
+        let now = Date()
+        let updated = page.map { mapThread($0, now: now) }
         let updatedIDs = Set(updated.map(\.id))
         let retained = retainExistingPages
             ? existing.filter { !updatedIDs.contains($0.id) }
@@ -39,19 +68,12 @@ enum ThreadPageMerger {
     }
 
     static func appending(_ page: [BackendThread], to existing: [ThreadItem]) -> [ThreadItem] {
+        let now = Date()
         var knownIDs = Set(existing.map(\.id))
         var appended: [ThreadItem] = []
         appended.reserveCapacity(page.count)
         for row in page where knownIDs.insert(row.id).inserted {
-            appended.append(ThreadItem(
-                id: row.id,
-                href: "/t/\(row.id)/",
-                title: row.title,
-                snippet: row.snippet,
-                timestampText: "",
-                isUnread: row.unread,
-                isMuted: row.muted
-            ))
+            appended.append(mapThread(row, now: now))
         }
         return appended
     }

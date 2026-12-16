@@ -51,7 +51,7 @@ func TestThreadSearchRouteUsesIndexWithoutScanningMessageBodiesForShortQueries(t
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if _, err := db.Exec(`CREATE TABLE backend_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, snippet TEXT, updated_at INTEGER); CREATE TABLE messages (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, sender_id TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', timestamp INTEGER NOT NULL, outgoing INTEGER NOT NULL DEFAULT 0); INSERT INTO threads VALUES ('t1', 'Alice', '', 1); INSERT INTO messages VALUES ('m1', 't1', 'u1', 'hello there', 1, 0)`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE backend_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE contacts (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', avatar_url TEXT NOT NULL DEFAULT ''); CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, snippet TEXT, avatar_url TEXT NOT NULL DEFAULT '', updated_at INTEGER); CREATE TABLE messages (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, sender_id TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', timestamp INTEGER NOT NULL, outgoing INTEGER NOT NULL DEFAULT 0); INSERT INTO threads VALUES ('t1', 'Alice', '', '', 1); INSERT INTO messages VALUES ('m1', 't1', 'u1', 'hello there', 1, 0)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := ensureMessageSearch(context.Background(), db); err != nil {

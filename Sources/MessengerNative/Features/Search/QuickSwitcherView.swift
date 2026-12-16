@@ -2,6 +2,8 @@ import SwiftUI
 
 struct QuickSwitcherView: View {
     @Bindable var store: MessengerStore
+    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.colorScheme) private var colorScheme
     @State private var query = ""
     @State private var selectedIndex = 0
     @FocusState private var isFocused: Bool
@@ -19,65 +21,21 @@ struct QuickSwitcherView: View {
     }
 
     var body: some View {
-        ZStack {
-            LiquidGlassBackground(accent: accent)
+        Group {
+            if liquidGlassEnabled {
+                ZStack {
+                    LiquidGlassBackground(accent: accent)
 
-            VStack(spacing: 12) {
-                HStack(spacing: 9) {
-                    SolarIcon(name: .magnifier, size: 14)
-                        .foregroundStyle(.secondary)
-
-                    TextField("Jump to conversation…", text: $query)
-                        .textFieldStyle(.plain)
-                        .font(.googleSans(size: 12))
-                        .focused($isFocused)
-                        .onChange(of: query) { _, _ in
-                            selectedIndex = 0
-                        }
-                        .onSubmit {
-                            let list = matches
-                            guard !list.isEmpty else { return }
-                            let idx = min(max(0, selectedIndex), list.count - 1)
-                            store.selectThread(list[idx])
-                            store.showQuickSwitcher = false
-                        }
-
-                    Button("Esc") {
-                        store.showQuickSwitcher = false
-                    }
-                    .font(.googleSans(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .liquidGlassPill(accent: accent)
-                    .buttonStyle(.plain)
-                    .keyboardShortcut(.cancelAction)
+                    switcherContent
+                        .padding(16)
+                        .liquidGlassSurface(cornerRadius: 14, shadowRadius: 20, shadowY: 10)
+                        .padding(12)
                 }
-                .padding(.horizontal, 12)
-                .liquidGlassSingleLineInput(cornerRadius: 14, isFocused: isFocused, accent: accent)
-
-                CustomScrollView {
-                    LazyVStack(spacing: 4) {
-                        if matches.isEmpty {
-                            Text("No matching conversations")
-                                .font(.googleSans(size: 13, weight: .regular))
-                                .foregroundStyle(.secondary)
-                                .padding(.vertical, 32)
-                        } else {
-                            ForEach(Array(matches.enumerated()), id: \.element.id) { idx, thread in
-                                QuickSwitcherRow(thread: thread, isHighlighted: idx == selectedIndex, accent: accent) {
-                                    store.selectThread(thread)
-                                    store.showQuickSwitcher = false
-                                }
-                            }
-                        }
-                    }
-                }
-                .frame(height: 270)
+            } else {
+                switcherContent
+                    .padding(16)
+                    .background(Color(nsColor: .controlBackgroundColor))
             }
-            .padding(16)
-            .liquidGlassSurface(cornerRadius: 14, shadowRadius: 20, shadowY: 10)
-            .padding(12)
         }
         .frame(width: 468)
         .onKeyPress(.upArrow) {
@@ -91,6 +49,81 @@ struct QuickSwitcherView: View {
         .onAppear {
             selectedIndex = 0
             isFocused = true
+        }
+    }
+
+    private var switcherContent: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 9) {
+                SolarIcon(name: .magnifier, size: 14)
+                    .foregroundStyle(.secondary)
+
+                TextField("Jump to conversation…", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.googleSans(size: 12))
+                    .focused($isFocused)
+                    .onChange(of: query) { _, _ in
+                        selectedIndex = 0
+                    }
+                    .onSubmit {
+                        let list = matches
+                        guard !list.isEmpty else { return }
+                        let idx = min(max(0, selectedIndex), list.count - 1)
+                        store.selectThread(list[idx])
+                        store.showQuickSwitcher = false
+                    }
+
+                Button("Esc") {
+                    store.showQuickSwitcher = false
+                }
+                .font(.googleSans(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    liquidGlassEnabled
+                        ? AnyShapeStyle(Color.clear)
+                        : AnyShapeStyle(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08)),
+                    in: Capsule()
+                )
+                .modifier(ConditionalGlassPillModifier(enabled: liquidGlassEnabled, accent: accent))
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 12)
+            .liquidGlassSingleLineInput(cornerRadius: 14, isFocused: isFocused, accent: accent)
+
+            CustomScrollView {
+                LazyVStack(spacing: 4) {
+                    if matches.isEmpty {
+                        Text("No matching conversations")
+                            .font(.googleSans(size: 13, weight: .regular))
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 32)
+                    } else {
+                        ForEach(Array(matches.enumerated()), id: \.element.id) { idx, thread in
+                            QuickSwitcherRow(thread: thread, isHighlighted: idx == selectedIndex, accent: accent) {
+                                store.selectThread(thread)
+                                store.showQuickSwitcher = false
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(height: 270)
+        }
+    }
+}
+
+private struct ConditionalGlassPillModifier: ViewModifier {
+    let enabled: Bool
+    let accent: Color
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.liquidGlassPill(accent: accent)
+        } else {
+            content
         }
     }
 }

@@ -26,14 +26,14 @@ struct RestoreMessagesSheet: View {
     }
 
     private enum Field: Hashable {
-        case pin
         case recoveryCode
     }
 
     @State private var selectedMethod: RestoreMethod = .pin
-    @State private var pinCode: String = ""
+    @State private var pinDigits = Array(repeating: "", count: 6)
     @State private var recoveryCode: String = ""
     @FocusState private var focusedField: Field?
+    @FocusState private var focusedPinDigit: Int?
 
     private var accent: Color {
         store.accentTheme.color
@@ -41,7 +41,7 @@ struct RestoreMessagesSheet: View {
 
     private var activeCode: String {
         switch selectedMethod {
-        case .pin: return pinCode
+        case .pin: return pinDigits.joined()
         case .recoveryCode: return recoveryCode
         }
     }
@@ -50,7 +50,7 @@ struct RestoreMessagesSheet: View {
         if store.isSubmittingRestore || store.encryptedHistoryStatus?.available != true || store.encryptedHistoryStatus?.enrolled == true { return true }
         switch selectedMethod {
         case .pin:
-            return pinCode.trimmingCharacters(in: .whitespacesAndNewlines).count < 6
+            return pinDigits.contains(where: \.isEmpty)
         case .recoveryCode:
             return recoveryCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
@@ -88,10 +88,14 @@ struct RestoreMessagesSheet: View {
                     inputSection
                 }
 
-                actionButtons
+                if selectedMethod != .pin,
+                   store.encryptedHistoryStatus?.available == true,
+                   store.encryptedHistoryStatus?.enrolled != true {
+                    actionButtons
+                }
             }
             .padding(24)
-            .frame(width: 440)
+            .frame(width: 400)
             .liquidGlassSurface(cornerRadius: 14, shadowRadius: 22, shadowY: 10)
             .padding(18)
         }
@@ -102,6 +106,12 @@ struct RestoreMessagesSheet: View {
             store.switchRestoreMethod(newMethod.bridgeMethod)
             focusCurrentField()
         }
+        .onChange(of: store.isSubmittingRestore) { _, isSubmitting in
+            if !isSubmitting, store.restoreErrorMessage != nil, selectedMethod == .pin {
+                pinDigits = Array(repeating: "", count: 6)
+                focusedPinDigit = 0
+            }
+        }
     }
 
     // MARK: - Header
@@ -109,30 +119,11 @@ struct RestoreMessagesSheet: View {
     private var header: some View {
         HStack(spacing: 12) {
             ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(liquidGlassEnabled ? AnyShapeStyle(LinearGradient(
-                        colors: [accent.opacity(0.95), Color.indigo.opacity(0.92), Color(red: 0.85, green: 0.26, blue: 0.65).opacity(0.88)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )) : AnyShapeStyle(accent))
+                Circle()
+                    .fill(accent.opacity(0.14))
                     .frame(width: 44, height: 44)
-                    .overlay {
-                        if liquidGlassEnabled {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(
-                                    LinearGradient(
-                                        colors: [Color.white.opacity(0.65), Color.white.opacity(0.10)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    ),
-                                    lineWidth: 1
-                                )
-                        }
-                    }
-                    .shadow(color: liquidGlassEnabled ? accent.opacity(0.38) : .clear, radius: 10, y: 4)
-
                 SolarIcon(name: .shieldLock, size: 20)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(accent)
             }
 
             VStack(alignment: .leading, spacing: 2) {
@@ -145,16 +136,10 @@ struct RestoreMessagesSheet: View {
 
             Spacer()
 
-            Button {
+            CloseCircleButton(size: 28, iconSize: 12, accessibilityLabelText: "Close") {
                 store.showRestoreSheet = false
                 dismiss()
-            } label: {
-                SolarIcon(name: .close, size: 12)
-                    .foregroundStyle(.secondary)
-                    .padding(7)
-                    .liquidGlassPill(accent: accent)
             }
-            .buttonStyle(.plain)
             .keyboardShortcut(.cancelAction)
         }
     }
@@ -197,53 +182,88 @@ struct RestoreMessagesSheet: View {
     }
 
     private var pinInputView: some View {
-        let digits = Array(pinCode.prefix(6))
-
-        return VStack(spacing: 14) {
+        VStack(spacing: 14) {
             Text("Enter your 6-digit Messenger PIN for secure storage.")
                 .font(.googleSans(size: 12.5, weight: .regular))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
 
             HStack(spacing: 8) {
-                ForEach(0..<6, id: \.self) { idx in
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(liquidGlassEnabled ? AnyShapeStyle(.thinMaterial) : AnyShapeStyle(MessengerSolidPalette.input(for: colorScheme)))
-                            .overlay {
-                                if liquidGlassEnabled {
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .strokeBorder(
-                                            idx < digits.count ? accent.opacity(0.75) : Color.white.opacity(0.22),
-                                            lineWidth: idx < digits.count ? 1.3 : 0.8
-                                        )
-                                }
+                ForEach(0..<6, id: \.self) { index in
+                    SecureField("", text: pinDigitBinding(at: index))
+                        .textFieldStyle(.plain)
+                        .font(.googleSans(size: 17, weight: .semibold))
+                        .multilineTextAlignment(.center)
+                        .focused($focusedPinDigit, equals: index)
+                        .frame(width: 42, height: 48)
+                        .background(
+                            liquidGlassEnabled ? AnyShapeStyle(.thinMaterial) : AnyShapeStyle(MessengerSolidPalette.input(for: colorScheme)),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                        .overlay {
+                            if liquidGlassEnabled {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(
+                                        focusedPinDigit == index || !pinDigits[index].isEmpty
+                                            ? accent.opacity(0.75)
+                                            : Color.primary.opacity(0.12),
+                                        lineWidth: focusedPinDigit == index ? 1.4 : 0.9
+                                    )
                             }
-                            .frame(width: 44, height: 48)
-
-                        if idx < digits.count {
-                            Circle()
-                                .fill(Color.primary)
-                                .frame(width: 10, height: 10)
                         }
-                    }
+                        .accessibilityLabel("PIN digit \(index + 1)")
+                        .disabled(store.isSubmittingRestore)
                 }
             }
 
-            SecureField("6-digit PIN", text: $pinCode)
-                .textFieldStyle(.plain)
-                .font(.googleSans(size: 12, weight: .semibold))
-                .multilineTextAlignment(.center)
-                .focused($focusedField, equals: .pin)
-                .onChange(of: pinCode) { _, newValue in
-                    let filtered = newValue.filter(MessengerStore.isASCIIDigit)
-                    if filtered != newValue || filtered.count > 6 {
-                        pinCode = String(filtered.prefix(6))
-                    }
+            HStack(spacing: 8) {
+                if store.isSubmittingRestore {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(accent)
+                    Text("Verifying PIN…")
+                } else {
+                    Text("PIN is verified automatically when all 6 digits are entered")
                 }
-                .onSubmit { submitIfValid() }
-                .padding(.horizontal, 12)
-                .liquidGlassSingleLineInput(cornerRadius: 14, isFocused: focusedField == .pin, accent: accent)
+            }
+            .font(.googleSans(size: 11.5, weight: .medium))
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+        }
+    }
+
+    private func pinDigitBinding(at index: Int) -> Binding<String> {
+        Binding(
+            get: { pinDigits[index] },
+            set: { updatePinDigits(with: $0, startingAt: index) }
+        )
+    }
+
+    private func updatePinDigits(with input: String, startingAt index: Int) {
+        let filtered = input.filter(MessengerStore.isASCIIDigit)
+        let incoming = Array(filtered)
+        store.restoreErrorMessage = nil
+
+        if incoming.isEmpty {
+            pinDigits[index] = ""
+            if index > 0 {
+                focusedPinDigit = index - 1
+            }
+            return
+        }
+
+        for (offset, character) in incoming.enumerated() {
+            let target = index + offset
+            guard target < pinDigits.count else { break }
+            pinDigits[target] = String(character)
+        }
+
+        if let nextEmpty = pinDigits.firstIndex(where: \.isEmpty) {
+            focusedPinDigit = nextEmpty
+        } else {
+            focusedPinDigit = nil
+            guard !store.isSubmittingRestore else { return }
+            store.submitRestoreCode(pinDigits.joined())
         }
     }
 
@@ -332,8 +352,12 @@ struct RestoreMessagesSheet: View {
 
     private func focusCurrentField() {
         switch selectedMethod {
-        case .pin: focusedField = .pin
-        case .recoveryCode: focusedField = .recoveryCode
+        case .pin:
+            focusedField = nil
+            focusedPinDigit = 0
+        case .recoveryCode:
+            focusedPinDigit = nil
+            focusedField = .recoveryCode
         }
     }
 

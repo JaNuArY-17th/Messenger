@@ -9,7 +9,6 @@ struct ThreadInfoView: View {
 
     private enum InfoSection: String, CaseIterable, Identifiable {
         case chatInfo
-        case customize
         case mediaAndFiles
         case privacyAndSupport
 
@@ -18,7 +17,6 @@ struct ThreadInfoView: View {
         func title(_ l10n: L10n) -> String {
             switch self {
             case .chatInfo: l10n.infoChatSection
-            case .customize: l10n.customizeSection
             case .mediaAndFiles: l10n.mediaSection
             case .privacyAndSupport: l10n.privacySection
             }
@@ -26,7 +24,7 @@ struct ThreadInfoView: View {
     }
 
     private var accent: Color {
-        store.activeChatTheme?.resolvedAccentColor ?? store.accentTheme.color
+        store.accentTheme.color
     }
 
     private var title: String {
@@ -216,38 +214,6 @@ struct ThreadInfoView: View {
                     Text("ID: \(tid)")
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(.tertiary)
-                }
-            }
-
-        case .customize:
-            VStack(alignment: .leading, spacing: 8) {
-                if let theme = store.activeChatTheme {
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(theme.resolvedOutgoingBubbleColors.first ?? accent)
-                            .frame(width: 16, height: 16)
-                            .overlay {
-                                if liquidGlassEnabled {
-                                    Circle().strokeBorder(Color.white.opacity(0.4), lineWidth: 0.75)
-                                }
-                            }
-                        Text(store.l10n.themeApplied)
-                            .font(.googleSans(size: 12, weight: .regular))
-                            .foregroundStyle(.secondary)
-                    }
-                    if let emoji = theme.quickReactionEmoji, !emoji.isEmpty {
-                        HStack(spacing: 8) {
-                            Text(emoji)
-                                .font(.googleSans(size: 14, weight: .regular))
-                            Text(store.l10n.quickEmojiLabel)
-                                .font(.googleSans(size: 12, weight: .regular))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                } else {
-                    Text(store.l10n.defaultThemeLabel)
-                        .font(.googleSans(size: 12, weight: .regular))
-                        .foregroundStyle(.secondary)
                 }
             }
 

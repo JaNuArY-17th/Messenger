@@ -32,7 +32,11 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/util/exhttp"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waConsumerApplication"
+	"go.mau.fi/whatsmeow/proto/waMediaTransport"
 	"go.mau.fi/whatsmeow/store/sqlstore"
+	waTypes "go.mau.fi/whatsmeow/types"
+	"google.golang.org/protobuf/proto"
 	"maunium.net/go/mautrix/bridgev2"
 )
 
@@ -43,23 +47,41 @@ type healthResponse struct {
 }
 
 type backendState struct {
-	mu                  sync.RWMutex
-	loginMu             sync.Mutex
-	client              *messagix.Client
-	pendingLogin        *messagix.Client
-	pendingLoginStarted bool
-	pendingLoginStep    *bridgev2.LoginStep
-	pendingLoginCancel  context.CancelCauseFunc
-	status              string
-	userID              int64
-	name                string
-	db                  *sql.DB
-	historyMu           sync.Mutex
-	historyRunMu        sync.Mutex
-	waStore             *sqlstore.Container
-	waClient            *whatsmeow.Client
-	waClientUserID      int64
-	events              *eventNotifier
+	mu                         sync.RWMutex
+	loginMu                    sync.Mutex
+	client                     *messagix.Client
+	pendingLogin               *messagix.Client
+	pendingLoginStarted        bool
+	pendingLoginStep           *bridgev2.LoginStep
+	pendingLoginCancel         context.CancelCauseFunc
+	status                     string
+	userID                     int64
+	name                       string
+	avatarURL                  string
+	db                         *sql.DB
+	historyMu                  sync.Mutex
+	historyPreviewMu           sync.Mutex
+	historyRunMu               sync.Mutex
+	hydrationMu                sync.Mutex
+	hydratingContacts          bool
+	hydratedContacts           map[int64]time.Time
+	hydratedGroups             map[int64]time.Time
+	bulkContactsSyncedUserID   int64
+	joinedGroupsSyncedUserID   int64
+	threadListBackfillMu       sync.Mutex
+	threadBackfillCancel       context.CancelFunc
+	threadBackfillRunning      bool
+	threadBackfillRegularPages int
+	threadBackfillE2EEPages    int
+	diagMu                     sync.Mutex
+	recentErrors               []string
+	mediaRefreshMu             sync.Mutex
+	mediaRefreshLocks          map[string]*sync.Mutex
+	backfill                   *backfillCoordinator
+	waStore                    *sqlstore.Container
+	waClient                   *whatsmeow.Client
+	waClientUserID             int64
+	events                     *eventNotifier
 }
 
 type syncEventResponse struct {
@@ -136,6 +158,12 @@ func main() {
 	if err := migrateDatabaseSchema(context.Background(), db); err != nil {
 		log.Fatalf("migrate local database schema: %v", err)
 	}
+	if err := ensureTableColumn(db, "outbox", "message_id", `ALTER TABLE outbox ADD COLUMN message_id TEXT NOT NULL DEFAULT ''`); err != nil {
+		log.Fatalf("initialize send confirmations: %v", err)
+	}
+	if err := repairAvatarURLs(context.Background(), db); err != nil {
+		log.Fatalf("repair avatar URLs: %v", err)
+	}
 	if err := recoverInterruptedOutbox(context.Background(), db); err != nil {
 		log.Fatalf("recover interrupted outgoing messages: %v", err)
 	}
@@ -168,8 +196,10 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
-	state := &backendState{db: db, waStore: waStore, events: newEventNotifier()}
+	state := &backendState{db: db, waStore: waStore, events: newEventNotifier(), backfill: newBackfillCoordinator()}
 	registerThreadPageRoute(mux, db)
+	registerThreadBackfillRoutes(mux, state)
+	registerDiagnosticsRoute(mux, state)
 	registerTypingRoute(mux, db)
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, _ *http.Request) {
 		state.mu.RLock()
@@ -209,8 +239,10 @@ func main() {
 		state.pendingLoginStarted = false
 		state.pendingLoginStep = nil
 		state.pendingLoginCancel = nil
-		state.status, state.userID, state.name = "disconnected", 0, ""
+		state.status, state.userID, state.name, state.avatarURL = "disconnected", 0, "", ""
 		state.mu.Unlock()
+		cancelThreadBackfill(state)
+		resetHydrationCooldowns(state)
 		state.loginMu.Unlock()
 		if client != nil {
 			client.Disconnect()
@@ -220,6 +252,9 @@ func main() {
 		}
 		if pending != nil && pending != client {
 			pending.Disconnect()
+		}
+		if state.db != nil {
+			_ = clearHistoryAndBackfillState(context.Background(), state.db)
 		}
 		writeJSON(w, map[string]string{"state": "signed_out"})
 	})
@@ -242,6 +277,11 @@ func main() {
 			http.Error(w, "sync succeeded but local state could not be updated", http.StatusInternalServerError)
 			return
 		}
+		resetHydrationCooldowns(state)
+		resetThreadBackfillState(ctx, db, userID)
+		go startThreadBackfill(state, client, userID)
+		go hydrateMissingContactsAsync(state)
+		go runEncryptedHistoryPreviewBackfill(state, client, userID)
 		go runEncryptedHistoryBackfill(state, client, userID)
 		writeJSON(w, map[string]string{"state": "synced"})
 	})
@@ -364,7 +404,9 @@ func main() {
 		state.status = "connecting"
 		state.userID = account.GetFBID()
 		state.name = account.GetName()
+		state.avatarURL = account.GetAvatarURL()
 		state.mu.Unlock()
+		persistSelfContact(ctx, db, account)
 		if previousClient != nil {
 			previousClient.Disconnect()
 		}
@@ -390,6 +432,7 @@ func main() {
 			"userID":             account.GetFBID(),
 			"name":               account.GetName(),
 			"username":           account.GetUsername(),
+			"avatarURL":          account.GetAvatarURL(),
 			"platform":           platform,
 			"cookies":            newCookies.GetAll(),
 			"nativeSession":      nativeSession,
@@ -461,7 +504,9 @@ func main() {
 		state.status = "connecting"
 		state.userID = account.GetFBID()
 		state.name = account.GetName()
+		state.avatarURL = account.GetAvatarURL()
 		state.mu.Unlock()
+		persistSelfContact(ctx, db, account)
 		if previousClient != nil {
 			previousClient.Disconnect()
 		}
@@ -480,7 +525,7 @@ func main() {
 			http.Error(w, "Messenger connection failed", http.StatusBadGateway)
 			return
 		}
-		writeJSON(w, map[string]any{"status": "connected", "userID": account.GetFBID(), "name": account.GetName(), "username": account.GetUsername(), "initialTableLoaded": initialTable != nil})
+		writeJSON(w, map[string]any{"status": "connected", "userID": account.GetFBID(), "name": account.GetName(), "username": account.GetUsername(), "avatarURL": account.GetAvatarURL(), "initialTableLoaded": initialTable != nil})
 	})
 	registerThreadSearchRoute(mux, db)
 	mux.HandleFunc("GET /v1/search/users", func(w http.ResponseWriter, r *http.Request) {
@@ -590,15 +635,16 @@ func main() {
 			return
 		}
 		type messageRow struct {
-			id, threadID, senderID, body string
-			timestamp                    int64
-			outgoing                     bool
+			id, threadID, senderID, senderName, senderAvatarURL, body string
+			timestamp, sendStatus                                     int64
+			outgoing                                                  bool
+			replyToID, replyToSenderName, replyToSnippet              string
 		}
 		baseMessages := make([]messageRow, 0, limit)
 		hasMoreCached := false
 		for rows.Next() {
 			var message messageRow
-			if err := rows.Scan(&message.id, &message.threadID, &message.senderID, &message.body, &message.timestamp, &message.outgoing); err != nil {
+			if err := rows.Scan(&message.id, &message.threadID, &message.senderID, &message.senderName, &message.senderAvatarURL, &message.body, &message.timestamp, &message.outgoing, &message.sendStatus, &message.replyToID, &message.replyToSenderName, &message.replyToSnippet); err != nil {
 				rows.Close()
 				http.Error(w, "database read failed", http.StatusInternalServerError)
 				return
@@ -628,10 +674,55 @@ func main() {
 			http.Error(w, "message metadata read failed", http.StatusInternalServerError)
 			return
 		}
+		messageRefs := make([]pageMessageRef, len(baseMessages))
+		for i, message := range baseMessages {
+			messageRefs[i] = pageMessageRef{id: message.id, timestamp: message.timestamp}
+		}
+		readReceiptsByMessage := loadReadReceiptsForPage(r.Context(), db, r.PathValue("threadID"), messageRefs)
 		messages := make([]map[string]any, 0, len(baseMessages))
 		for _, message := range baseMessages {
 			item := metadata[message.id]
-			messages = append(messages, map[string]any{"id": message.id, "threadID": message.threadID, "senderID": message.senderID, "body": message.body, "timestamp": message.timestamp, "outgoing": message.outgoing, "reactions": item.Reactions, "attachments": item.Attachments})
+			entry := map[string]any{
+				"id":          message.id,
+				"threadID":    message.threadID,
+				"senderID":    message.senderID,
+				"senderName":  message.senderName,
+				"body":        message.body,
+				"timestamp":   message.timestamp,
+				"outgoing":    message.outgoing,
+				"reactions":   item.Reactions,
+				"attachments": item.Attachments,
+			}
+			if message.senderAvatarURL != "" {
+				entry["senderAvatarURL"] = message.senderAvatarURL
+			}
+			if len(item.ReactionDetails) > 0 {
+				entry["reactionDetails"] = item.ReactionDetails
+			}
+			if message.replyToID != "" || message.replyToSnippet != "" {
+				reply := map[string]any{
+					"senderName": message.replyToSenderName,
+					"snippet":    message.replyToSnippet,
+				}
+				if message.replyToID != "" {
+					reply["targetID"] = message.replyToID
+				}
+				entry["replyTo"] = reply
+			}
+			if message.outgoing && message.sendStatus > 0 {
+				switch message.sendStatus {
+				case 1:
+					entry["deliveryStatus"] = "sending"
+				case 2:
+					entry["deliveryStatus"] = "sent"
+				default:
+					entry["deliveryStatus"] = "delivered"
+				}
+			}
+			if receipts := readReceiptsByMessage[message.id]; len(receipts) > 0 {
+				entry["readReceipts"] = receipts
+			}
+			messages = append(messages, entry)
 		}
 		state.mu.RLock()
 		connectionStatus := state.status
@@ -653,18 +744,148 @@ func main() {
 		})
 	})
 	mux.HandleFunc("GET /v1/media/{attachmentID}", func(w http.ResponseWriter, r *http.Request) {
-		var mediaURL, mimeType string
-		if err := db.QueryRowContext(r.Context(), `SELECT playable_url, mime_type FROM message_attachments WHERE attachment_id=?`, r.PathValue("attachmentID")).Scan(&mediaURL, &mimeType); err != nil {
+		attID := r.PathValue("attachmentID")
+		var messageID, playableURL, previewURL, mimeType, directPath, mediaType, objectID, serverMediaType string
+		var mediaKey, fileSHA256, fileEncSHA256, localData []byte
+		var isEncrypted int
+		var urlExpiresAt int64
+		if err := db.QueryRowContext(r.Context(), `SELECT message_id, playable_url, preview_url, mime_type, direct_path, media_type, media_key, file_sha256, file_enc_sha256, is_encrypted, local_data, object_id, server_media_type, url_expires_at FROM message_attachments WHERE attachment_id=?`, attID).Scan(&messageID, &playableURL, &previewURL, &mimeType, &directPath, &mediaType, &mediaKey, &fileSHA256, &fileEncSHA256, &isEncrypted, &localData, &objectID, &serverMediaType, &urlExpiresAt); err != nil {
 			http.Error(w, "media is unavailable", http.StatusNotFound)
 			return
 		}
-		if mediaURL == "" {
-			http.Error(w, "media URL is unavailable", http.StatusNotFound)
+		if len(localData) > 0 {
+			writeMedia(w, localData, mimeType)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		defer cancel()
-		payload, remoteMIME, err := fetchMetaMedia(ctx, state, mediaURL)
+
+		// Receiver-fetch stickers resolve dynamically via GraphQL before CDN download (mautrix-meta from-whatsapp.go).
+		if strings.HasPrefix(playableURL, "receiver-fetch://") {
+			receiverFetchID := strings.TrimPrefix(playableURL, "receiver-fetch://")
+			state.mu.RLock()
+			client, status := state.client, state.status
+			state.mu.RUnlock()
+			if client == nil || status != "connected" {
+				http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
+				return
+			}
+			rfMedia, err := client.FetchReceiverFetchMedia(ctx, receiverFetchID)
+			if err != nil || rfMedia == nil || rfMedia.URL == "" {
+				http.Error(w, "Messenger sticker download failed", http.StatusBadGateway)
+				return
+			}
+			effectiveMIME := firstNonEmpty(rfMedia.MimeType, mimeType)
+			_, _ = db.ExecContext(ctx, `UPDATE message_attachments SET playable_url=?, mime_type=CASE WHEN ?!='' THEN ? ELSE mime_type END WHERE attachment_id=?`, rfMedia.URL, effectiveMIME, effectiveMIME, attID)
+			payload, remoteMIME, err := fetchMetaMedia(ctx, state, rfMedia.URL, effectiveMIME)
+			if err != nil {
+				http.Error(w, "Messenger media download failed", http.StatusBadGateway)
+				return
+			}
+			writeMedia(w, payload, firstNonEmpty(effectiveMIME, remoteMIME))
+			return
+		}
+
+		if isEncrypted != 0 && len(mediaKey) > 0 {
+			waType := waMediaTypeFromString(mediaType)
+			effectiveDirectPath := directPath
+			if effectiveDirectPath == "" && strings.HasPrefix(playableURL, "/") {
+				effectiveDirectPath = playableURL
+			} else if effectiveDirectPath == "" && playableURL != "" {
+				if parsed, err := url.Parse(playableURL); err == nil {
+					effectiveDirectPath = parsed.RequestURI()
+				}
+			}
+
+			state.mu.RLock()
+			waClient := state.waClient
+			fbClient, status, userID := state.client, state.status, state.userID
+			state.mu.RUnlock()
+			if (waClient == nil || !waClient.IsConnected()) && fbClient != nil && status == "connected" && userID > 0 {
+				state.historyMu.Lock()
+				_, _ = getOrRegisterE2EEDevice(ctx, state, fbClient, userID)
+				state.historyMu.Unlock()
+				state.mu.RLock()
+				waClient = state.waClient
+				state.mu.RUnlock()
+			}
+
+			if waClient != nil && effectiveDirectPath != "" {
+				integral := &waMediaTransport.WAMediaTransport_Integral{
+					DirectPath:    &effectiveDirectPath,
+					MediaKey:      mediaKey,
+					FileSHA256:    fileSHA256,
+					FileEncSHA256: fileEncSHA256,
+				}
+				payload, err := waClient.DownloadFB(ctx, integral, waType)
+				if err != nil && (errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith403) || errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) || errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410)) && objectID != "" {
+					if resignedPath, refreshErr := refreshE2EEAttachmentDirectPath(ctx, state, attID, messageID, objectID, firstNonEmpty(serverMediaType, mediaType, "file"), effectiveDirectPath); refreshErr == nil && resignedPath != "" {
+						integral.DirectPath = &resignedPath
+						payload, err = waClient.DownloadFB(ctx, integral, waType)
+					}
+				}
+				if err == nil && len(payload) > 0 {
+					writeMedia(w, payload, mimeType)
+					return
+				}
+			}
+			for _, candidate := range []string{playableURL, previewURL} {
+				if !strings.HasPrefix(candidate, "https://") {
+					continue
+				}
+				encryptedPayload, remoteMIME, err := fetchMetaMedia(ctx, state, candidate, mimeType)
+				if err == nil && len(encryptedPayload) > 0 {
+					if decrypted, decErr := decryptWhatsAppMedia(encryptedPayload, mediaKey, fileSHA256, fileEncSHA256, waType); decErr == nil && len(decrypted) > 0 {
+						writeMedia(w, decrypted, firstNonEmpty(mimeType, remoteMIME))
+						return
+					}
+				}
+			}
+			http.Error(w, "encrypted Messenger media could not be decrypted", http.StatusBadGateway)
+			return
+		}
+
+		// Lightspeed media: proactively refresh if near expiry, otherwise download and refresh once on 401/403/404/410.
+		if isAttachmentURLExpired(urlExpiresAt, time.Now()) {
+			if freshPlayable, freshPreview, refreshErr := refreshLightspeedAttachmentURL(ctx, state, attID, playableURL, previewURL); refreshErr == nil {
+				playableURL = firstNonEmpty(freshPlayable, playableURL)
+				previewURL = firstNonEmpty(freshPreview, previewURL)
+			}
+		}
+
+		downloadFirstCandidate := func(pURL, prevURL string) ([]byte, string, error) {
+			var lastErr error
+			seen := make(map[string]struct{}, 2)
+			for _, candidate := range []string{pURL, prevURL} {
+				if candidate == "" {
+					continue
+				}
+				if _, dup := seen[candidate]; dup {
+					continue
+				}
+				seen[candidate] = struct{}{}
+				payload, remoteMIME, dlErr := fetchMetaMedia(ctx, state, candidate, mimeType)
+				if dlErr == nil && len(payload) > 0 {
+					return payload, remoteMIME, nil
+				}
+				lastErr = dlErr
+			}
+			if lastErr == nil {
+				return nil, "", errors.New("media URL is unavailable")
+			}
+			return nil, "", lastErr
+		}
+
+		if playableURL == "" && previewURL == "" {
+			http.Error(w, "media URL is unavailable", http.StatusNotFound)
+			return
+		}
+		payload, remoteMIME, err := downloadFirstCandidate(playableURL, previewURL)
+		if err != nil && isMediaExpiredHTTPStatus(err) {
+			if freshPlayable, freshPreview, refreshErr := refreshLightspeedAttachmentURL(ctx, state, attID, playableURL, previewURL); refreshErr == nil {
+				payload, remoteMIME, err = downloadFirstCandidate(freshPlayable, freshPreview)
+			}
+		}
 		if err != nil {
 			http.Error(w, "Messenger media download failed", http.StatusBadGateway)
 			return
@@ -679,7 +900,7 @@ func main() {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		defer cancel()
-		payload, mimeType, err := fetchMetaMedia(ctx, state, mediaURL)
+		payload, mimeType, err := fetchMetaMedia(ctx, state, mediaURL, "")
 		if err != nil {
 			http.Error(w, "Messenger media download failed", http.StatusBadGateway)
 			return
@@ -691,49 +912,108 @@ func main() {
 			BeforeMessageID string `json:"beforeMessageID"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
-		if err := json.NewDecoder(r.Body).Decode(&command); err != nil || command.BeforeMessageID == "" {
-			http.Error(w, "beforeMessageID is required", http.StatusBadRequest)
+		if err := json.NewDecoder(r.Body).Decode(&command); err != nil {
+			http.Error(w, "invalid history request", http.StatusBadRequest)
 			return
 		}
 		state.mu.RLock()
-		client, status := state.client, state.status
+		client, status, userID := state.client, state.status, state.userID
 		state.mu.RUnlock()
-		if client == nil || status != "connected" {
+		if client == nil || status != "connected" || userID <= 0 {
 			http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
 			return
 		}
-		threadID, err := strconv.ParseInt(r.PathValue("threadID"), 10, 64)
+		threadIDStr := r.PathValue("threadID")
+		threadID, err := strconv.ParseInt(threadIDStr, 10, 64)
 		if err != nil || threadID <= 0 {
 			http.Error(w, "invalid thread ID", http.StatusBadRequest)
 			return
 		}
 		var timestamp int64
-		if err := db.QueryRowContext(r.Context(), `SELECT timestamp FROM messages WHERE id=? AND thread_id=?`, command.BeforeMessageID, r.PathValue("threadID")).Scan(&timestamp); err != nil {
-			http.Error(w, "history anchor is unavailable", http.StatusNotFound)
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-		response, err := client.ExecuteTasks(ctx, &socket.FetchMessagesTask{ThreadKey: threadID, Direction: 0, ReferenceTimestampMs: timestamp, ReferenceMessageId: command.BeforeMessageID, SyncGroup: 1})
-		if err != nil {
-			http.Error(w, "Messenger history fetch failed", http.StatusBadGateway)
-			return
-		}
-		if err := persistTable(ctx, db, response, state.events); err != nil {
-			http.Error(w, "history fetched but local state could not be updated", http.StatusInternalServerError)
-			return
-		}
-		messageCount := 0
-		if response != nil {
-			messageCount = len(response.LSInsertMessage) + len(response.LSUpsertMessage)
-		}
-		if messageCount == 0 {
-			if _, err := db.ExecContext(r.Context(), `INSERT INTO thread_message_ranges (thread_id, has_more_before, updated_at) VALUES (?, 0, ?) ON CONFLICT(thread_id) DO UPDATE SET has_more_before=0, updated_at=excluded.updated_at`, r.PathValue("threadID"), time.Now().UnixMilli()); err != nil {
-				http.Error(w, "history was empty but its boundary could not be saved", http.StatusInternalServerError)
+		if command.BeforeMessageID != "" {
+			if err := db.QueryRowContext(r.Context(), `SELECT timestamp FROM messages WHERE id=? AND thread_id=?`, command.BeforeMessageID, threadIDStr).Scan(&timestamp); err != nil {
+				http.Error(w, "history anchor is unavailable", http.StatusNotFound)
 				return
 			}
 		}
-		availability, err := readMessageHistoryAvailability(r.Context(), db, r.PathValue("threadID"))
+		var isE2EE, isGroup bool
+		_ = db.QueryRowContext(r.Context(), `SELECT is_e2ee, is_group FROM threads WHERE id=?`, threadIDStr).Scan(&isE2EE, &isGroup)
+		var openThreadIDStr string
+		if hasCutovers, tblErr := tableExistsInDB(r.Context(), db, "thread_cutovers"); tblErr == nil && hasCutovers {
+			_ = db.QueryRowContext(r.Context(), `SELECT open_thread_id FROM thread_cutovers WHERE e2ee_thread_id=?`, threadIDStr).Scan(&openThreadIDStr)
+		}
+		openThreadKey, _ := strconv.ParseInt(openThreadIDStr, 10, 64)
+
+		ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
+		defer cancel()
+
+		messageCount := 0
+		if isE2EE {
+			state.historyMu.Lock()
+			device, devErr := readHistoryDevice(ctx, db, userID)
+			state.historyMu.Unlock()
+			if devErr != nil {
+				http.Error(w, "encrypted history state unavailable", http.StatusInternalServerError)
+				return
+			}
+			if device == nil || device.ID == "" {
+				if openThreadKey > 0 {
+					var exhausted bool
+					messageCount, exhausted, err = executeLightspeedHistoryFetch(ctx, state, client, openThreadKey, timestamp, command.BeforeMessageID, threadID)
+					if err != nil {
+						http.Error(w, "Messenger history fetch failed", http.StatusBadGateway)
+						return
+					}
+					if exhausted {
+						_, _ = db.ExecContext(ctx, `INSERT INTO thread_message_ranges (thread_id, has_more_before, updated_at) VALUES (?, 0, ?) ON CONFLICT(thread_id) DO UPDATE SET has_more_before=0, updated_at=excluded.updated_at`, threadIDStr, time.Now().UnixMilli())
+					}
+				} else {
+					writeJSON(w, map[string]any{"state": "restore_required", "historyState": "restore_required", "hasMoreBefore": false, "messagesFetched": 0})
+					return
+				}
+			} else {
+				var cursor encryptedBackfillCursor
+				var rawCursor string
+				_ = db.QueryRowContext(ctx, `SELECT value FROM backend_meta WHERE key=?`, encryptedBackfillStateKey(userID, threadIDStr)).Scan(&rawCursor)
+				if rawCursor != "" {
+					_ = json.Unmarshal([]byte(rawCursor), &cursor)
+				}
+				hasMoreEncrypted := !cursor.Complete
+				if hasMoreEncrypted || (command.BeforeMessageID == "" && messageCount == 0) {
+					var fetchErr error
+					messageCount, hasMoreEncrypted, fetchErr = fetchEncryptedThreadPage(ctx, state, client, userID, threadIDStr, isGroup, timestamp)
+					if fetchErr != nil {
+						http.Error(w, "Encrypted Messenger history fetch failed", http.StatusBadGateway)
+						return
+					}
+				}
+				if !hasMoreEncrypted && messageCount == 0 && openThreadKey > 0 {
+					var exhausted bool
+					messageCount, exhausted, err = executeLightspeedHistoryFetch(ctx, state, client, openThreadKey, timestamp, command.BeforeMessageID, threadID)
+					if err != nil {
+						http.Error(w, "Messenger history fetch failed", http.StatusBadGateway)
+						return
+					}
+					if exhausted {
+						_, _ = db.ExecContext(ctx, `INSERT INTO thread_message_ranges (thread_id, has_more_before, updated_at) VALUES (?, 0, ?) ON CONFLICT(thread_id) DO UPDATE SET has_more_before=0, updated_at=excluded.updated_at`, threadIDStr, time.Now().UnixMilli())
+					}
+				}
+			}
+		} else {
+			var exhausted bool
+			messageCount, exhausted, err = executeLightspeedHistoryFetch(ctx, state, client, threadID, timestamp, command.BeforeMessageID, 0)
+			if err != nil {
+				http.Error(w, "Messenger history fetch failed", http.StatusBadGateway)
+				return
+			}
+			if exhausted {
+				if _, err := db.ExecContext(r.Context(), `INSERT INTO thread_message_ranges (thread_id, has_more_before, updated_at) VALUES (?, 0, ?) ON CONFLICT(thread_id) DO UPDATE SET has_more_before=0, updated_at=excluded.updated_at`, threadIDStr, time.Now().UnixMilli()); err != nil {
+					http.Error(w, "history was empty but its boundary could not be saved", http.StatusInternalServerError)
+					return
+				}
+			}
+		}
+		availability, err := readMessageHistoryAvailability(r.Context(), db, threadIDStr)
 		if err != nil {
 			http.Error(w, "history loaded but status could not be read", http.StatusInternalServerError)
 			return
@@ -832,9 +1112,11 @@ func main() {
 		state.mu.RLock()
 		client := state.client
 		connectionState := state.status
+		waClient, self, owner := state.waClient, state.userID, state.waClientUserID
 		state.mu.RUnlock()
-		if client == nil || connectionState != "connected" {
-			http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
+		var encrypted, group bool
+		if err := db.QueryRowContext(r.Context(), `SELECT is_e2ee OR EXISTS (SELECT 1 FROM hybrid_thread_mappings hm WHERE hm.wa_thread_jid=threads.id),is_group FROM threads WHERE id=?`, command.ThreadID).Scan(&encrypted, &group); err != nil || self <= 0 {
+			http.Error(w, "thread unavailable", http.StatusBadRequest)
 			return
 		}
 		payloadHash, err := fingerprintOutboxPayload(outboxPayloadFingerprint{
@@ -857,8 +1139,10 @@ func main() {
 			return
 		}
 		if !created {
+			var id string
+			_ = db.QueryRowContext(r.Context(), `SELECT message_id FROM outbox WHERE request_id=?`, command.ClientRequestID).Scan(&id)
 			w.WriteHeader(http.StatusOK)
-			writeJSON(w, map[string]string{"clientRequestID": command.ClientRequestID, "state": currentState})
+			writeJSON(w, map[string]string{"clientRequestID": command.ClientRequestID, "state": currentState, "messageID": id})
 			return
 		}
 		threadID, err := strconv.ParseInt(command.ThreadID, 10, 64)
@@ -874,6 +1158,38 @@ func main() {
 		otid := methods.GenerateEpochID()
 		sendCtx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
+		send := textSend{request: command.ClientRequestID, thread: threadID, self: self, body: command.Body, replyID: command.ReplyToMessageID, otid: otid}
+		ack := sendAck{state: "failed"}
+		defer func() {
+			ctx, done := context.WithTimeout(context.Background(), 5*time.Second)
+			defer done()
+			state.mu.RLock()
+			sameAccount := state.userID == self
+			state.mu.RUnlock()
+			if !sameAccount {
+				http.Error(w, "account changed", http.StatusConflict)
+				return
+			}
+			if err := send.save(ctx, db, ack); err != nil {
+				_, _ = db.ExecContext(context.Background(), `UPDATE outbox SET state='uncertain' WHERE request_id=?`, command.ClientRequestID)
+				ack = sendAck{state: "uncertain"}
+			}
+			if ack.state == "sent" && state.events != nil {
+				state.events.notify()
+			}
+			writeJSON(w, map[string]string{"clientRequestID": command.ClientRequestID, "state": ack.state, "messageID": ack.id, "offlineThreadingID": strconv.FormatInt(otid, 10)})
+		}()
+		if send.replyID != "" {
+			if err := db.QueryRowContext(sendCtx, `SELECT sender_id,body FROM messages WHERE id=? AND thread_id=?`, send.replyID, command.ThreadID).Scan(&send.replySender, &send.replyBody); err != nil || send.replySender <= 0 {
+				return
+			}
+		}
+		if encrypted {
+			if owner == self {
+				ack = send.sendEncrypted(sendCtx, waClient, group)
+			}
+			return
+		}
 		task := &socket.SendMessageTask{
 			ThreadId:         threadID,
 			Otid:             otid,
@@ -883,43 +1199,26 @@ func main() {
 			Text:             command.Body,
 			InitiatingSource: table.FACEBOOK_INBOX,
 		}
-		if command.ReplyToMessageID != "" {
-			var replyThreadID, replySenderID string
-			if err := db.QueryRowContext(sendCtx, `SELECT thread_id, sender_id FROM messages WHERE id=?`, command.ReplyToMessageID).Scan(&replyThreadID, &replySenderID); err != nil || replyThreadID != command.ThreadID {
-				_, _ = db.ExecContext(sendCtx, `UPDATE outbox SET state='failed' WHERE request_id=?`, command.ClientRequestID)
-				http.Error(w, "reply target is not available in this conversation", http.StatusBadRequest)
-				return
-			}
-			senderID, parseErr := strconv.ParseInt(replySenderID, 10, 64)
-			if parseErr != nil {
-				_, _ = db.ExecContext(sendCtx, `UPDATE outbox SET state='failed' WHERE request_id=?`, command.ClientRequestID)
-				http.Error(w, "reply sender ID is invalid", http.StatusBadRequest)
-				return
-			}
-			task.ReplyMetaData = &socket.ReplyMetaData{
-				ReplyMessageId:  command.ReplyToMessageID,
-				ReplySourceType: 1,
-				ReplyType:       0,
-				ReplySender:     senderID,
-			}
+		if send.replyID != "" {
+			task.ReplyMetaData = &socket.ReplyMetaData{ReplyMessageId: send.replyID, ReplySourceType: 1, ReplySender: send.replySender}
 		}
+		if client == nil || connectionState != "connected" {
+			return
+		}
+		if err := client.WaitUntilCanSendMessages(sendCtx, 15*time.Second); err != nil {
+			return
+		}
+		ack.state = "uncertain"
 		response, err := client.ExecuteTasks(sendCtx, task)
 		if err != nil {
-			_, _ = db.ExecContext(context.Background(), `UPDATE outbox SET state='uncertain' WHERE request_id=?`, command.ClientRequestID)
-			http.Error(w, "send result is uncertain; check the conversation before retrying", http.StatusBadGateway)
 			return
 		}
-		if err := persistTable(sendCtx, db, response, state.events); err != nil {
-			_, _ = db.ExecContext(context.Background(), `UPDATE outbox SET state='uncertain' WHERE request_id=?`, command.ClientRequestID)
-			http.Error(w, "Messenger accepted the request but local state could not be updated", http.StatusInternalServerError)
-			return
+		ack = lightspeedAck(response, otid)
+		if response != nil {
+			if err := persistTable(sendCtx, db, response, state.events); err != nil {
+				log.Print("text send: sync table persistence failed")
+			}
 		}
-		if _, err := db.ExecContext(r.Context(), `UPDATE outbox SET state='sent' WHERE request_id=?`, command.ClientRequestID); err != nil {
-			http.Error(w, "message sent but local send status could not be saved", http.StatusInternalServerError)
-			return
-		}
-		w.WriteHeader(http.StatusAccepted)
-		writeJSON(w, map[string]string{"clientRequestID": command.ClientRequestID, "state": "sent", "offlineThreadingID": strconv.FormatInt(otid, 10)})
 	})
 	mux.HandleFunc("POST /v1/messages/media", func(w http.ResponseWriter, r *http.Request) {
 		var command struct {
@@ -1007,6 +1306,35 @@ func main() {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 		defer cancel()
+		var isE2EE, isGroup bool
+		_ = db.QueryRowContext(ctx, `SELECT is_e2ee, is_group FROM threads WHERE id=?`, command.ThreadID).Scan(&isE2EE, &isGroup)
+		attKind := inferAttachmentKind(command.MimeType, "file")
+		imgW, imgH := detectImageDimensions(payload)
+
+		state.mu.RLock()
+		waClient, selfUserID := state.waClient, state.userID
+		state.mu.RUnlock()
+		if isE2EE && waClient != nil {
+			_, _ = db.ExecContext(ctx, `UPDATE outbox SET state='sending' WHERE request_id=?`, command.ClientRequestID)
+			sentMsgID, attID, sendErr := sendE2EEMediaMessage(ctx, db, state.events, waClient, selfUserID, command.ThreadID, isGroup, command.Filename, command.MimeType, attKind, payload, imgW, imgH)
+			if sendErr != nil {
+				_, _ = db.ExecContext(context.Background(), `UPDATE outbox SET state='uncertain' WHERE request_id=?`, command.ClientRequestID)
+				http.Error(w, "encrypted attachment send failed: "+sendErr.Error(), http.StatusBadGateway)
+				return
+			}
+			if _, err := db.ExecContext(ctx, `UPDATE outbox SET state='sent' WHERE request_id=?`, command.ClientRequestID); err != nil {
+				http.Error(w, "attachment sent but local send status could not be saved", http.StatusInternalServerError)
+				return
+			}
+			writeJSON(w, map[string]string{
+				"clientRequestID": command.ClientRequestID,
+				"state":           "sent",
+				"messageID":       sentMsgID,
+				"attachmentID":    attID,
+			})
+			return
+		}
+
 		upload, err := client.GetHTTP().SendMercuryUploadRequest(ctx, threadID, &httpclient.MercuryUploadMedia{Filename: command.Filename, MimeType: command.MimeType, MediaData: payload})
 		if err != nil || upload == nil || upload.Payload.RealMetadata == nil || upload.Payload.RealMetadata.GetFbId() == 0 {
 			_, _ = db.ExecContext(context.Background(), `UPDATE outbox SET state='failed' WHERE request_id=?`, command.ClientRequestID)
@@ -1026,11 +1354,19 @@ func main() {
 			http.Error(w, "attachment sent but local state could not be updated", http.StatusInternalServerError)
 			return
 		}
+		fbIDStr := strconv.FormatInt(upload.Payload.RealMetadata.GetFbId(), 10)
+		sentMsgID := ensureSentLightspeedMediaPersisted(ctx, db, state.events, response, command.ThreadID, selfUserID, otid, fbIDStr, command.Filename, command.MimeType, attKind, payload, imgW, imgH)
 		if _, err := db.ExecContext(ctx, `UPDATE outbox SET state='sent' WHERE request_id=?`, command.ClientRequestID); err != nil {
 			http.Error(w, "attachment sent but local send status could not be saved", http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, map[string]string{"clientRequestID": command.ClientRequestID, "state": "sent", "offlineThreadingID": strconv.FormatInt(otid, 10)})
+		writeJSON(w, map[string]string{
+			"clientRequestID":    command.ClientRequestID,
+			"state":              "sent",
+			"offlineThreadingID": strconv.FormatInt(otid, 10),
+			"messageID":          sentMsgID,
+			"attachmentID":       fbIDStr,
+		})
 	})
 	mux.HandleFunc("POST /v1/reactions", func(w http.ResponseWriter, r *http.Request) {
 		var command struct {
@@ -1146,14 +1482,27 @@ func handleClientEvent(ctx context.Context, state *backendState, sourceClient *m
 	case *messagix.ConnectedEvent, *messagix.ReconnectedEvent:
 		if setMessengerConnectionStatusForClient(state, sourceClient, sourceUserID, "connected") {
 			go startEncryptedHistoryAndRealtime(state, sourceClient, sourceUserID)
+			go hydrateMissingContactsAsync(state)
 		}
 	case *messagix.TransientDisconnectEvent:
 		setMessengerConnectionStatusForClient(state, sourceClient, sourceUserID, "reconnecting")
 	case *messagix.PermanentErrorEvent:
 		setMessengerConnectionStatusForClient(state, sourceClient, sourceUserID, "error")
 	case *table.LSTable:
-		if err := persistTable(ctx, state.db, event.(*table.LSTable), state.events); err != nil {
+		tbl := event.(*table.LSTable)
+		remap := state.backfill.snapshotRemap()
+		if err := persistTableWithRemap(ctx, state.db, tbl, remap, state.events); err != nil {
 			log.Printf("failed to persist Messenger sync table: %v", err)
+		} else {
+			if state.backfill != nil {
+				state.backfill.notifyTable(tbl, func(id int64) int64 {
+					if mapped, ok := remap[id]; ok {
+						return mapped
+					}
+					return id
+				})
+			}
+			go hydrateMissingContactsAsync(state)
 		}
 	}
 }
@@ -1198,10 +1547,180 @@ func writeJSON(w http.ResponseWriter, value any) {
 }
 
 func queryMessagePage(ctx context.Context, db *sql.DB, threadID string, before int64, beforeID string, limit int) (*sql.Rows, error) {
+	baseQuery := `SELECT m.id, m.thread_id, m.sender_id,
+		COALESCE(NULLIF(tp.nickname, ''), NULLIF(c.name, ''), m.sender_id),
+		COALESCE(c.avatar_url, ''),
+		m.body, m.timestamp, m.outgoing, m.send_status,
+		m.reply_to_id,
+		COALESCE(NULLIF(rtp.nickname, ''), NULLIF(rc.name, ''), m.reply_to_sender_id),
+		m.reply_to_snippet
+		FROM messages m
+		LEFT JOIN contacts c ON c.id = m.sender_id
+		LEFT JOIN thread_participants tp ON tp.thread_id = m.thread_id AND tp.contact_id = m.sender_id
+		LEFT JOIN contacts rc ON rc.id = m.reply_to_sender_id
+		LEFT JOIN thread_participants rtp ON rtp.thread_id = m.thread_id AND rtp.contact_id = m.reply_to_sender_id`
 	if beforeID != "" {
-		return db.QueryContext(ctx, `SELECT id, thread_id, sender_id, body, timestamp, outgoing FROM messages WHERE thread_id = ? AND (timestamp < ? OR (timestamp = ? AND id < ?)) ORDER BY timestamp DESC, id DESC LIMIT ?`, threadID, before, before, beforeID, limit)
+		return db.QueryContext(ctx, baseQuery+` WHERE m.thread_id = ? AND (m.timestamp < ? OR (m.timestamp = ? AND m.id < ?)) ORDER BY m.timestamp DESC, m.id DESC LIMIT ?`, threadID, before, before, beforeID, limit)
 	}
-	return db.QueryContext(ctx, `SELECT id, thread_id, sender_id, body, timestamp, outgoing FROM messages WHERE thread_id = ? AND timestamp < ? ORDER BY timestamp DESC, id DESC LIMIT ?`, threadID, before, limit)
+	return db.QueryContext(ctx, baseQuery+` WHERE m.thread_id = ? AND m.timestamp < ? ORDER BY m.timestamp DESC, m.id DESC LIMIT ?`, threadID, before, limit)
+}
+
+func waMediaTypeFromString(mediaType string) whatsmeow.MediaType {
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "video":
+		return whatsmeow.MediaVideo
+	case "audio":
+		return whatsmeow.MediaAudio
+	case "document", "file":
+		return whatsmeow.MediaDocument
+	default:
+		return whatsmeow.MediaImage
+	}
+}
+
+func sendE2EEMediaMessage(ctx context.Context, db *sql.DB, notifier *eventNotifier, waClient *whatsmeow.Client, selfUserID int64, threadID string, isGroup bool, filename, mimeType, attKind string, payload []byte, imgW, imgH int64) (string, string, error) {
+	waMediaType := waMediaTypeFromString(attKind)
+	uploaded, err := waClient.Upload(ctx, payload, waMediaType)
+	if err != nil {
+		return "", "", err
+	}
+	transport := &waMediaTransport.WAMediaTransport{
+		Integral: &waMediaTransport.WAMediaTransport_Integral{
+			FileSHA256:    uploaded.FileSHA256,
+			MediaKey:      uploaded.MediaKey,
+			FileEncSHA256: uploaded.FileEncSHA256,
+			DirectPath:    &uploaded.DirectPath,
+		},
+		Ancillary: &waMediaTransport.WAMediaTransport_Ancillary{
+			FileLength: &uploaded.FileLength,
+			Mimetype:   &mimeType,
+			ObjectID:   &uploaded.ObjectID,
+		},
+	}
+	content := &waConsumerApplication.ConsumerApplication_Content{}
+	switch attKind {
+	case "image":
+		imgMsg := &waConsumerApplication.ConsumerApplication_ImageMessage{}
+		var anc *waMediaTransport.ImageTransport_Ancillary
+		if imgW > 0 && imgH > 0 {
+			w32, h32 := uint32(imgW), uint32(imgH)
+			anc = &waMediaTransport.ImageTransport_Ancillary{Width: &w32, Height: &h32}
+		}
+		if err := imgMsg.Set(&waMediaTransport.ImageTransport{
+			Integral:  &waMediaTransport.ImageTransport_Integral{Transport: transport},
+			Ancillary: anc,
+		}); err != nil {
+			return "", "", err
+		}
+		content.Content = &waConsumerApplication.ConsumerApplication_Content_ImageMessage{ImageMessage: imgMsg}
+	case "video":
+		vidMsg := &waConsumerApplication.ConsumerApplication_VideoMessage{}
+		if err := vidMsg.Set(&waMediaTransport.VideoTransport{
+			Integral: &waMediaTransport.VideoTransport_Integral{Transport: transport},
+		}); err != nil {
+			return "", "", err
+		}
+		content.Content = &waConsumerApplication.ConsumerApplication_Content_VideoMessage{VideoMessage: vidMsg}
+	case "audio":
+		audMsg := &waConsumerApplication.ConsumerApplication_AudioMessage{}
+		if err := audMsg.Set(&waMediaTransport.AudioTransport{
+			Integral: &waMediaTransport.AudioTransport_Integral{Transport: transport},
+		}); err != nil {
+			return "", "", err
+		}
+		content.Content = &waConsumerApplication.ConsumerApplication_Content_AudioMessage{AudioMessage: audMsg}
+	default:
+		docMsg := &waConsumerApplication.ConsumerApplication_DocumentMessage{FileName: proto.String(filename)}
+		if err := docMsg.Set(&waMediaTransport.DocumentTransport{
+			Integral: &waMediaTransport.DocumentTransport_Integral{Transport: transport},
+		}); err != nil {
+			return "", "", err
+		}
+		content.Content = &waConsumerApplication.ConsumerApplication_Content_DocumentMessage{DocumentMessage: docMsg}
+	}
+	consumerApp := &waConsumerApplication.ConsumerApplication{
+		Payload: &waConsumerApplication.ConsumerApplication_Payload{
+			Payload: &waConsumerApplication.ConsumerApplication_Payload_Content{Content: content},
+		},
+	}
+	server := waTypes.MessengerServer
+	if isGroup {
+		server = waTypes.GroupServer
+	}
+	targetJID := waTypes.NewJID(threadID, server)
+	resp, err := waClient.SendFBMessage(ctx, targetJID, consumerApp, nil)
+	if err != nil {
+		return "", "", err
+	}
+	msgID := resp.ID
+	if msgID == "" {
+		msgID = "e2ee_" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	}
+	attID := firstNonEmpty(uploaded.ObjectID, msgID+":0")
+	ts := resp.Timestamp.UnixMilli()
+	if ts <= 0 {
+		ts = time.Now().UnixMilli()
+	}
+	senderID := strconv.FormatInt(selfUserID, 10)
+	tx, txErr := db.BeginTx(ctx, nil)
+	if txErr == nil {
+		defer tx.Rollback()
+		_, _ = tx.ExecContext(ctx, `INSERT INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, send_status) VALUES (?, ?, ?, '', ?, 1, 2) ON CONFLICT(id) DO UPDATE SET outgoing=1, send_status=2`, msgID, threadID, senderID, ts)
+		_, _ = tx.ExecContext(ctx, `INSERT INTO message_attachments (attachment_id, message_id, filename, mime_type, attachment_kind, playable_url, preview_width, preview_height, file_size, media_key, file_sha256, file_enc_sha256, direct_path, media_type, object_id, server_media_type, is_encrypted, local_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT(attachment_id) DO UPDATE SET message_id=excluded.message_id, local_data=excluded.local_data`,
+			attID, msgID, filename, mimeType, attKind, uploaded.URL, imgW, imgH, int64(len(payload)), uploaded.MediaKey, uploaded.FileSHA256, uploaded.FileEncSHA256, uploaded.DirectPath, string(waMediaType), uploaded.ObjectID, attKind, payload)
+		_, _ = tx.ExecContext(ctx, `UPDATE threads SET snippet='[Attachment]', updated_at=MAX(updated_at, ?) WHERE id=?`, ts, threadID)
+		_, _ = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID)
+		if err := tx.Commit(); err == nil && notifier != nil {
+			notifier.notify()
+		}
+	}
+	return msgID, attID, nil
+}
+
+func ensureSentLightspeedMediaPersisted(ctx context.Context, db *sql.DB, notifier *eventNotifier, response *table.LSTable, threadID string, selfUserID, otid int64, fbIDStr, filename, mimeType, attKind string, payload []byte, imgW, imgH int64) string {
+	var sentMsgID string
+	if response != nil {
+		for _, m := range response.LSInsertMessage {
+			if m.MessageId != "" {
+				sentMsgID = m.MessageId
+				break
+			}
+		}
+		if sentMsgID == "" {
+			for _, m := range response.LSUpsertMessage {
+				if m.MessageId != "" {
+					sentMsgID = m.MessageId
+					break
+				}
+			}
+		}
+		if sentMsgID == "" {
+			for _, m := range response.LSDeleteThenInsertMessage {
+				if m.MessageId != "" {
+					sentMsgID = m.MessageId
+					break
+				}
+			}
+		}
+	}
+	if sentMsgID == "" {
+		sentMsgID = "sent_" + strconv.FormatInt(otid, 10)
+	}
+	ts := time.Now().UnixMilli()
+	senderID := strconv.FormatInt(selfUserID, 10)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return sentMsgID
+	}
+	defer tx.Rollback()
+	_, _ = tx.ExecContext(ctx, `INSERT OR IGNORE INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, send_status) VALUES (?, ?, ?, '', ?, 1, 2)`, sentMsgID, threadID, senderID, ts)
+	_, _ = tx.ExecContext(ctx, `INSERT INTO message_attachments (attachment_id, message_id, filename, mime_type, attachment_kind, preview_width, preview_height, file_size, local_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(attachment_id) DO UPDATE SET message_id=CASE WHEN message_attachments.message_id='' THEN excluded.message_id ELSE message_attachments.message_id END, attachment_kind=CASE WHEN message_attachments.attachment_kind='' THEN excluded.attachment_kind ELSE message_attachments.attachment_kind END, preview_width=CASE WHEN message_attachments.preview_width=0 THEN excluded.preview_width ELSE message_attachments.preview_width END, preview_height=CASE WHEN message_attachments.preview_height=0 THEN excluded.preview_height ELSE message_attachments.preview_height END, local_data=CASE WHEN message_attachments.playable_url='' AND message_attachments.preview_url='' THEN excluded.local_data ELSE message_attachments.local_data END`,
+		fbIDStr, sentMsgID, filename, mimeType, attKind, imgW, imgH, int64(len(payload)), payload)
+	_, _ = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID)
+	if err := tx.Commit(); err == nil && notifier != nil {
+		notifier.notify()
+	}
+	return sentMsgID
 }
 
 func prepareAccount(ctx context.Context, db *sql.DB, userID string) error {
@@ -1216,7 +1735,7 @@ func prepareAccount(ctx context.Context, db *sql.DB, userID string) error {
 		return err
 	}
 	if current != userID {
-		for _, statement := range []string{`DELETE FROM message_attachments`, `DELETE FROM thread_message_ranges`, `DELETE FROM thread_participants`, `DELETE FROM contacts`, `DELETE FROM threads`, `DELETE FROM outbox`} {
+		for _, statement := range []string{`DELETE FROM message_attachments`, `DELETE FROM thread_message_ranges`, `DELETE FROM thread_read_receipts`, `DELETE FROM thread_participants`, `DELETE FROM contacts`, `DELETE FROM threads`, `DELETE FROM outbox`} {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
 				return err
 			}
@@ -1242,7 +1761,7 @@ func hasCredentialFields(step *bridgev2.LoginStep) bool {
 
 func allowedMediaHost(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	for _, domain := range []string{"fbcdn.net", "fbsbx.com", "facebook.com", "messenger.com", "cdninstagram.com", "instagram.com"} {
+	for _, domain := range []string{"fbcdn.net", "fbsbx.com", "facebook.com", "messenger.com", "cdninstagram.com", "instagram.com", "whatsapp.net", "whatsapp.com"} {
 		if host == domain || strings.HasSuffix(host, "."+domain) {
 			return true
 		}
@@ -1256,50 +1775,6 @@ func validateMetaMediaURL(raw string) (*url.URL, error) {
 		return nil, errors.New("media URL is not an allowed HTTPS Meta URL")
 	}
 	return parsed, nil
-}
-
-func fetchMetaMedia(ctx context.Context, state *backendState, rawURL string) ([]byte, string, error) {
-	parsedURL, err := validateMetaMediaURL(rawURL)
-	if err != nil {
-		return nil, "", err
-	}
-	state.mu.RLock()
-	client, status := state.client, state.status
-	state.mu.RUnlock()
-	if client == nil || status != "connected" {
-		return nil, "", errors.New("Messenger is not connected")
-	}
-	headers := make(http.Header)
-	headers.Set("Accept", "*/*")
-	for redirectCount := 0; redirectCount <= 5; redirectCount++ {
-		response, payload, requestErr := client.GetHTTP().MakeRequestOnceNoRedirect(ctx, parsedURL.String(), http.MethodGet, headers, nil, types.NONE)
-		if response != nil {
-			client.GetCookies().UpdateFromResponse(response)
-		}
-		if requestErr != nil || response == nil {
-			return nil, "", errors.New("Messenger media download failed")
-		}
-		if response.StatusCode >= 300 && response.StatusCode < 400 {
-			if redirectCount == 5 {
-				return nil, "", errors.New("Messenger media redirected too many times")
-			}
-			location, parseErr := url.Parse(response.Header.Get("Location"))
-			if parseErr != nil || response.Header.Get("Location") == "" {
-				return nil, "", errors.New("Messenger media redirect is invalid")
-			}
-			parsedURL = parsedURL.ResolveReference(location)
-			parsedURL, err = validateMetaMediaURL(parsedURL.String())
-			if err != nil {
-				return nil, "", err
-			}
-			continue
-		}
-		if response.StatusCode < 200 || response.StatusCode >= 300 {
-			return nil, "", errors.New("Messenger media download failed")
-		}
-		return payload, response.Header.Get("Content-Type"), nil
-	}
-	return nil, "", errors.New("Messenger media download failed")
 }
 
 func writeMedia(w http.ResponseWriter, payload []byte, mimeType string) {
@@ -1320,4 +1795,78 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func (s *backendState) recordDiagnosticError(stage string, err error) {
+	if err == nil {
+		return
+	}
+	log.Printf("%s: %v", stage, err)
+	if s == nil {
+		return
+	}
+	entry := time.Now().Format(time.RFC3339) + " | " + stage + " | " + err.Error()
+	s.diagMu.Lock()
+	s.recentErrors = append(s.recentErrors, entry)
+	if len(s.recentErrors) > 20 {
+		s.recentErrors = s.recentErrors[len(s.recentErrors)-20:]
+	}
+	s.diagMu.Unlock()
+}
+
+func registerDiagnosticsRoute(mux *http.ServeMux, state *backendState) {
+	mux.HandleFunc("GET /v1/diagnostics", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		var totalThreads, e2eeThreads, emptyTitleThreads, emptySnippetThreads, zeroMessageE2EEThreads int
+		var contactsCount, hybridMappingsCount, cutoversCount int
+		_ = state.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM threads`).Scan(&totalThreads)
+		_ = state.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM threads WHERE is_e2ee=1`).Scan(&e2eeThreads)
+		_ = state.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM threads WHERE title=''`).Scan(&emptyTitleThreads)
+		_ = state.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM threads WHERE snippet=''`).Scan(&emptySnippetThreads)
+		_ = state.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM threads t WHERE t.is_e2ee=1 AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id=t.id)`).Scan(&zeroMessageE2EEThreads)
+		_ = state.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM contacts`).Scan(&contactsCount)
+		if hasHybrid, _ := tableExistsInDB(ctx, state.db, "hybrid_thread_mappings"); hasHybrid {
+			_ = state.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM hybrid_thread_mappings`).Scan(&hybridMappingsCount)
+		}
+		if hasCutovers, _ := tableExistsInDB(ctx, state.db, "thread_cutovers"); hasCutovers {
+			_ = state.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM thread_cutovers`).Scan(&cutoversCount)
+		}
+		state.mu.RLock()
+		userID := state.userID
+		status := state.status
+		waConnected := state.waClient != nil && state.waClient.IsConnected()
+		state.mu.RUnlock()
+
+		historyEnrolled := false
+		backfillState := "unknown"
+		if userID > 0 {
+			if dev, err := readHistoryDevice(ctx, state.db, userID); err == nil && dev != nil && dev.ID != "" {
+				historyEnrolled = true
+			}
+			backfillState, _ = encryptedBackfillState(ctx, state.db, userID)
+		}
+		state.diagMu.Lock()
+		recentErrs := append([]string(nil), state.recentErrors...)
+		state.diagMu.Unlock()
+		if recentErrs == nil {
+			recentErrs = []string{}
+		}
+
+		writeJSON(w, map[string]any{
+			"connectionStatus":       status,
+			"totalThreads":           totalThreads,
+			"e2eeThreads":            e2eeThreads,
+			"emptyTitleThreads":      emptyTitleThreads,
+			"emptySnippetThreads":    emptySnippetThreads,
+			"zeroMessageE2EEThreads": zeroMessageE2EEThreads,
+			"contactsCount":          contactsCount,
+			"hybridMappingsCount":    hybridMappingsCount,
+			"cutoversCount":          cutoversCount,
+			"waConnected":            waConnected,
+			"historyDeviceEnrolled":  historyEnrolled,
+			"e2eeBackfillState":      backfillState,
+			"threadBackfill":         readThreadBackfillSnapshot(ctx, state),
+			"recentErrors":           recentErrs,
+		})
+	})
 }

@@ -109,6 +109,10 @@ func persistLocalMuteState(ctx context.Context, db *sql.DB, notifier *eventNotif
 }
 
 func persistTable(ctx context.Context, db *sql.DB, batch *table.LSTable, notifiers ...*eventNotifier) error {
+	return persistTableWithRemap(ctx, db, batch, nil, notifiers...)
+}
+
+func persistTableWithRemap(ctx context.Context, db *sql.DB, batch *table.LSTable, extraRemap map[int64]int64, notifiers ...*eventNotifier) error {
 	if batch == nil {
 		return nil
 	}
@@ -121,6 +125,7 @@ func persistTable(ctx context.Context, db *sql.DB, batch *table.LSTable, notifie
 		return err
 	}
 	touchedThreads := make(map[string]struct{})
+	typingTouchedThreads := make(map[string]struct{})
 	var selfUserID int64
 	var storedUserID string
 	if err := tx.QueryRowContext(ctx, `SELECT value FROM backend_meta WHERE key='messenger_user_id'`).Scan(&storedUserID); err == nil {
@@ -129,15 +134,73 @@ func persistTable(ctx context.Context, db *sql.DB, batch *table.LSTable, notifie
 		return err
 	}
 
-	waThreadMap := make(map[int64]int64, len(batch.LSVerifyHybridThreadExists)+len(batch.LSUpdateThreadAuthorityAndMappingWithOTIDFromJID))
+	hasHybridTable := txTableExists(ctx, tx, "hybrid_thread_mappings")
+	hasCutoverTable := txTableExists(ctx, tx, "thread_cutovers")
+
+	waThreadMap := make(map[int64]int64, len(batch.LSVerifyHybridThreadExists)+len(batch.LSUpdateThreadAuthorityAndMappingWithOTIDFromJID)+len(extraRemap))
+	if hasHybridTable {
+		rows, qErr := tx.QueryContext(ctx, `SELECT fb_thread_key, wa_thread_jid FROM hybrid_thread_mappings`)
+		if qErr != nil {
+			return qErr
+		}
+		for rows.Next() {
+			var fbStr, waStr string
+			if scanErr := rows.Scan(&fbStr, &waStr); scanErr != nil {
+				_ = rows.Close()
+				return scanErr
+			}
+			fbID, fbErr := strconv.ParseInt(fbStr, 10, 64)
+			waID, waErr := strconv.ParseInt(waStr, 10, 64)
+			if fbErr == nil && waErr == nil && fbID != 0 && waID != 0 {
+				waThreadMap[fbID] = waID
+			}
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			_ = rows.Close()
+			return rowsErr
+		}
+		if closeErr := rows.Close(); closeErr != nil {
+			return closeErr
+		}
+	}
+	for k, v := range extraRemap {
+		if k != 0 && v != 0 {
+			waThreadMap[k] = v
+		}
+	}
+	nowMS := time.Now().UnixMilli()
 	for _, mapping := range batch.LSUpdateThreadAuthorityAndMappingWithOTIDFromJID {
 		if mapping.ThreadKey != 0 && mapping.ThreadJID != 0 {
 			waThreadMap[mapping.ThreadKey] = mapping.ThreadJID
+			if hasHybridTable {
+				if _, err = tx.ExecContext(ctx, `INSERT INTO hybrid_thread_mappings (fb_thread_key, wa_thread_jid, thread_type, updated_at) VALUES (?, ?, 0, ?) ON CONFLICT(fb_thread_key) DO UPDATE SET wa_thread_jid=excluded.wa_thread_jid, updated_at=excluded.updated_at`,
+					strconv.FormatInt(mapping.ThreadKey, 10), strconv.FormatInt(mapping.ThreadJID, 10), nowMS); err != nil {
+					return err
+				}
+			}
 		}
 	}
+	isOneToOneHybrid := make(map[int64]bool, len(batch.LSVerifyHybridThreadExists))
 	for _, mapping := range batch.LSVerifyHybridThreadExists {
 		if mapping.ThreadKey != 0 && mapping.ThreadJID != 0 {
 			waThreadMap[mapping.ThreadKey] = mapping.ThreadJID
+			isOneToOneHybrid[mapping.ThreadKey] = !mapping.IsGroupThread || mapping.ThreadType.IsOneToOne()
+			if hasHybridTable {
+				if _, err = tx.ExecContext(ctx, `INSERT INTO hybrid_thread_mappings (fb_thread_key, wa_thread_jid, thread_type, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(fb_thread_key) DO UPDATE SET wa_thread_jid=excluded.wa_thread_jid, thread_type=CASE WHEN excluded.thread_type!=0 THEN excluded.thread_type ELSE hybrid_thread_mappings.thread_type END, updated_at=excluded.updated_at`,
+					strconv.FormatInt(mapping.ThreadKey, 10), strconv.FormatInt(mapping.ThreadJID, 10), int64(mapping.ThreadType), nowMS); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if hasCutoverTable {
+		for _, cutover := range batch.LSCreateOpenToE2EEThreadLink {
+			if cutover.OpenThreadID != 0 && cutover.ArmadilloThreadID != 0 {
+				if _, err = tx.ExecContext(ctx, `INSERT INTO thread_cutovers (e2ee_thread_id, open_thread_id, show_open_history, timestamp_ms) VALUES (?, ?, ?, ?) ON CONFLICT(e2ee_thread_id) DO UPDATE SET open_thread_id=excluded.open_thread_id, show_open_history=excluded.show_open_history, timestamp_ms=MAX(thread_cutovers.timestamp_ms, excluded.timestamp_ms)`,
+					strconv.FormatInt(cutover.ArmadilloThreadID, 10), strconv.FormatInt(cutover.OpenThreadID, 10), cutover.ShowOpenMessageHistory, cutover.TimestampMS); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	mapThreadKey := func(fbKey int64) int64 {
@@ -146,27 +209,97 @@ func persistTable(ctx context.Context, db *sql.DB, batch *table.LSTable, notifie
 		}
 		return fbKey
 	}
+	type preservedThreadMeta struct {
+		title     string
+		avatarURL string
+		snippet   string
+	}
+	preservedByWA := make(map[int64]preservedThreadMeta)
+	hasContactsForMigrate := txTableExists(ctx, tx, "contacts")
+	hasParticipantsForMigrate := txTableExists(ctx, tx, "thread_participants")
 	for fbKey, waKey := range waThreadMap {
-		if fbKey != waKey {
-			if _, err = tx.ExecContext(ctx, `DELETE FROM threads WHERE id=?`, strconv.FormatInt(fbKey, 10)); err != nil {
-				return err
+		if fbKey == waKey {
+			continue
+		}
+		if _, isExplicitExtra := extraRemap[fbKey]; isExplicitExtra {
+			continue
+		}
+		fbStr := strconv.FormatInt(fbKey, 10)
+		waStr := strconv.FormatInt(waKey, 10)
+		var oldTitle, oldAvatar, oldSnippet string
+		if hasContactsForMigrate {
+			_ = tx.QueryRowContext(ctx, `SELECT title, avatar_url, snippet FROM threads WHERE id=?`, fbStr).Scan(&oldTitle, &oldAvatar, &oldSnippet)
+		} else {
+			_ = tx.QueryRowContext(ctx, `SELECT title, snippet FROM threads WHERE id=?`, fbStr).Scan(&oldTitle, &oldSnippet)
+		}
+		if oldTitle != "" || oldAvatar != "" || oldSnippet != "" {
+			preservedByWA[waKey] = preservedThreadMeta{title: oldTitle, avatarURL: oldAvatar, snippet: oldSnippet}
+		}
+		if hasParticipantsForMigrate {
+			_, _ = tx.ExecContext(ctx, `UPDATE OR IGNORE thread_participants SET thread_id=? WHERE thread_id=?`, waStr, fbStr)
+			_, _ = tx.ExecContext(ctx, `DELETE FROM thread_participants WHERE thread_id=?`, fbStr)
+			isOneToOne, knownType := isOneToOneHybrid[fbKey]
+			if !knownType {
+				var isGroupInt int
+				if scanErr := tx.QueryRowContext(ctx, `SELECT is_group FROM threads WHERE id IN (?, ?) LIMIT 1`, fbStr, waStr).Scan(&isGroupInt); scanErr == nil {
+					isOneToOne = isGroupInt == 0
+					knownType = true
+				}
+			}
+			if (isOneToOne || !knownType) && fbKey > 0 {
+				_, _ = tx.ExecContext(ctx, `INSERT OR IGNORE INTO thread_participants (thread_id, contact_id, nickname) VALUES (?, ?, '')`, waStr, fbStr)
 			}
 		}
+		_, _ = tx.ExecContext(ctx, `UPDATE OR IGNORE messages SET thread_id=? WHERE thread_id=?`, waStr, fbStr)
+		if _, err = tx.ExecContext(ctx, `DELETE FROM threads WHERE id=?`, fbStr); err != nil {
+			return err
+		}
+		touchedThreads[waStr] = struct{}{}
 	}
 
 	for _, thread := range batch.LSDeleteThenInsertThread {
 		threadKey := mapThreadKey(thread.ThreadKey)
 		touchedThreads[strconv.FormatInt(threadKey, 10)] = struct{}{}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO threads (id, title, snippet, updated_at, unread, folder, last_read_at, is_group, is_e2ee) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title=CASE WHEN excluded.title='' THEN threads.title ELSE excluded.title END, snippet=CASE WHEN excluded.snippet='' THEN threads.snippet ELSE excluded.snippet END, updated_at=MAX(threads.updated_at, excluded.updated_at), unread=excluded.unread, folder=excluded.folder, last_read_at=excluded.last_read_at, is_group=excluded.is_group, is_e2ee=excluded.is_e2ee`,
-			strconv.FormatInt(threadKey, 10), thread.ThreadName, thread.Snippet, thread.LastActivityTimestampMs, thread.UnreadMessageCount > 0, normalizeFolder(thread.FolderName), thread.LastReadWatermarkTimestampMs, !thread.ThreadType.IsOneToOne(), thread.ThreadType.IsWhatsApp()); err != nil {
+		avatarURL := avatarURLForDisplay(strings.TrimSpace(thread.ThreadPictureUrl), strings.TrimSpace(thread.ThreadPictureUrlFallback))
+		if _, err = tx.ExecContext(ctx, `INSERT INTO threads (id, title, snippet, avatar_url, updated_at, unread, folder, last_read_at, is_group, is_e2ee) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title=CASE WHEN excluded.title='' THEN threads.title ELSE excluded.title END, snippet=CASE WHEN excluded.snippet='' THEN threads.snippet ELSE excluded.snippet END, avatar_url=CASE WHEN excluded.avatar_url='' THEN threads.avatar_url ELSE excluded.avatar_url END, updated_at=MAX(threads.updated_at, excluded.updated_at), unread=excluded.unread, folder=excluded.folder, last_read_at=excluded.last_read_at, is_group=excluded.is_group, is_e2ee=excluded.is_e2ee`,
+			strconv.FormatInt(threadKey, 10), thread.ThreadName, thread.Snippet, avatarURL, thread.LastActivityTimestampMs, thread.UnreadMessageCount > 0, normalizeFolder(thread.FolderName), thread.LastReadWatermarkTimestampMs, !thread.ThreadType.IsOneToOne(), thread.ThreadType.IsWhatsApp()); err != nil {
 			return err
 		}
 	}
 	for _, thread := range batch.LSUpdateOrInsertThread {
 		threadKey := mapThreadKey(thread.ThreadKey)
 		touchedThreads[strconv.FormatInt(threadKey, 10)] = struct{}{}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO threads (id, title, snippet, updated_at, unread, folder, last_read_at, is_group, is_e2ee) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title=CASE WHEN excluded.title='' THEN threads.title ELSE excluded.title END, snippet=CASE WHEN excluded.snippet='' THEN threads.snippet ELSE excluded.snippet END, updated_at=MAX(threads.updated_at, excluded.updated_at), folder=excluded.folder, last_read_at=MAX(threads.last_read_at, excluded.last_read_at), is_group=excluded.is_group, is_e2ee=excluded.is_e2ee`,
-			strconv.FormatInt(threadKey, 10), thread.ThreadName, thread.Snippet, thread.LastActivityTimestampMs, normalizeFolder(thread.FolderName), thread.LastReadWatermarkTimestampMs, !thread.ThreadType.IsOneToOne(), thread.ThreadType.IsWhatsApp()); err != nil {
+		avatarURL := avatarURLForDisplay(strings.TrimSpace(thread.ThreadPictureUrl), strings.TrimSpace(thread.ThreadPictureUrlFallback))
+		if _, err = tx.ExecContext(ctx, `INSERT INTO threads (id, title, snippet, avatar_url, updated_at, unread, folder, last_read_at, is_group, is_e2ee) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title=CASE WHEN excluded.title='' THEN threads.title ELSE excluded.title END, snippet=CASE WHEN excluded.snippet='' THEN threads.snippet ELSE excluded.snippet END, avatar_url=CASE WHEN excluded.avatar_url='' THEN threads.avatar_url ELSE excluded.avatar_url END, updated_at=MAX(threads.updated_at, excluded.updated_at), folder=excluded.folder, last_read_at=MAX(threads.last_read_at, excluded.last_read_at), is_group=excluded.is_group, is_e2ee=excluded.is_e2ee`,
+			strconv.FormatInt(threadKey, 10), thread.ThreadName, thread.Snippet, avatarURL, thread.LastActivityTimestampMs, normalizeFolder(thread.FolderName), thread.LastReadWatermarkTimestampMs, !thread.ThreadType.IsOneToOne(), thread.ThreadType.IsWhatsApp()); err != nil {
+			return err
+		}
+	}
+	for _, img := range batch.LSSetThreadImageURL {
+		if img.ThreadKey == 0 {
+			continue
+		}
+		avatarURL := avatarURLForDisplay(strings.TrimSpace(img.ImageURL), strings.TrimSpace(img.ImageFallbackURL))
+		if avatarURL == "" {
+			continue
+		}
+		threadID := strconv.FormatInt(mapThreadKey(img.ThreadKey), 10)
+		touchedThreads[threadID] = struct{}{}
+		if _, err = tx.ExecContext(ctx, `UPDATE threads SET avatar_url=? WHERE id=?`, avatarURL, threadID); err != nil {
+			return err
+		}
+	}
+	for _, rename := range batch.LSSyncUpdateThreadName {
+		if rename.ThreadKey == 0 {
+			continue
+		}
+		name := firstNonEmpty(strings.TrimSpace(rename.ThreadName), strings.TrimSpace(rename.ThreadName1))
+		if name == "" {
+			continue
+		}
+		threadID := strconv.FormatInt(mapThreadKey(rename.ThreadKey), 10)
+		touchedThreads[threadID] = struct{}{}
+		if _, err = tx.ExecContext(ctx, `UPDATE threads SET title=? WHERE id=?`, name, threadID); err != nil {
 			return err
 		}
 	}
@@ -188,13 +321,19 @@ func persistTable(ctx context.Context, db *sql.DB, batch *table.LSTable, notifie
 		}
 	}
 	for _, receipt := range batch.LSUpdateReadReceipt {
-		if selfUserID == 0 || receipt.ContactId != selfUserID {
+		if receipt.ThreadKey == 0 || receipt.ContactId == 0 {
 			continue
 		}
 		threadID := strconv.FormatInt(mapThreadKey(receipt.ThreadKey), 10)
 		touchedThreads[threadID] = struct{}{}
-		if _, err = tx.ExecContext(ctx, `UPDATE threads SET unread=0, last_read_at=MAX(last_read_at, ?) WHERE id=?`, receipt.ReadWatermarkTimestampMs, threadID); err != nil {
-			return err
+		if selfUserID != 0 && receipt.ContactId == selfUserID {
+			if _, err = tx.ExecContext(ctx, `UPDATE threads SET unread=0, last_read_at=MAX(last_read_at, ?) WHERE id=?`, receipt.ReadWatermarkTimestampMs, threadID); err != nil {
+				return err
+			}
+		} else if receipt.ReadWatermarkTimestampMs > 0 {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO thread_read_receipts (thread_id, contact_id, read_at) VALUES (?, ?, ?) ON CONFLICT(thread_id, contact_id) DO UPDATE SET read_at=MAX(thread_read_receipts.read_at, excluded.read_at)`, threadID, strconv.FormatInt(receipt.ContactId, 10), receipt.ReadWatermarkTimestampMs); err != nil {
+				return err
+			}
 		}
 	}
 	for _, typing := range batch.LSUpdateTypingIndicator {
@@ -202,7 +341,7 @@ func persistTable(ctx context.Context, db *sql.DB, batch *table.LSTable, notifie
 			continue
 		}
 		threadID := strconv.FormatInt(mapThreadKey(typing.ThreadKey), 10)
-		touchedThreads[threadID] = struct{}{}
+		typingTouchedThreads[threadID] = struct{}{}
 		if typing.IsTyping {
 			_, err = tx.ExecContext(ctx, `INSERT INTO typing_indicators (thread_id, sender_id, expires_at) VALUES (?, ?, ?) ON CONFLICT(thread_id, sender_id) DO UPDATE SET expires_at=excluded.expires_at`, threadID, strconv.FormatInt(typing.SenderId, 10), time.Now().Add(8*time.Second).UnixMilli())
 		} else {
@@ -231,14 +370,21 @@ func persistTable(ctx context.Context, db *sql.DB, batch *table.LSTable, notifie
 	for _, message := range batch.LSInsertMessage {
 		threadKey := mapThreadKey(message.ThreadKey)
 		touchedThreads[strconv.FormatInt(threadKey, 10)] = struct{}{}
-		if err = persistMessage(ctx, tx, message.MessageId, threadKey, message.SenderId, message.Text, message.TimestampMs, message.SendStatus, selfUserID); err != nil {
+		if err = persistMessageWithReply(ctx, tx, message.MessageId, threadKey, message.SenderId, message.Text, message.TimestampMs, message.SendStatus, selfUserID, message.ReplySourceId, message.ReplyToUserId, firstNonEmpty(message.ReplyMessageText, message.ReplySnippet)); err != nil {
 			return err
 		}
 	}
 	for _, message := range batch.LSUpsertMessage {
 		threadKey := mapThreadKey(message.ThreadKey)
 		touchedThreads[strconv.FormatInt(threadKey, 10)] = struct{}{}
-		if err = persistMessage(ctx, tx, message.MessageId, threadKey, message.SenderId, message.Text, message.TimestampMs, message.SendStatus, selfUserID); err != nil {
+		if err = persistMessageWithReply(ctx, tx, message.MessageId, threadKey, message.SenderId, message.Text, message.TimestampMs, message.SendStatus, selfUserID, message.ReplySourceId, message.ReplyToUserId, firstNonEmpty(message.ReplyMessageText, message.ReplySnippet)); err != nil {
+			return err
+		}
+	}
+	for _, message := range batch.LSDeleteThenInsertMessage {
+		threadKey := mapThreadKey(message.ThreadKey)
+		touchedThreads[strconv.FormatInt(threadKey, 10)] = struct{}{}
+		if err = persistMessageWithReply(ctx, tx, message.MessageId, threadKey, message.SenderId, message.Text, message.TimestampMs, message.SendStatus, selfUserID, message.ReplySourceId, message.ReplyToUserId, firstNonEmpty(message.ReplyMessageText, message.ReplySnippet)); err != nil {
 			return err
 		}
 	}
@@ -254,20 +400,97 @@ func persistTable(ctx context.Context, db *sql.DB, batch *table.LSTable, notifie
 		if attachment.AttachmentFbid == "" || attachment.MessageId == "" {
 			continue
 		}
-		mimeType := attachment.PlayableUrlMimeType
-		if mimeType == "" {
-			mimeType = attachment.AttachmentMimeType
-		}
-		playableURL := attachment.PlayableUrl
-		if playableURL == "" {
-			playableURL = attachment.PlayableUrlFallback
-		}
-		previewURL := attachment.PreviewUrl
-		if previewURL == "" {
-			previewURL = attachment.PreviewUrlFallback
-		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO message_attachments (attachment_id, message_id, filename, mime_type, playable_url, preview_url, preview_width, preview_height) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(attachment_id) DO UPDATE SET message_id=excluded.message_id, filename=excluded.filename, mime_type=excluded.mime_type, playable_url=excluded.playable_url, preview_url=excluded.preview_url, preview_width=excluded.preview_width, preview_height=excluded.preview_height`, attachment.AttachmentFbid, attachment.MessageId, attachment.Filename, mimeType, playableURL, previewURL, attachment.PreviewWidth, attachment.PreviewHeight); err != nil {
+		mimeType := firstNonEmpty(attachment.PlayableUrlMimeType, attachment.AttachmentMimeType, attachment.PreviewUrlMimeType, attachment.ImageUrlMimeType)
+		playableURL := firstNonEmpty(attachment.PlayableUrl, attachment.PlayableUrlFallback)
+		previewURL := firstNonEmpty(attachment.PreviewUrl, attachment.PreviewUrlFallback)
+		kind := inferKindFromAttachmentType(attachment.AttachmentType, mimeType, "")
+		if err = persistLightspeedAttachment(ctx, tx, attachment.AttachmentFbid, attachment.MessageId, attachment.Filename, mimeType, kind, playableURL, previewURL, attachment.PreviewWidth, attachment.PreviewHeight, attachment.Filesize, attachment.PlayableDurationMs, max(attachment.PlayableUrlExpirationTimestampMs, attachment.PreviewUrlExpirationTimestampMs)); err != nil {
 			return err
+		}
+		if err = touchMessageThread(ctx, tx, touchedThreads, attachment.MessageId); err != nil {
+			return err
+		}
+	}
+	for _, attachment := range batch.LSInsertBlobAttachment {
+		if attachment.AttachmentFbid == "" || attachment.MessageId == "" {
+			continue
+		}
+		mimeType := firstNonEmpty(attachment.PlayableUrlMimeType, attachment.AttachmentMimeType, attachment.PreviewUrlMimeType)
+		playableURL := firstNonEmpty(attachment.PlayableUrl, attachment.PlayableUrlFallback, attachment.PreviewUrlLarge)
+		previewURL := firstNonEmpty(attachment.PreviewUrl, attachment.PreviewUrlFallback, attachment.PreviewUrlLarge)
+		kind := inferKindFromAttachmentType(attachment.AttachmentType, mimeType, "")
+		if err = persistLightspeedAttachment(ctx, tx, attachment.AttachmentFbid, attachment.MessageId, attachment.Filename, mimeType, kind, playableURL, previewURL, attachment.PreviewWidth, attachment.PreviewHeight, attachment.Filesize, attachment.PlayableDurationMs, max(attachment.PlayableUrlExpirationTimestampMs, attachment.PreviewUrlExpirationTimestampMs)); err != nil {
+			return err
+		}
+		if err = touchMessageThread(ctx, tx, touchedThreads, attachment.MessageId); err != nil {
+			return err
+		}
+	}
+	for _, item := range batch.LSInsertAttachmentItem {
+		if item.AttachmentFbid == "" || item.MessageId == "" {
+			continue
+		}
+		mimeType := firstNonEmpty(item.PlayableUrlMimeType, item.PreviewUrlMimeType)
+		playableURL := firstNonEmpty(item.PlayableUrl, item.PlayableUrlFallback, item.ImageUrl)
+		previewURL := firstNonEmpty(item.PreviewUrl, item.PreviewUrlFallback, item.ImageUrl)
+		if playableURL == "" && previewURL == "" {
+			continue
+		}
+		kind := inferAttachmentKind(mimeType, "image")
+		title := firstNonEmpty(item.TitleText, item.SubtitleText)
+		attID := item.AttachmentFbid
+		if item.AttachmentIndex > 0 {
+			attID = attID + ":" + strconv.FormatInt(item.AttachmentIndex, 10)
+		}
+		if err = persistLightspeedAttachment(ctx, tx, attID, item.MessageId, title, mimeType, kind, playableURL, previewURL, item.PreviewWidth, item.PreviewHeight, 0, 0, max(item.PlayableUrlExpirationTimestampMs, item.PreviewUrlExpirationTimestampMs)); err != nil {
+			return err
+		}
+		if err = touchMessageThread(ctx, tx, touchedThreads, item.MessageId); err != nil {
+			return err
+		}
+	}
+	for _, sticker := range batch.LSInsertStickerAttachment {
+		if sticker.AttachmentFbid == "" || sticker.MessageId == "" {
+			continue
+		}
+		mimeType := firstNonEmpty(sticker.PlayableUrlMimeType, sticker.ImageUrlMimeType, sticker.PreviewUrlMimeType, "image/webp")
+		playableURL := firstNonEmpty(sticker.PlayableUrl, sticker.PlayableUrlFallback, sticker.ImageUrl, sticker.ImageUrlFallback)
+		previewURL := firstNonEmpty(sticker.PreviewUrl, sticker.PreviewUrlFallback, sticker.ImageUrl, sticker.ImageUrlFallback)
+		if err = persistLightspeedAttachment(ctx, tx, sticker.AttachmentFbid, sticker.MessageId, "", mimeType, "sticker", playableURL, previewURL, sticker.PreviewWidth, sticker.PreviewHeight, 0, 0, max(sticker.PlayableUrlExpirationTimestampMs, max(sticker.PreviewUrlExpirationTimestampMs, sticker.ImageUrlExpirationTimestampMs))); err != nil {
+			return err
+		}
+		if err = touchMessageThread(ctx, tx, touchedThreads, sticker.MessageId); err != nil {
+			return err
+		}
+	}
+	for _, xma := range batch.LSInsertXmaAttachment {
+		if xma.AttachmentFbid == "" || xma.MessageId == "" {
+			continue
+		}
+		previewURL := firstNonEmpty(xma.PreviewUrl, xma.PreviewUrlFallback, xma.ImageUrl, xma.ImageUrlFallback)
+		playableURL := firstNonEmpty(xma.PlayableUrl, xma.PlayableUrlFallback)
+		if playableURL != "" || previewURL != "" {
+			mimeType := firstNonEmpty(xma.PlayableUrlMimeType, xma.PreviewUrlMimeType)
+			kind := inferAttachmentKind(mimeType, "image")
+			if xma.ActionUrl != "" && playableURL == "" && strings.HasPrefix(xma.ActionUrl, "http") {
+				kind = "link"
+				playableURL = xma.ActionUrl
+			}
+			title := firstNonEmpty(xma.TitleText, xma.SubtitleText, xma.ActionUrl)
+			if err = persistLightspeedAttachment(ctx, tx, xma.AttachmentFbid, xma.MessageId, title, mimeType, kind, playableURL, previewURL, xma.PreviewWidth, xma.PreviewHeight, 0, 0, max(xma.PlayableUrlExpirationTimestampMs, xma.PreviewUrlExpirationTimestampMs)); err != nil {
+				return err
+			}
+			if err = touchMessageThread(ctx, tx, touchedThreads, xma.MessageId); err != nil {
+				return err
+			}
+		} else if strings.HasPrefix(xma.ActionUrl, "http") {
+			title := firstNonEmpty(xma.TitleText, xma.SubtitleText, xma.ActionUrl)
+			if err = persistLightspeedAttachment(ctx, tx, xma.AttachmentFbid, xma.MessageId, title, "", "link", xma.ActionUrl, "", 0, 0, 0, 0, 0); err != nil {
+				return err
+			}
+			if err = touchMessageThread(ctx, tx, touchedThreads, xma.MessageId); err != nil {
+				return err
+			}
 		}
 	}
 	for _, reaction := range batch.LSDeleteReaction {
@@ -294,15 +517,28 @@ func persistTable(ctx context.Context, db *sql.DB, batch *table.LSTable, notifie
 			return err
 		}
 	}
-	if err := persistMessageRanges(ctx, tx, batch); err != nil {
+	if err := persistMessageRanges(ctx, tx, batch, mapThreadKey); err != nil {
 		return err
+	}
+	for waKey, preserved := range preservedByWA {
+		waStr := strconv.FormatInt(waKey, 10)
+		_, _ = tx.ExecContext(ctx, `UPDATE threads SET title=CASE WHEN title='' THEN ? ELSE title END, avatar_url=CASE WHEN avatar_url='' THEN ? ELSE avatar_url END, snippet=CASE WHEN snippet='' THEN ? ELSE snippet END WHERE id=?`,
+			preserved.title, preserved.avatarURL, preserved.snippet, waStr)
 	}
 	for threadID := range touchedThreads {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID); err != nil {
 			return err
 		}
 	}
-	if len(touchedThreads) > 0 {
+	for threadID := range typingTouchedThreads {
+		if _, alreadyTouched := touchedThreads[threadID]; alreadyTouched {
+			continue
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, "typing:"+threadID); err != nil {
+			return err
+		}
+	}
+	if len(touchedThreads) > 0 || len(typingTouchedThreads) > 0 {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM sync_events WHERE sequence <= COALESCE((SELECT MAX(sequence) - 10000 FROM sync_events), 0)`); err != nil {
 			return err
 		}
@@ -310,14 +546,14 @@ func persistTable(ctx context.Context, db *sql.DB, batch *table.LSTable, notifie
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if len(touchedThreads) > 0 && len(notifiers) > 0 && notifiers[0] != nil {
+	if (len(touchedThreads) > 0 || len(typingTouchedThreads) > 0) && len(notifiers) > 0 && notifiers[0] != nil {
 		notifiers[0].notify()
 	}
 	return nil
 }
 
 func persistContactsAndParticipants(ctx context.Context, tx *sql.Tx, batch *table.LSTable, selfUserID int64, mapThreadKey func(int64) int64, touchedThreads map[string]struct{}) error {
-	hasMetadata := len(batch.LSDeleteThenInsertContact) > 0 || len(batch.LSVerifyContactRowExists) > 0 || len(batch.LSAddParticipantIdToGroupThread) > 0
+	hasMetadata := len(batch.LSDeleteThenInsertContact) > 0 || len(batch.LSVerifyContactRowExists) > 0 || len(batch.LSAddParticipantIdToGroupThread) > 0 || len(batch.LSVerifyContactParticipantExist) > 0
 	if !hasMetadata && len(touchedThreads) == 0 {
 		return nil
 	}
@@ -332,11 +568,8 @@ func persistContactsAndParticipants(ctx context.Context, tx *sql.Tx, batch *tabl
 		if contact.Id == 0 {
 			continue
 		}
-		name := strings.TrimSpace(contact.Name)
-		if name == "" {
-			name = strings.TrimSpace(contact.FirstName)
-		}
-		avatar := strings.TrimSpace(contact.ProfilePictureUrl)
+		name := firstNonEmpty(strings.TrimSpace(contact.Name), strings.TrimSpace(contact.FirstName))
+		avatar := avatarURLForDisplay(strings.TrimSpace(contact.ProfilePictureLargeUrl), strings.TrimSpace(contact.ProfilePictureUrl), strings.TrimSpace(contact.ProfilePictureFallbackUrl))
 		if _, err := tx.ExecContext(ctx, `INSERT INTO contacts (id, name, avatar_url) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET name=CASE WHEN excluded.name='' THEN contacts.name ELSE excluded.name END, avatar_url=CASE WHEN excluded.avatar_url='' THEN contacts.avatar_url ELSE excluded.avatar_url END`, strconv.FormatInt(contact.Id, 10), name, avatar); err != nil {
 			return err
 		}
@@ -345,11 +578,8 @@ func persistContactsAndParticipants(ctx context.Context, tx *sql.Tx, batch *tabl
 		if contact.ContactId == 0 {
 			continue
 		}
-		name := strings.TrimSpace(contact.Name)
-		if name == "" {
-			name = strings.TrimSpace(contact.FirstName)
-		}
-		avatar := strings.TrimSpace(contact.ProfilePictureUrl)
+		name := firstNonEmpty(strings.TrimSpace(contact.Name), strings.TrimSpace(contact.FirstName))
+		avatar := avatarURLForDisplay(strings.TrimSpace(contact.ProfilePictureUrl), strings.TrimSpace(contact.ProfilePictureFallbackUrl))
 		if _, err := tx.ExecContext(ctx, `INSERT INTO contacts (id, name, avatar_url) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET name=CASE WHEN excluded.name='' THEN contacts.name ELSE excluded.name END, avatar_url=CASE WHEN excluded.avatar_url='' THEN contacts.avatar_url ELSE excluded.avatar_url END`, strconv.FormatInt(contact.ContactId, 10), name, avatar); err != nil {
 			return err
 		}
@@ -365,12 +595,28 @@ func persistContactsAndParticipants(ctx context.Context, tx *sql.Tx, batch *tabl
 			return err
 		}
 	}
+	for _, participant := range batch.LSVerifyContactParticipantExist {
+		if participant.ThreadKey == 0 || participant.ContactID == 0 {
+			continue
+		}
+		threadID := strconv.FormatInt(mapThreadKey(participant.ThreadKey), 10)
+		contactID := strconv.FormatInt(participant.ContactID, 10)
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO thread_participants (thread_id, contact_id, nickname) VALUES (?, ?, '')`, threadID, contactID); err != nil {
+			return err
+		}
+		if name := strings.TrimSpace(participant.Name); name != "" {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO contacts (id, name, avatar_url) VALUES (?, ?, '') ON CONFLICT(id) DO UPDATE SET name=CASE WHEN contacts.name='' THEN excluded.name ELSE contacts.name END`, contactID, name); err != nil {
+				return err
+			}
+		}
+	}
 
+	hasHybridTable := txTableExists(ctx, tx, "hybrid_thread_mappings")
 	selfID := ""
 	if selfUserID > 0 {
 		selfID = strconv.FormatInt(selfUserID, 10)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT t.id, COALESCE(
+	titleQuery := `SELECT t.id, COALESCE(
 		NULLIF((SELECT c.name FROM contacts c WHERE c.id = t.id), ''),
 		NULLIF((SELECT GROUP_CONCAT(COALESCE(NULLIF(p.nickname, ''), NULLIF(pc.name, '')), ', ')
 			FROM thread_participants p
@@ -379,7 +625,21 @@ func persistContactsAndParticipants(ctx context.Context, tx *sql.Tx, batch *tabl
 			AND (? = '' OR p.contact_id != ?)
 			AND COALESCE(NULLIF(p.nickname, ''), NULLIF(pc.name, '')) != ''), ''),
 		''
-	) AS resolved_title FROM threads t WHERE t.title = ''`, selfID, selfID)
+	) AS resolved_title FROM threads t WHERE t.title = ''`
+	if hasHybridTable {
+		titleQuery = `SELECT t.id, COALESCE(
+			NULLIF((SELECT c.name FROM contacts c WHERE c.id = t.id), ''),
+			NULLIF((SELECT hc.name FROM hybrid_thread_mappings hm JOIN contacts hc ON hc.id = hm.fb_thread_key WHERE hm.wa_thread_jid = t.id AND t.is_group = 0 AND hc.name != '' LIMIT 1), ''),
+			NULLIF((SELECT GROUP_CONCAT(COALESCE(NULLIF(p.nickname, ''), NULLIF(pc.name, '')), ', ')
+				FROM thread_participants p
+				LEFT JOIN contacts pc ON pc.id = p.contact_id
+				WHERE p.thread_id = t.id
+				AND (? = '' OR p.contact_id != ?)
+				AND COALESCE(NULLIF(p.nickname, ''), NULLIF(pc.name, '')) != ''), ''),
+			''
+		) AS resolved_title FROM threads t WHERE t.title = ''`
+	}
+	rows, err := tx.QueryContext(ctx, titleQuery, selfID, selfID)
 	if err != nil {
 		return err
 	}
@@ -410,6 +670,28 @@ func persistContactsAndParticipants(ctx context.Context, tx *sql.Tx, batch *tabl
 			return err
 		}
 		touchedThreads[item.id] = struct{}{}
+	}
+	avatarQuery := `SELECT t.id, ` + resolvedAvatarSQL(hasHybridTable) + ` FROM threads t LEFT JOIN contacts c ON c.id=t.id WHERE t.avatar_url='' AND t.is_group=0`
+	avatarRows, avatarErr := tx.QueryContext(ctx, avatarQuery, selfID, selfID)
+	if avatarErr == nil {
+		type resolvedAvatarRow struct {
+			id        string
+			avatarURL string
+		}
+		var avatarUpdates []resolvedAvatarRow
+		for avatarRows.Next() {
+			var row resolvedAvatarRow
+			if scanErr := avatarRows.Scan(&row.id, &row.avatarURL); scanErr == nil && strings.TrimSpace(row.avatarURL) != "" {
+				avatarUpdates = append(avatarUpdates, row)
+			}
+		}
+		_ = avatarRows.Close()
+		for _, item := range avatarUpdates {
+			if _, uErr := tx.ExecContext(ctx, `UPDATE threads SET avatar_url=? WHERE id=? AND avatar_url=''`, item.avatarURL, item.id); uErr != nil {
+				return uErr
+			}
+			touchedThreads[item.id] = struct{}{}
+		}
 	}
 	return nil
 }
@@ -489,6 +771,10 @@ func persistMute(ctx context.Context, tx *sql.Tx, threadID, muteUntil int64) err
 }
 
 func persistMessage(ctx context.Context, tx *sql.Tx, messageID string, threadKey, senderID int64, body string, timestamp, sendStatus, selfUserID int64) error {
+	return persistMessageWithReply(ctx, tx, messageID, threadKey, senderID, body, timestamp, sendStatus, selfUserID, "", 0, "")
+}
+
+func persistMessageWithReply(ctx context.Context, tx *sql.Tx, messageID string, threadKey, senderID int64, body string, timestamp, sendStatus, selfUserID int64, replySourceID string, replyToUserID int64, replySnippet string) error {
 	if messageID == "" || threadKey == 0 {
 		return nil
 	}
@@ -497,8 +783,12 @@ func persistMessage(ctx context.Context, tx *sql.Tx, messageID string, threadKey
 		outgoing = senderID == selfUserID
 	}
 	threadID := strconv.FormatInt(threadKey, 10)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO messages (id, thread_id, sender_id, body, timestamp, outgoing) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET sender_id=excluded.sender_id, body=excluded.body, timestamp=excluded.timestamp, outgoing=excluded.outgoing`,
-		messageID, threadID, strconv.FormatInt(senderID, 10), body, timestamp, outgoing); err != nil {
+	replySender := ""
+	if replyToUserID > 0 {
+		replySender = strconv.FormatInt(replyToUserID, 10)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, send_status, reply_to_id, reply_to_sender_id, reply_to_snippet) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET sender_id=excluded.sender_id, body=excluded.body, timestamp=excluded.timestamp, outgoing=excluded.outgoing, send_status=CASE WHEN messages.send_status>=2 AND excluded.send_status=1 THEN messages.send_status WHEN excluded.send_status!=0 THEN excluded.send_status ELSE messages.send_status END, reply_to_id=CASE WHEN excluded.reply_to_id!='' THEN excluded.reply_to_id ELSE messages.reply_to_id END, reply_to_sender_id=CASE WHEN excluded.reply_to_sender_id!='' THEN excluded.reply_to_sender_id ELSE messages.reply_to_sender_id END, reply_to_snippet=CASE WHEN excluded.reply_to_snippet!='' THEN excluded.reply_to_snippet ELSE messages.reply_to_snippet END`,
+		messageID, threadID, strconv.FormatInt(senderID, 10), body, timestamp, outgoing, sendStatus, replySourceID, replySender, replySnippet); err != nil {
 		return err
 	}
 	if !outgoing {
@@ -506,4 +796,48 @@ func persistMessage(ctx context.Context, tx *sql.Tx, messageID string, threadKey
 		return err
 	}
 	return nil
+}
+
+func inferKindFromAttachmentType(attType table.AttachmentType, mimeType, fallback string) string {
+	switch attType {
+	case table.AttachmentTypeSticker, table.AttachmentTypeSelfieSticker, table.AttachmentTypeThirdPartySticker:
+		return "sticker"
+	case table.AttachmentTypeImage, table.AttachmentTypeAnimatedImage, table.AttachmentTypeEphemeralImage:
+		return "image"
+	case table.AttachmentTypeVideo, table.AttachmentTypeEphemeralVideo:
+		return "video"
+	case table.AttachmentTypeAudio, table.AttachmentTypeSoundBite:
+		return "audio"
+	}
+	return inferAttachmentKind(mimeType, fallback)
+}
+
+func inferAttachmentKind(mimeType, fallback string) string {
+	lower := strings.ToLower(strings.TrimSpace(mimeType))
+	switch {
+	case strings.HasPrefix(lower, "image/"):
+		return "image"
+	case strings.HasPrefix(lower, "video/"):
+		return "video"
+	case strings.HasPrefix(lower, "audio/"):
+		return "audio"
+	case fallback != "":
+		return fallback
+	default:
+		return "file"
+	}
+}
+
+func txTableExists(ctx context.Context, tx *sql.Tx, name string) bool {
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, name).Scan(&count); err != nil {
+		return false
+	}
+	return count > 0
+}
+
+func persistLightspeedAttachment(ctx context.Context, tx *sql.Tx, attachmentID, messageID, filename, mimeType, kind, playableURL, previewURL string, width, height, fileSize, durationMs, expiresAtMS int64) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO message_attachments (attachment_id, message_id, filename, mime_type, attachment_kind, playable_url, preview_url, preview_width, preview_height, file_size, duration_ms, url_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(attachment_id) DO UPDATE SET message_id=excluded.message_id, filename=CASE WHEN excluded.filename!='' THEN excluded.filename ELSE message_attachments.filename END, mime_type=CASE WHEN excluded.mime_type!='' THEN excluded.mime_type ELSE message_attachments.mime_type END, attachment_kind=CASE WHEN excluded.attachment_kind!='' THEN excluded.attachment_kind ELSE message_attachments.attachment_kind END, playable_url=CASE WHEN excluded.playable_url!='' THEN excluded.playable_url ELSE message_attachments.playable_url END, preview_url=CASE WHEN excluded.preview_url!='' THEN excluded.preview_url ELSE message_attachments.preview_url END, preview_width=CASE WHEN excluded.preview_width>0 THEN excluded.preview_width ELSE message_attachments.preview_width END, preview_height=CASE WHEN excluded.preview_height>0 THEN excluded.preview_height ELSE message_attachments.preview_height END, file_size=CASE WHEN excluded.file_size>0 THEN excluded.file_size ELSE message_attachments.file_size END, duration_ms=CASE WHEN excluded.duration_ms>0 THEN excluded.duration_ms ELSE message_attachments.duration_ms END, url_expires_at=CASE WHEN excluded.url_expires_at>0 THEN excluded.url_expires_at ELSE message_attachments.url_expires_at END, local_data=CASE WHEN excluded.playable_url!='' OR excluded.preview_url!='' THEN NULL ELSE message_attachments.local_data END`,
+		attachmentID, messageID, filename, mimeType, kind, playableURL, previewURL, width, height, fileSize, durationMs, expiresAtMS)
+	return err
 }

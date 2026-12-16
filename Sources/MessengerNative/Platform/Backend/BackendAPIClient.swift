@@ -5,9 +5,34 @@ struct BackendThread: Decodable, Identifiable, Sendable {
     let id: String
     let title: String
     let snippet: String
+    let avatarURL: String?
     let updatedAt: Int64
     let unread: Bool
     let muted: Bool
+    let isGroup: Bool?
+    let isE2EE: Bool?
+
+    init(
+        id: String,
+        title: String,
+        snippet: String,
+        avatarURL: String? = nil,
+        updatedAt: Int64,
+        unread: Bool,
+        muted: Bool,
+        isGroup: Bool? = nil,
+        isE2EE: Bool? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.snippet = snippet
+        self.avatarURL = avatarURL
+        self.updatedAt = updatedAt
+        self.unread = unread
+        self.muted = muted
+        self.isGroup = isGroup
+        self.isE2EE = isE2EE
+    }
 }
 
 struct BackendThreadPageCursor: Decodable, Sendable {
@@ -22,10 +47,27 @@ struct BackendThreadPage: Decodable, Sendable {
     let unreadCount: Int
 }
 
+struct BackendThreadBackfillSettings: Codable, Sendable, Equatable {
+    let batchCount: Int
+    let batchDelayMs: Int
+    let status: String
+    let regularCompleted: Bool
+    let e2eeCompleted: Bool
+    let regularPagesLoaded: Int
+    let e2eePagesLoaded: Int
+}
+
+struct BackendFetchMoreThreadsResult: Decodable, Sendable {
+    let state: String
+    let threadsFetched: Int
+    let hasMore: Bool
+}
+
 struct BackendThreadSearchResult: Decodable, Sendable {
     let threadID: String
     let title: String
     let snippet: String
+    let avatarURL: String?
 }
 
 struct BackendUserSearchResult: Decodable, Sendable {
@@ -38,10 +80,16 @@ struct BackendMessage: Decodable, Identifiable, Sendable {
     let id: String
     let threadID: String
     let senderID: String
+    let senderName: String?
+    let senderAvatarURL: String?
     let body: String
     let timestamp: Int64
     let outgoing: Bool
+    let deliveryStatus: String?
+    let replyTo: ReplyPreview?
+    let readReceipts: [MessageReadReceipt]?
     let reactions: [BackendReaction]
+    let reactionDetails: [MessageReactionDetail]?
     let attachments: [MessageAttachment]
 }
 
@@ -63,6 +111,7 @@ struct BackendHistoryLoadResult: Decodable, Sendable {
 struct BackendReaction: Decodable, Sendable {
     let emoji: String
     let count: Int
+    let actorIDs: [String]?
 }
 
 struct BackendHealth: Decodable, Sendable {
@@ -119,6 +168,7 @@ struct BackendLoginResult: Decodable, Sendable {
     let userID: Int64
     let name: String
     let username: String
+    let avatarURL: String?
     let initialTableLoaded: Bool
 }
 
@@ -128,6 +178,7 @@ struct BackendNativeLoginResponse: Decodable, Sendable {
     let userID: Int64?
     let name: String?
     let username: String?
+    let avatarURL: String?
     let platform: String?
     let cookies: [String: String]?
     let nativeSession: StoredNativeSession?
@@ -246,6 +297,8 @@ struct BackendSendResult: Decodable, Sendable {
     let clientRequestID: String
     let state: String
     let offlineThreadingID: String?
+    let messageID: String?
+    let attachmentID: String?
 }
 
 struct BackendUncertainSend: Decodable, Identifiable, Sendable {
@@ -376,8 +429,8 @@ struct BackendAPIClient: Sendable {
         return try await get("/v1/threads/\(encodedID)/typing")
     }
 
-    func loadOlderMessages(threadID: String, beforeMessageID: String) async throws -> BackendHistoryLoadResult {
-        let payload = try JSONEncoder().encode(HistoryRequest(beforeMessageID: beforeMessageID))
+    func loadOlderMessages(threadID: String, beforeMessageID: String?) async throws -> BackendHistoryLoadResult {
+        let payload = try JSONEncoder().encode(HistoryRequest(beforeMessageID: beforeMessageID ?? ""))
         return try await request(
             "POST",
             path: "/v1/threads/\(threadID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? threadID)/history",
@@ -421,6 +474,19 @@ struct BackendAPIClient: Sendable {
 
     func forceSync() async throws {
         let _: BackendMutationResult = try await request("POST", path: "/v1/sync", body: Data("{}".utf8))
+    }
+
+    func threadBackfillSettings() async throws -> BackendThreadBackfillSettings {
+        try await get("/v1/settings/thread-backfill")
+    }
+
+    func updateThreadBackfillSettings(batchCount: Int, batchDelayMs: Int) async throws -> BackendThreadBackfillSettings {
+        let payload = try JSONEncoder().encode(ThreadBackfillUpdateRequest(batchCount: batchCount, batchDelayMs: batchDelayMs))
+        return try await request("PUT", path: "/v1/settings/thread-backfill", body: payload)
+    }
+
+    func fetchMoreRemoteThreads() async throws -> BackendFetchMoreThreadsResult {
+        try await request("POST", path: "/v1/threads/fetch-more", body: Data("{}".utf8))
     }
 
     func events(after cursor: Int64, limit: Int = 250) async throws -> BackendSyncEventBatch {
@@ -551,6 +617,11 @@ private struct HistoryRestoreRequest: Encodable, Sendable {
 
 private struct MuteRequest: Encodable, Sendable {
     let muted: Bool
+}
+
+private struct ThreadBackfillUpdateRequest: Encodable, Sendable {
+    let batchCount: Int
+    let batchDelayMs: Int
 }
 
 private struct OpenChatRequest: Encodable, Sendable {

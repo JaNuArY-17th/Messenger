@@ -60,9 +60,12 @@ struct PhotoViewerOverlay: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .accessibilityLabel("Photo")
                 } else if isLoading {
-                    ProgressView()
-                        .controlSize(.large)
-                        .tint(.white)
+                    SkeletonBone(
+                        width: min(440, max(240, geometry.size.width * 0.45)),
+                        height: min(320, max(180, geometry.size.height * 0.42)),
+                        cornerRadius: 16,
+                        tint: Color.white.opacity(0.10)
+                    )
                 } else {
                     VStack(spacing: 10) {
                         Image(systemName: "photo")
@@ -241,10 +244,7 @@ struct PhotoViewerOverlay: View {
     }
 
     private func saveCurrentPhoto() {
-        guard let image,
-              let tiffData = image.tiffRepresentation,
-              let bitmap = NSBitmapImageRep(data: tiffData),
-              let pngData = bitmap.representation(using: .png, properties: [:]) else {
+        guard let image, let tiffData = image.tiffRepresentation else {
             saveError = "The photo could not be prepared for saving."
             return
         }
@@ -255,11 +255,20 @@ struct PhotoViewerOverlay: View {
         panel.canCreateDirectories = true
         panel.begin { response in
             guard response == .OK, let destination = panel.url else { return }
-            Task { @MainActor in
+            Task.detached(priority: .userInitiated) {
+                guard let bitmap = NSBitmapImageRep(data: tiffData),
+                      let pngData = bitmap.representation(using: .png, properties: [:]) else {
+                    await MainActor.run {
+                        saveError = "The photo could not be prepared for saving."
+                    }
+                    return
+                }
                 do {
                     try pngData.write(to: destination, options: .atomic)
                 } catch {
-                    saveError = error.localizedDescription
+                    await MainActor.run {
+                        saveError = error.localizedDescription
+                    }
                 }
             }
         }
@@ -281,13 +290,11 @@ private struct PhotoViewerThumbnail: View {
                     .resizable()
                     .scaledToFill()
             } else {
-                Rectangle()
-                    .fill(.white.opacity(0.12))
-                    .overlay {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .tint(.white.opacity(0.8))
-                    }
+                SkeletonBone(
+                    height: 54,
+                    cornerRadius: 8,
+                    tint: Color.white.opacity(0.12)
+                )
             }
         }
         .clipped()

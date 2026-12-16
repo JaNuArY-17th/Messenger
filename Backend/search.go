@@ -22,11 +22,15 @@ func registerThreadSearchRoute(mux *http.ServeMux, db *sql.DB) {
 		collect := func(rows *sql.Rows) error {
 			defer rows.Close()
 			for rows.Next() {
-				var id, title, snippet string
-				if err := rows.Scan(&id, &title, &snippet); err != nil {
+				var id, title, snippet, avatarURL string
+				if err := rows.Scan(&id, &title, &snippet, &avatarURL); err != nil {
 					return err
 				}
-				results = append(results, map[string]any{"threadID": id, "title": title, "snippet": snippet})
+				item := map[string]any{"threadID": id, "title": title, "snippet": snippet}
+				if avatarURL != "" {
+					item["avatarURL"] = avatarURL
+				}
+				results = append(results, item)
 			}
 			return rows.Err()
 		}
@@ -35,9 +39,9 @@ func registerThreadSearchRoute(mux *http.ServeMux, db *sql.DB) {
 		var err error
 		if indexedSearch {
 			match := `"` + strings.ReplaceAll(query, `"`, `""`) + `"*`
-			rows, err = db.QueryContext(r.Context(), `SELECT t.id, t.title, t.snippet FROM threads t WHERE t.title LIKE ? COLLATE NOCASE OR t.snippet LIKE ? COLLATE NOCASE OR t.id IN (SELECT m.thread_id FROM message_search JOIN messages m ON m.rowid=message_search.rowid WHERE message_search MATCH ?) ORDER BY t.updated_at DESC LIMIT 30`, pattern, pattern, match)
+			rows, err = db.QueryContext(r.Context(), `SELECT t.id, COALESCE(NULLIF(t.title, ''), NULLIF(c.name, ''), ''), t.snippet, COALESCE(NULLIF(t.avatar_url, ''), NULLIF(c.avatar_url, ''), '') FROM threads t LEFT JOIN contacts c ON c.id = t.id WHERE t.title LIKE ? COLLATE NOCASE OR c.name LIKE ? COLLATE NOCASE OR t.snippet LIKE ? COLLATE NOCASE OR t.id IN (SELECT m.thread_id FROM message_search JOIN messages m ON m.rowid=message_search.rowid WHERE message_search MATCH ?) ORDER BY t.updated_at DESC LIMIT 30`, pattern, pattern, pattern, match)
 		} else {
-			rows, err = db.QueryContext(r.Context(), `SELECT t.id, t.title, t.snippet FROM threads t WHERE t.title LIKE ? COLLATE NOCASE OR t.snippet LIKE ? COLLATE NOCASE ORDER BY t.updated_at DESC LIMIT 30`, pattern, pattern)
+			rows, err = db.QueryContext(r.Context(), `SELECT t.id, COALESCE(NULLIF(t.title, ''), NULLIF(c.name, ''), ''), t.snippet, COALESCE(NULLIF(t.avatar_url, ''), NULLIF(c.avatar_url, ''), '') FROM threads t LEFT JOIN contacts c ON c.id = t.id WHERE t.title LIKE ? COLLATE NOCASE OR c.name LIKE ? COLLATE NOCASE OR t.snippet LIKE ? COLLATE NOCASE ORDER BY t.updated_at DESC LIMIT 30`, pattern, pattern, pattern)
 		}
 		if err == nil {
 			err = collect(rows)

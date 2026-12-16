@@ -2,21 +2,35 @@ import SwiftUI
 
 struct NavigationRailView: View {
     @Bindable var store: MessengerStore
+    @Binding var isExpanded: Bool
+    let onToggleExpand: () -> Void
     let onOpenSettings: () -> Void
-    @AppStorage("messenger.navigationRailExpanded") private var isExpanded = true
     @State private var isProfileMenuPresented = false
+    @State private var profileSkeletonTimedOut = false
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
 
     private var accent: Color { store.accentTheme.color }
+    private var visibleFolders: [InboxFolder] {
+        InboxFolder.allCases.filter { $0 != .marketplace }
+    }
     private var railWidth: CGFloat { isExpanded ? 190 : 50 }
     private var profileName: String {
         guard let name = store.messengerProfile?.name, !name.isEmpty else { return "Messenger" }
         return name
     }
+    private var secondaryProfileLine: String? {
+        if let nickname = store.messengerProfile?.nickname, !nickname.isEmpty {
+            return nickname
+        }
+        if let username = store.messengerProfile?.username, !username.isEmpty {
+            return username
+        }
+        return nil
+    }
 
     var body: some View {
         VStack(spacing: 8) {
-            ForEach(InboxFolder.allCases) { folder in
+            ForEach(visibleFolders) { folder in
                 folderButton(folder)
             }
 
@@ -29,7 +43,16 @@ struct NavigationRailView: View {
         .padding(.bottom, 10)
         .frame(width: railWidth)
         .frame(maxHeight: .infinity)
-        .animation(.easeInOut(duration: 0.18), value: isExpanded)
+        .clipped()
+        .task(id: store.authState == .ready && store.messengerProfile == nil) {
+            guard store.authState == .ready && store.messengerProfile == nil else {
+                profileSkeletonTimedOut = false
+                return
+            }
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            profileSkeletonTimedOut = true
+        }
     }
 
     private func folderButton(_ folder: InboxFolder) -> some View {
@@ -85,23 +108,35 @@ struct NavigationRailView: View {
 
     private var footer: some View {
         Group {
-            if isExpanded {
+            if store.messengerProfile == nil && store.authState == .ready && !profileSkeletonTimedOut {
+                if isExpanded {
+                    HStack(spacing: 10) {
+                        SkeletonCircle(size: 34)
+                        VStack(alignment: .leading, spacing: 5) {
+                            SkeletonBone(width: 82, height: 11, cornerRadius: 4)
+                            SkeletonBone(width: 58, height: 9, cornerRadius: 4)
+                        }
+                        Spacer(minLength: 0)
+                        collapseButton
+                    }
+                    .padding(.horizontal, 4)
+                } else {
+                    VStack(spacing: 12) {
+                        SkeletonCircle(size: 34)
+                        collapseButton
+                    }
+                }
+            } else if isExpanded {
                 HStack(spacing: 10) {
                     profileAvatar(size: 34)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(profileName)
                             .font(.googleSans(size: 12.5, weight: .semibold))
                             .lineLimit(1)
-                        if let username = store.messengerProfile?.username, !username.isEmpty {
-                            Text(username)
+                        if let secondary = secondaryProfileLine, !secondary.isEmpty {
+                            Text(secondary)
                                 .font(.googleSans(size: 11, weight: .regular))
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        if let nickname = store.messengerProfile?.nickname, !nickname.isEmpty {
-                            Text(nickname)
-                                .font(.googleSans(size: 10, weight: .regular))
-                                .foregroundStyle(.tertiary)
                                 .lineLimit(1)
                         }
                     }
@@ -141,21 +176,9 @@ struct NavigationRailView: View {
         .accessibilityLabel("Account menu")
         .popover(isPresented: $isProfileMenuPresented, arrowEdge: .trailing) {
             VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(profileName)
-                        .font(.googleSans(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                    if let username = store.messengerProfile?.username, !username.isEmpty {
-                        Text(username)
-                            .font(.googleSans(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    if let nickname = store.messengerProfile?.nickname, !nickname.isEmpty {
-                        Text(nickname)
-                            .font(.googleSans(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                Text(profileName)
+                    .font(.googleSans(size: 13.5, weight: .semibold))
+                    .lineLimit(1)
 
                 Button {
                     isProfileMenuPresented = false
@@ -186,7 +209,7 @@ struct NavigationRailView: View {
 
     private var collapseButton: some View {
         Button {
-            isExpanded.toggle()
+            onToggleExpand()
         } label: {
             SolarIcon(name: isExpanded ? .panelLeftClose : .panelLeftOpen, size: 14)
                 .frame(width: 36, height: 36)

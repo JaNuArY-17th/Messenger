@@ -49,6 +49,12 @@ func TestMigrateDatabaseSchemaUpgradesLegacyDatabaseAndIsRepeatable(t *testing.T
 	if !hasTableColumn(t, db, "drafts", "updated_at") {
 		t.Fatal("account-scoped draft storage was not migrated")
 	}
+	if !hasTableColumn(t, db, "hybrid_thread_mappings", "wa_thread_jid") {
+		t.Fatal("hybrid thread mappings storage was not migrated")
+	}
+	if !hasTableColumn(t, db, "thread_cutovers", "open_thread_id") {
+		t.Fatal("thread cutovers storage was not migrated")
+	}
 	var outboxBody, outboxState, outboxHash string
 	if err := db.QueryRow(`SELECT body, state, payload_hash FROM outbox WHERE request_id='send-1'`).Scan(&outboxBody, &outboxState, &outboxHash); err != nil {
 		t.Fatalf("read migrated outbox row: %v", err)

@@ -27,13 +27,46 @@ public final class NativeMediaCache {
     }
 
     public func cachedImage(for urlString: String, maxPixelSize: CGFloat? = nil) -> NSImage? {
+        let accountID = BackendProcess.shared.activeAccountID
+        let key = cacheKey(
+            for: urlString,
+            accountID: accountID,
+            generation: cacheGeneration,
+            maxPixelSize: maxPixelSize
+        )
+        if let hit = cache.object(forKey: key as NSString) {
+            return hit
+        }
+        if maxPixelSize != nil {
+            let fullKey = cacheKey(
+                for: urlString,
+                accountID: accountID,
+                generation: cacheGeneration,
+                maxPixelSize: nil
+            )
+            return cache.object(forKey: fullKey as NSString)
+        }
+        return nil
+    }
+
+    nonisolated static func extractAttachmentID(from url: URL) -> String? {
+        guard url.scheme?.lowercased() == "messengernative-media" else { return nil }
+        let rawPath = url.path(percentEncoded: true)
+        let trimmed = rawPath.hasPrefix("/") ? String(rawPath.dropFirst()) : rawPath
+        let decoded = trimmed.removingPercentEncoding ?? trimmed
+        return decoded.isEmpty ? nil : decoded
+    }
+
+    public func seedImage(data: Data, for urlString: String, maxPixelSize: CGFloat? = nil) {
+        guard let cgImage = Self.decodeCGImage(from: data, maxPixelSize: maxPixelSize) else { return }
+        let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
         let key = cacheKey(
             for: urlString,
             accountID: BackendProcess.shared.activeAccountID,
             generation: cacheGeneration,
             maxPixelSize: maxPixelSize
         )
-        return cache.object(forKey: key as NSString)
+        cache.setObject(image, forKey: key as NSString, cost: Self.estimatedCost(of: image))
     }
 
     public func loadImage(from urlString: String, maxPixelSize: CGFloat? = nil) async -> NSImage? {
@@ -52,8 +85,8 @@ public final class NativeMediaCache {
         let task = Task<NSImage?, Never> {
             do {
                 let data: Data
-                if url.scheme == "messengernative-media",
-                   let attachmentID = url.pathComponents.last,
+                if url.scheme?.lowercased() == "messengernative-media",
+                   let attachmentID = Self.extractAttachmentID(from: url),
                    let socketPath = BackendProcess.shared.socketPath {
                     data = try await BackendAPIClient(socketPath: socketPath, accountID: accountID).media(attachmentID: attachmentID)
                 } else if let socketPath = BackendProcess.shared.socketPath {
