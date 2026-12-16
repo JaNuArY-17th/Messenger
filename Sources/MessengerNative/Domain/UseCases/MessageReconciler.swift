@@ -137,6 +137,20 @@ enum MessageReconciler {
         return annotatedIncoming + pendingOptimistic + tracked
     }
 
+    /// Merge a DOM snapshot returned for an older-history request. The requested
+    /// boundary must still be present in both windows and the snapshot must contain
+    /// rows before it, otherwise its temporal relationship cannot be proven.
+    static func mergeOlderMessageWindow(
+        existing: [ChatMessage],
+        incoming: [ChatMessage],
+        oldestID: String
+    ) -> [ChatMessage]? {
+        guard existing.contains(where: { $0.id == oldestID }),
+              let boundaryIndex = incoming.firstIndex(where: { $0.id == oldestID }),
+              boundaryIndex > 0 else { return nil }
+        return mergeMessageWindow(existing: existing, incoming: incoming)
+    }
+
     /// Insert each new run next to a shared message and refresh rows already in the cache.
     static func mergeMessageWindow(existing: [ChatMessage], incoming: [ChatMessage]) -> [ChatMessage] {
         let confirmed = existing.filter { !$0.isOptimistic }
