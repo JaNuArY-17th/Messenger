@@ -289,7 +289,9 @@ func main() {
 		writeJSON(w, map[string]string{"state": "synced"})
 	})
 	registerEventRoute(mux, state)
+	registerProfileRoute(mux, state)
 	registerOutboxRoutes(mux, state)
+	registerStickerRoutes(mux, state)
 	registerDraftRoutes(mux, state)
 	registerHistoryRoutes(mux, state)
 	registerNativeLoginCancelRoute(mux, state)
@@ -739,7 +741,7 @@ func main() {
 			return
 		}
 		writeJSON(w, map[string]any{
-			"theme":            readThreadTheme(r.Context(), db, r.PathValue("threadID")),
+			"theme":            readThemeResponse(r.Context(), db, r.PathValue("threadID")),
 			"messages":         messages,
 			"hasMoreCached":    hasMoreCached,
 			"historyState":     availability.State,
@@ -1480,6 +1482,31 @@ func main() {
 	}
 }
 
+func refreshThreadThemes(ctx context.Context, state *backendState, client *messagix.Client, updates []*table.LSUpdateThreadTheme) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	seen := make(map[int64]bool)
+	var tasks []socket.Task
+	for _, update := range updates {
+		if update == nil || update.ThreadKey == 0 || seen[update.ThreadKey] {
+			continue
+		}
+		seen[update.ThreadKey] = true
+		tasks = append(tasks, &socket.FetchAdditionalThreadData{ThreadKey: update.ThreadKey})
+	}
+	if len(tasks) == 0 {
+		return
+	}
+	batch, err := client.ExecuteTasks(ctx, tasks...)
+	if err != nil {
+		log.Printf("refresh thread theme metadata: %v", err)
+		return
+	}
+	if err := persistTableWithRemap(ctx, state.db, batch, state.backfill.snapshotRemap(), state.events); err != nil {
+		log.Printf("persist thread theme metadata: %v", err)
+	}
+}
+
 func handleClientEvent(ctx context.Context, state *backendState, sourceClient *messagix.Client, sourceUserID int64, event any) {
 	ctx = context.WithValue(ctx, accountIDContextKey{}, strconv.FormatInt(sourceUserID, 10))
 	switch event.(type) {
@@ -1498,6 +1525,11 @@ func handleClientEvent(ctx context.Context, state *backendState, sourceClient *m
 		if err := persistTableWithRemap(ctx, state.db, tbl, remap, state.events); err != nil {
 			log.Printf("failed to persist Messenger sync table: %v", err)
 		} else {
+			if len(tbl.LSUpdateThreadTheme) > 0 {
+				// The update payload has two unnamed fields upstream. Request thread
+				// metadata rather than guessing which field contains the theme ID.
+				go refreshThreadThemes(context.WithoutCancel(ctx), state, sourceClient, tbl.LSUpdateThreadTheme)
+			}
 			if state.backfill != nil {
 				state.backfill.notifyTable(tbl, func(id int64) int64 {
 					if mapped, ok := remap[id]; ok {
@@ -1633,6 +1665,23 @@ func sendE2EEMediaMessage(ctx context.Context, db *sql.DB, notifier *eventNotifi
 			return "", "", err
 		}
 		content.Content = &waConsumerApplication.ConsumerApplication_Content_AudioMessage{AudioMessage: audMsg}
+	case "sticker":
+		// Mirrors mautrix-meta pkg/msgconv/to-whatsapp.go: stickers travel as
+		// ConsumerApplication_StickerMessage over StickerTransport (uploaded
+		// with the image media type, matching upstream msgToMediaType).
+		stkMsg := &waConsumerApplication.ConsumerApplication_StickerMessage{}
+		var stkAnc *waMediaTransport.StickerTransport_Ancillary
+		if imgW > 0 && imgH > 0 {
+			w32, h32 := uint32(imgW), uint32(imgH)
+			stkAnc = &waMediaTransport.StickerTransport_Ancillary{Width: &w32, Height: &h32}
+		}
+		if err := stkMsg.Set(&waMediaTransport.StickerTransport{
+			Integral:  &waMediaTransport.StickerTransport_Integral{Transport: transport},
+			Ancillary: stkAnc,
+		}); err != nil {
+			return "", "", err
+		}
+		content.Content = &waConsumerApplication.ConsumerApplication_Content_StickerMessage{StickerMessage: stkMsg}
 	default:
 		docMsg := &waConsumerApplication.ConsumerApplication_DocumentMessage{FileName: proto.String(filename)}
 		if err := docMsg.Set(&waMediaTransport.DocumentTransport{

@@ -100,6 +100,12 @@ public struct L10n: Sendable {
     public var messagePlaceholder: String { text("Tin nhắn", "Message") }
     public var attachFile: String { text("Đính kèm tệp", "Attach file") }
     public var sendPhoto: String { text("Gửi ảnh", "Send photo") }
+    public var sendSticker: String { text("Gửi sticker", "Send sticker") }
+    public var sendGif: String { text("Gửi GIF", "Send GIF") }
+    public var stickersPickerTitle: String { text("Sticker", "Stickers") }
+    public var gifsPickerTitle: String { text("GIF", "GIFs") }
+    public var noStickersYet: String { text("Sticker bạn nhận hoặc gửi trong các đoạn chat sẽ xuất hiện tại đây.", "Stickers you receive or send in your conversations will appear here.") }
+    public var noGifsYet: String { text("GIF động từ các đoạn chat của bạn sẽ xuất hiện tại đây.", "Animated GIFs from your conversations will appear here.") }
     public var insertEmoji: String { text("Chèn biểu tượng cảm xúc", "Insert emoji") }
     public var sendQuickReaction: String { text("Gửi cảm xúc nhanh", "Send quick reaction") }
     public var sendShortcut: String { text("Gửi (Return)", "Send (Return)") }

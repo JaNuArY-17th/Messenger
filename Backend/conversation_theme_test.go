@@ -64,3 +64,45 @@ func TestConversationThemeFollowsThread(t *testing.T) {
 		t.Fatal("theme survived thread removal")
 	}
 }
+
+func TestConversationThemeGradientOrderingAndIsolation(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	ctx := context.Background()
+	if _, err := db.Exec(`CREATE TABLE threads(id TEXT PRIMARY KEY); INSERT INTO threads VALUES ('1'),('2');` + conversationThemeSchema); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{1, 2} {
+		if err := persistThreadTheme(ctx, tx, id, id+10, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, gradient := range []*table.LSUpsertGradientColor{
+		{ThemeFbid: 11, GradientIndex: 1, Color: 0xffabcdef},
+		{ThemeFbid: 11, GradientIndex: 0, Color: 0xff123456},
+		{ThemeFbid: 11, Type: 1, GradientIndex: 0, Color: 0xff999999},
+		{ThemeFbid: 12, GradientIndex: 0, Color: 0xff654321},
+	} {
+		if err := persistThemeGradient(ctx, tx, gradient); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	colors, ok := readThemeResponse(ctx, db, "1")["gradient"].([]string)
+	if !ok || len(colors) != 2 || colors[0] != "#123456" || colors[1] != "#abcdef" {
+		t.Fatalf("unexpected gradient: %v", colors)
+	}
+	if _, ok := readThemeResponse(ctx, db, "2")["gradient"]; ok {
+		t.Fatal("single color should use solid fallback")
+	}
+}

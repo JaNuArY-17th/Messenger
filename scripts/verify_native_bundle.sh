@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_BUNDLE="${1:-$ROOT_DIR/build/MessengerNative.app}"
+APP_BUNDLE="${1:-$ROOT_DIR/build/Messenger.app}"
 
 if [[ ! -d "$APP_BUNDLE" ]]; then
     echo "Native app bundle not found: $APP_BUNDLE" >&2
@@ -31,7 +31,7 @@ if find "$APP_BUNDLE" -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.html'
 fi
 
 for executable in \
-    "$APP_BUNDLE/Contents/MacOS/MessengerNative" \
+    "$APP_BUNDLE/Contents/MacOS/Messenger" \
     "$APP_BUNDLE/Contents/Helpers/MessengerBackend"
 do
     if [[ ! -x "$executable" ]]; then

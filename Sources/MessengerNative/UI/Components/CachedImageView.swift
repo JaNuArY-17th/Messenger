@@ -5,6 +5,7 @@ struct CachedAvatarView: View {
     let urlString: String?
     let title: String
     let size: CGFloat
+    var onLoadFailure: (() -> Void)? = nil
 
     @State private var image: NSImage?
     @State private var isLoading = false
@@ -41,6 +42,7 @@ struct CachedAvatarView: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .task(id: urlString) {
+            image = nil
             guard let urlString, !urlString.isEmpty else {
                 isLoading = false
                 image = nil
@@ -56,6 +58,7 @@ struct CachedAvatarView: View {
             guard !Task.isCancelled else { return }
             isLoading = false
             image = loaded
+            if loaded == nil { onLoadFailure?() }
         }
     }
 

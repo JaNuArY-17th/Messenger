@@ -22,11 +22,15 @@ final class StoreAndLocalizationTests: XCTestCase {
     func testMessagePageDecodesOptionalConversationTheme() throws {
         let json = """
         {"messages":[],"hasMoreCached":false,"historyState":"unknown","connectionStatus":"connected",
-         "theme":{"wallpaper":"https://scontent.fbcdn.net/chat.png","outgoing":"#abcdef"}}
+         "theme":{"wallpaper":"https://scontent.fbcdn.net/chat.png","outgoing":"#abcdef","gradient":["#123456","#abcdef"]}}
         """
         let page = try JSONDecoder().decode(BackendMessagesPage.self, from: Data(json.utf8))
         XCTAssertEqual(page.theme?.wallpaperURL, "https://scontent.fbcdn.net/chat.png")
         XCTAssertEqual(page.theme?.outgoing, "#abcdef")
+        XCTAssertEqual(page.theme?.gradient?.count, 2)
+        XCTAssertEqual(page.theme?.gradientColors.count, 2)
+        XCTAssertNil(page.theme?.color("invalid"))
+        XCTAssertNil(page.theme?.contrastingText(on: ["bad"]))
         let other = json.replacingOccurrences(of: "scontent.fbcdn.net", with: "fbcdn.net.example.com")
         let untrusted = try JSONDecoder().decode(BackendMessagesPage.self, from: Data(other.utf8))
         XCTAssertNil(untrusted.theme?.wallpaperURL)

@@ -99,6 +99,8 @@ public final class MessengerStore {
     public var browserGrabStatusMessage: String?
     public var browserGrabErrorMessage: String?
     private var authTask: Task<Void, Never>?
+    private var profileRefreshTask: Task<Void, Never>?
+    private var lastAvatarRefresh: Date?
     private var sessionPersistenceTask: Task<Void, Never>?
     private var authSubmitResetTask: Task<Void, Never>?
 
@@ -156,6 +158,15 @@ public final class MessengerStore {
     public var replyFailureMessage: String?
     public private(set) var isSendingFile = false
     public var fileSendErrorMessage: String?
+    public private(set) var stickerCatalog: [BackendStickerItem] = []
+    public private(set) var gifCatalog: [BackendGifItem] = []
+    public private(set) var isLoadingStickers = false
+    public private(set) var isLoadingGifs = false
+    public var stickerCatalogErrorMessage: String?
+    public var gifCatalogErrorMessage: String?
+    public private(set) var isSendingPickerMedia = false
+    private var stickerCatalogRequest: UUID?
+    private var gifCatalogRequest: UUID?
     private var pendingFileQueue: [PendingFileSend] = []
     public var isOtherTyping: Bool = false
     private var pendingThreadSwitchID: String?
@@ -753,7 +764,7 @@ public final class MessengerStore {
         candidates.append(
             URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
                 .appendingPathComponent("build", isDirectory: true)
-                .appendingPathComponent("MessengerNative.app", isDirectory: true)
+                .appendingPathComponent("Messenger.app", isDirectory: true)
                 .appendingPathComponent("Contents/Helpers/MessengerBackend")
         )
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
@@ -982,6 +993,29 @@ public final class MessengerStore {
         updateUnreadCount(titleCount: page.unreadCount)
         loadEncryptedHistoryStatus(socketPath: socketPath, accountID: accountID)
         startNativeEventStream(socketPath: socketPath, after: eventCursor)
+        profileRefreshTask?.cancel()
+        profileRefreshTask = Task { [weak self] in
+            for delay in [0, 2, 5, 15, 60] {
+                if delay > 0 {
+                    do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                }
+                guard !Task.isCancelled, let self,
+                      BackendProcess.shared.activeAccountID == accountID else { return }
+                do {
+                    let profile = try await BackendAPIClient(socketPath: socketPath).scoped(to: accountID).profile()
+                    guard !Task.isCancelled, profile.accountID == accountID,
+                          BackendProcess.shared.activeAccountID == accountID else { return }
+                    if !profile.avatarURL.isEmpty {
+                        self.messengerProfile = MessengerProfile(
+                            name: self.messengerProfile?.name ?? profile.name,
+                            avatarURL: profile.avatarURL,
+                            username: self.messengerProfile?.username,
+                            nickname: self.messengerProfile?.nickname)
+                        return
+                    }
+                } catch { continue }
+            }
+        }
         sessionPersistenceTask?.cancel()
         sessionPersistenceTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -1006,6 +1040,22 @@ public final class MessengerStore {
                     // Retain the previous Keychain session through transient disconnections.
                 }
             }
+        }
+    }
+
+    func refreshProfileAvatar() {
+        guard let account = BackendProcess.shared.activeAccountID, let path = nativeBackendSocketPath else { return }
+        if let lastAvatarRefresh, Date().timeIntervalSince(lastAvatarRefresh) < 60 { return }
+        lastAvatarRefresh = Date()
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let profile = try await BackendAPIClient(socketPath: path).scoped(to: account).profile(refresh: true)
+                guard BackendProcess.shared.activeAccountID == account, profile.accountID == account,
+                      !profile.avatarURL.isEmpty, let old = messengerProfile else { return }
+                messengerProfile = MessengerProfile(name: old.name, avatarURL: profile.avatarURL,
+                                                   username: old.username, nickname: old.nickname)
+            } catch { }
         }
     }
 
@@ -1923,11 +1973,23 @@ public final class MessengerStore {
         nativeBackendSocketPath = nil
         BackendProcess.shared.setActiveAccountID(nil)
         NativeMediaCache.shared.clear()
+        profileRefreshTask?.cancel()
+        profileRefreshTask = nil
+        lastAvatarRefresh = nil
         messengerProfile = nil
         uncertainSends = []
         pendingFileQueue.removeAll()
         isSendingFile = false
         fileSendErrorMessage = nil
+        stickerCatalog = []
+        gifCatalog = []
+        isLoadingStickers = false
+        isLoadingGifs = false
+        stickerCatalogErrorMessage = nil
+        gifCatalogErrorMessage = nil
+        isSendingPickerMedia = false
+        stickerCatalogRequest = nil
+        gifCatalogRequest = nil
         replyingToMessage = nil
         inspectingReactionsForMessage = nil
         reactionDetails = []
@@ -1971,6 +2033,156 @@ public final class MessengerStore {
             pendingFileQueue.append(PendingFileSend(source: .file(url), threadID: threadID))
         } else {
             sendNativeFile(from: url, threadID: threadID)
+        }
+    }
+
+    // MARK: - Sticker and GIF picker catalogs
+    //
+    // mautrix-meta does not expose a sticker package catalog or Giphy picker,
+    // so these panels list the stickers and animated GIFs that already exist
+    // in the signed-in account's synced history (real data only).
+
+    public func loadStickerCatalog(force: Bool = false) {
+        guard let socketPath = nativeBackendSocketPath else { return }
+        if !force, !stickerCatalog.isEmpty || isLoadingStickers { return }
+        let request = UUID()
+        stickerCatalogRequest = request
+        isLoadingStickers = true
+        stickerCatalogErrorMessage = nil
+        Task { [weak self] in
+            do {
+                let items = try await BackendAPIClient(socketPath: socketPath).stickers()
+                guard let self, self.stickerCatalogRequest == request, self.nativeBackendSocketPath == socketPath else { return }
+                self.stickerCatalog = items
+                self.isLoadingStickers = false
+            } catch {
+                guard let self, self.stickerCatalogRequest == request, self.nativeBackendSocketPath == socketPath else { return }
+                self.isLoadingStickers = false
+                self.stickerCatalogErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    public func loadGifCatalog(force: Bool = false) {
+        guard let socketPath = nativeBackendSocketPath else { return }
+        if !force, !gifCatalog.isEmpty || isLoadingGifs { return }
+        let request = UUID()
+        gifCatalogRequest = request
+        isLoadingGifs = true
+        gifCatalogErrorMessage = nil
+        Task { [weak self] in
+            do {
+                let items = try await BackendAPIClient(socketPath: socketPath).gifs()
+                guard let self, self.gifCatalogRequest == request, self.nativeBackendSocketPath == socketPath else { return }
+                self.gifCatalog = items
+                self.isLoadingGifs = false
+            } catch {
+                guard let self, self.gifCatalogRequest == request, self.nativeBackendSocketPath == socketPath else { return }
+                self.isLoadingGifs = false
+                self.gifCatalogErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    public func sendSticker(_ item: BackendStickerItem) {
+        guard let threadID = selectedThreadID ?? activeHeader?.threadId else {
+            fileSendErrorMessage = "Open a conversation before sending a sticker."
+            return
+        }
+        let attachment = MessageAttachment(
+            id: item.attachmentID,
+            kind: "sticker",
+            url: "messengernative-media://media/\(item.attachmentID)",
+            aspectRatio: item.aspectRatio,
+            title: "Sticker",
+            mimeType: item.mimeType ?? "image/webp"
+        )
+        sendPickerMedia(threadID: threadID, optimisticAttachment: attachment, reloadCatalogAfterSend: true) { api, requestID in
+            try await api.sendSticker(threadID: threadID, clientRequestID: requestID, stickerID: item.stickerID)
+        }
+    }
+
+    public func sendGif(_ item: BackendGifItem) {
+        guard let threadID = selectedThreadID ?? activeHeader?.threadId else {
+            fileSendErrorMessage = "Open a conversation before sending a GIF."
+            return
+        }
+        let attachment = MessageAttachment(
+            id: item.attachmentID,
+            kind: "image",
+            url: "messengernative-media://media/\(item.attachmentID)",
+            aspectRatio: item.aspectRatio,
+            title: item.filename ?? "GIF",
+            mimeType: "image/gif"
+        )
+        sendPickerMedia(threadID: threadID, optimisticAttachment: attachment, reloadCatalogAfterSend: false) { api, requestID in
+            try await api.sendGif(threadID: threadID, clientRequestID: requestID, attachmentID: item.attachmentID)
+        }
+    }
+
+    private func sendPickerMedia(
+        threadID: String,
+        optimisticAttachment: MessageAttachment,
+        reloadCatalogAfterSend: Bool,
+        perform: @escaping (BackendAPIClient, String) async throws -> BackendSendResult
+    ) {
+        guard nativeBackendSocketPath != nil else {
+            fileSendErrorMessage = "The local Messenger backend is not connected."
+            return
+        }
+        guard let threadIDForTask = selectedThreadID ?? activeHeader?.threadId, threadIDForTask == threadID else {
+            fileSendErrorMessage = "Open a conversation before sending."
+            return
+        }
+        guard !isSendingFile, !isSendingPickerMedia else { return }
+        let socketPath = nativeBackendSocketPath!
+        isSendingPickerMedia = true
+        fileSendErrorMessage = nil
+        let requestID = UUID().uuidString
+        let optimisticID = "opt_picker_\(requestID)"
+        var current = messagesByThread[threadID] ?? []
+        current.append(ChatMessage(
+            id: optimisticID,
+            senderName: "You",
+            isOutgoing: true,
+            text: "",
+            timestampMs: Int64(Date().timeIntervalSince1970 * 1000),
+            attachments: [optimisticAttachment],
+            deliveryStatus: "sending",
+            isOptimistic: true
+        ))
+        setMessages(current, for: threadID)
+        latestRevision &+= 1
+        Task { [weak self] in
+            do {
+                let result = try await perform(BackendAPIClient(socketPath: socketPath), requestID)
+                guard result.state == "sent" else { throw BackendAPIError.fileSendUncertain }
+                guard let self else { return }
+                if var messages = self.messagesByThread[threadID] {
+                    let beforeCount = messages.count
+                    messages.removeAll { $0.id == optimisticID }
+                    if messages.count != beforeCount {
+                        self.setMessages(messages, for: threadID)
+                    }
+                }
+                try await self.loadNativeMessages(threadID: threadID, socketPath: socketPath)
+                if reloadCatalogAfterSend {
+                    self.loadStickerCatalog(force: true)
+                }
+                self.fileSendErrorMessage = nil
+            } catch {
+                guard let self else { return }
+                if var messages = self.messagesByThread[threadID] {
+                    let beforeCount = messages.count
+                    messages.removeAll { $0.id == optimisticID }
+                    if messages.count != beforeCount {
+                        self.setMessages(messages, for: threadID)
+                    }
+                }
+                self.fileSendErrorMessage = error.localizedDescription
+                await self.reloadUncertainSends(socketPath: socketPath)
+            }
+            self?.isSendingPickerMedia = false
         }
     }
 

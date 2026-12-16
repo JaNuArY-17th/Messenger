@@ -7,6 +7,8 @@ struct NativeAuthView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var accountMode = false
+    @State private var passwordVisible = false
+    @FocusState private var accountField: String?
     @State private var inputs: [String: String] = [:]
     @Environment(\.locale) private var locale
     private func tr(_ vi: String, _ en: String) -> String { locale.language.languageCode?.identifier == "vi" ? vi : en }
@@ -190,14 +192,56 @@ struct NativeAuthView: View {
                         }.buttonStyle(MessengerLoginButtonStyle(tint: messengerBlue))
                     }
                 } else {
-                    TextField(tr("Email hoặc số điện thoại", "Email or phone"), text: binding("username"))
-                        .textContentType(.username)
-                    SecureField(tr("Mật khẩu", "Password"), text: binding("password"))
-                        .textContentType(.password)
-                    Button(tr("Đăng nhập", "Sign in")) {
-                        store.submitNativeSignIn(inputs)
-                        inputs.removeAll()
-                    }.buttonStyle(MessengerLoginButtonStyle(tint: messengerBlue))
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 9) {
+                            SolarIcon(name: .userID, size: 13)
+                                .foregroundStyle(.secondary)
+                            TextField(tr("Email hoặc số điện thoại", "Email or phone"), text: binding("username"))
+                                .textFieldStyle(.plain)
+                                .font(.googleSans(size: 12))
+                                .textContentType(.username)
+                                .focused($accountField, equals: "username")
+                                .onSubmit { accountField = "password" }
+                        }
+                        .padding(.horizontal, 12)
+                        .liquidGlassSingleLineInput(cornerRadius: 14, isFocused: accountField == "username", accent: accent)
+
+                        HStack(spacing: 9) {
+                            SolarIcon(name: .lock, size: 13)
+                                .foregroundStyle(.secondary)
+                            Group {
+                                if passwordVisible {
+                                    TextField(tr("Mật khẩu", "Password"), text: binding("password"))
+                                } else {
+                                    SecureField(tr("Mật khẩu", "Password"), text: binding("password"))
+                                }
+                            }
+                            .textFieldStyle(.plain)
+                                .font(.googleSans(size: 12))
+                            .textContentType(.password)
+                            .focused($accountField, equals: "password")
+                            .onSubmit { submitAccountForm() }
+                            Button {
+                                passwordVisible.toggle()
+                                accountField = "password"
+                            } label: {
+                                SolarIcon(name: passwordVisible ? .eyeOff : .eye, size: 13)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(passwordVisible ? tr("Ẩn mật khẩu", "Hide password") : tr("Hiện mật khẩu", "Show password"))
+                        }
+                        .padding(.horizontal, 12)
+                        .liquidGlassSingleLineInput(cornerRadius: 14, isFocused: accountField == "password", accent: accent)
+
+                        Button(tr("Đăng nhập", "Sign in")) { submitAccountForm() }
+                            .buttonStyle(LiquidGlassPrimaryButtonStyle(accent: accent))
+                            .disabled(inputs["username", default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                      inputs["password", default: ""].isEmpty || store.nativeLoginBusy)
+                    }
+                    .font(.googleSans(size: 12))
+                    .frame(maxWidth: .infinity)
+                    .onAppear { accountField = "username" }
                 }
                 if store.nativeLoginBusy { ProgressView().controlSize(.small) }
                 if let error = store.nativeLoginError { Text(error).foregroundStyle(.red) }
@@ -260,6 +304,16 @@ struct NativeAuthView: View {
             }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private func submitAccountForm() {
+        guard !store.nativeLoginBusy,
+              !(inputs["username"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !(inputs["password"] ?? "").isEmpty else { return }
+        accountField = nil
+        passwordVisible = false
+        store.submitNativeSignIn(inputs)
+        inputs.removeAll()
     }
 
     private func binding(_ key: String) -> Binding<String> {

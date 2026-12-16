@@ -57,19 +57,38 @@ struct NavigationRailView: View {
 
     private func folderButton(_ folder: InboxFolder) -> some View {
         let selected = store.selectedFolder == folder
+        let showsBadge = !isExpanded && folder == .chats && store.unreadTotalCount > 0
+        let badgeSize: CGFloat = store.unreadTotalCount > 99 ? 14 : (store.unreadTotalCount > 9 ? 11 : 9)
         return Button {
             store.switchFolder(folder)
         } label: {
             HStack(spacing: 12) {
                 SolarIcon(name: folder.icon, size: 18)
                     .frame(width: 28, height: 28)
+                    .mask {
+                        Rectangle()
+                            .overlay(alignment: .topTrailing) {
+                                if showsBadge {
+                                    Circle().frame(width: badgeSize, height: badgeSize)
+                                        .offset(x: 4, y: -4)
+                                        .blendMode(.destinationOut)
+                                }
+                            }
+                            .compositingGroup()
+                    }
                     .overlay(alignment: .topTrailing) {
-                        if liquidGlassEnabled && !isExpanded && folder == .chats && store.unreadTotalCount > 0 {
-                            Circle()
-                                .fill(accent)
-                                .frame(width: 8, height: 8)
-                                .overlay(Circle().stroke(.background, lineWidth: 1.5))
-                                .offset(x: -1, y: 1)
+                        if showsBadge {
+                            ZStack {
+                                Circle().fill(accent)
+                                Text(store.unreadTotalCount > 99 ? "99+" : "\(store.unreadTotalCount)")
+                                    .font(.googleSans(size: store.unreadTotalCount > 99 ? 5 : 6, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .fixedSize()
+                            }
+                                .frame(width: badgeSize, height: badgeSize)
+                                .offset(x: 4, y: -4)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
                         }
                     }
 
@@ -103,6 +122,7 @@ struct NavigationRailView: View {
         .buttonStyle(.plain)
         .help(store.l10n.folderTitle(folder))
         .accessibilityLabel(store.l10n.folderTitle(folder))
+        .accessibilityValue(folder == .chats && store.unreadTotalCount > 0 ? "\(store.unreadTotalCount)" : "")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -162,7 +182,9 @@ struct NavigationRailView: View {
             Group {
                 if let profile = store.messengerProfile,
                    !profile.name.isEmpty || profile.avatarURL != nil || profile.username != nil || profile.nickname != nil {
-                    CachedAvatarView(urlString: profile.avatarURL, title: profile.name, size: size)
+                    CachedAvatarView(urlString: profile.avatarURL, title: profile.name, size: size, onLoadFailure: {
+                        store.refreshProfileAvatar()
+                    })
                 } else {
                     SolarIcon(name: .userCircle, size: size)
                         .foregroundStyle(.secondary)

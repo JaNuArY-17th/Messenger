@@ -2,7 +2,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="MessengerNative"
+APP_NAME="Messenger"
+TARGET_NAME="MessengerNative"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 if [[ "${1:-}" == "--injection" ]]; then
@@ -27,7 +28,7 @@ if [[ "${1:-}" == "--injection" ]]; then
     fi
     # InjectionIII looks up each file's compiler command in the Xcode build log.
     DERIVED_DATA="$HOME/Library/Developer/Xcode/DerivedData/MessengerNativeInjection-$(pwd | cksum | cut -d' ' -f1)"
-    xcodebuild -quiet -scheme "$APP_NAME" -destination "platform=macOS,arch=$(uname -m)" \
+    xcodebuild -quiet -scheme "$TARGET_NAME" -destination "platform=macOS,arch=$(uname -m)" \
         -derivedDataPath "$DERIVED_DATA" -configuration Debug EMIT_FRONTEND_COMMAND_LINES=YES \
         'OTHER_SWIFT_FLAGS=$(inherited) -DINJECTION -Xfrontend -enable-experimental-opaque-type-erasure' \
         'OTHER_LDFLAGS=$(inherited) -Xlinker -interposable' build
@@ -36,8 +37,8 @@ else
     swift build -c release
     BIN_PATH="$(swift build -c release --show-bin-path)"
 fi
-EXECUTABLE="$BIN_PATH/$APP_NAME"
-SWIFT_BUNDLE="$BIN_PATH/${APP_NAME}_${APP_NAME}.bundle"
+EXECUTABLE="$BIN_PATH/$TARGET_NAME"
+SWIFT_BUNDLE="$BIN_PATH/${TARGET_NAME}_${TARGET_NAME}.bundle"
 
 echo "==> Assembling $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"

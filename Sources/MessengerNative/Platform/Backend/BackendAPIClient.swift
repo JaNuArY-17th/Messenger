@@ -308,6 +308,40 @@ struct BackendSendResult: Decodable, Sendable {
     let attachmentID: String?
 }
 
+public struct BackendStickerItem: Decodable, Identifiable, Sendable {
+    public let stickerID: String
+    public let attachmentID: String
+    public let mimeType: String?
+    public let width: Int64?
+    public let height: Int64?
+    public let updatedAt: Int64?
+
+    public var id: String { stickerID }
+
+    public var aspectRatio: Double? {
+        guard let width, let height, width > 0, height > 0 else { return nil }
+        return Double(width) / Double(height)
+    }
+}
+
+public struct BackendGifItem: Decodable, Identifiable, Sendable {
+    public let attachmentID: String
+    public let filename: String?
+    public let mimeType: String?
+    public let width: Int64?
+    public let height: Int64?
+    public let fileSize: Int64?
+    public let hasLocalData: Bool?
+    public let updatedAt: Int64?
+
+    public var id: String { attachmentID }
+
+    public var aspectRatio: Double? {
+        guard let width, let height, width > 0, height > 0 else { return nil }
+        return Double(width) / Double(height)
+    }
+}
+
 struct BackendUncertainSend: Decodable, Identifiable, Sendable {
     let clientRequestID: String
     let threadID: String
@@ -334,6 +368,10 @@ struct BackendAPIClient: Sendable {
     @MainActor
     func scoped(to accountID: String) -> BackendAPIClient {
         BackendAPIClient(socketPath: socketPath, accountID: accountID)
+    }
+
+    func profile(refresh: Bool = false) async throws -> BackendProfile {
+        try await request("GET", path: refresh ? "/v1/profile?refresh=1" : "/v1/profile", body: nil)
     }
 
     func health() async throws -> BackendHealth {
@@ -550,6 +588,32 @@ struct BackendAPIClient: Sendable {
             mimeType: mimeType
         ))
         return try await request("POST", path: "/v1/messages/media", body: payload)
+    }
+
+    func stickers() async throws -> [BackendStickerItem] {
+        try await get("/v1/stickers")
+    }
+
+    func gifs() async throws -> [BackendGifItem] {
+        try await get("/v1/gifs")
+    }
+
+    func sendSticker(threadID: String, clientRequestID: String, stickerID: String) async throws -> BackendSendResult {
+        struct StickerRequest: Encodable, Sendable {
+            let clientRequestID: String
+            let stickerID: String
+        }
+        let payload = try JSONEncoder().encode(StickerRequest(clientRequestID: clientRequestID, stickerID: stickerID))
+        return try await request("POST", path: "/v1/threads/\(encodedPathSegment(threadID))/stickers", body: payload)
+    }
+
+    func sendGif(threadID: String, clientRequestID: String, attachmentID: String) async throws -> BackendSendResult {
+        struct GifRequest: Encodable, Sendable {
+            let clientRequestID: String
+            let attachmentID: String
+        }
+        let payload = try JSONEncoder().encode(GifRequest(clientRequestID: clientRequestID, attachmentID: attachmentID))
+        return try await request("POST", path: "/v1/threads/\(encodedPathSegment(threadID))/gifs", body: payload)
     }
 
     func react(threadID: String, messageID: String, emoji: String) async throws {
@@ -874,4 +938,10 @@ struct NativeDisplayText: Decodable, Sendable {
   text = try obj.decode(String.self, forKey: .text)
  }
  enum Keys: String, CodingKey { case text }
+}
+
+struct BackendProfile: Decodable, Sendable {
+    let accountID: String
+    let name: String
+    let avatarURL: String
 }

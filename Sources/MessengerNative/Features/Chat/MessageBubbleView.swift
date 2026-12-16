@@ -139,6 +139,10 @@ struct MessageBubbleView: View, @MainActor Equatable {
     let incomingAvatarURL: String?
     let incomingTitle: String
     let accentColor: Color
+    var themeGradient: [Color] = []
+    var themeIncoming: Color? = nil
+    var themeOutgoingText: Color? = nil
+    var themeIncomingText: Color? = nil
     let fontSize: Double
     var fontID: String = AppFontManager.defaultFontID
     let cornerRadius: Double
@@ -161,6 +165,10 @@ struct MessageBubbleView: View, @MainActor Equatable {
         lhs.incomingAvatarURL == rhs.incomingAvatarURL &&
         lhs.incomingTitle == rhs.incomingTitle &&
         lhs.accentColor == rhs.accentColor &&
+        lhs.themeGradient == rhs.themeGradient &&
+        lhs.themeIncoming == rhs.themeIncoming &&
+        lhs.themeOutgoingText == rhs.themeOutgoingText &&
+        lhs.themeIncomingText == rhs.themeIncomingText &&
         lhs.fontSize == rhs.fontSize &&
         lhs.fontID == rhs.fontID &&
         lhs.cornerRadius == rhs.cornerRadius &&
@@ -721,7 +729,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
     }
 
     private var incomingBubbleColor: Color {
-        Color(.sRGB, white: colorScheme == .dark ? 0.30 : 0.91, opacity: 1)
+        themeIncoming ?? Color(.sRGB, white: colorScheme == .dark ? 0.30 : 0.91, opacity: 1)
     }
 
     private var textBubble: some View {
@@ -729,7 +737,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
             .font(.googleSans(size: fontSize, weight: .regular))
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
-            .foregroundStyle(message.isOutgoing ? Color.white : Color.primary)
+            .foregroundStyle(message.isOutgoing ? (themeOutgoingText ?? .white) : (themeIncomingText ?? .primary))
             .opacity(message.isOptimistic ? 0.68 : 1)
             .padding(.horizontal, isCompact ? 12 : 14)
             .padding(.vertical, isCompact ? 7 : 9)
@@ -739,7 +747,11 @@ struct MessageBubbleView: View, @MainActor Equatable {
                 replyOverlap = height
             }
             .background {
-                bubbleShape.fill(message.isOutgoing ? accentColor : incomingBubbleColor)
+                if message.isOutgoing && themeGradient.count >= 2 {
+                    bubbleShape.fill(LinearGradient(colors: themeGradient, startPoint: .leading, endPoint: .trailing))
+                } else {
+                    bubbleShape.fill(message.isOutgoing ? accentColor : incomingBubbleColor)
+                }
             }
             .overlay {
                 if liquidGlassEnabled && message.isOutgoing {

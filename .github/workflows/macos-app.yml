@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+env:
+  GOEXPERIMENT: jsonv2
+
 jobs:
   build:
     runs-on: macos-latest
@@ -35,18 +38,18 @@ jobs:
       - name: Build and verify the single app bundle
         run: |
           ./scripts/build_app.sh
-          test -x build/MessengerNative.app/Contents/MacOS/MessengerNative
-          test -x build/MessengerNative.app/Contents/Helpers/MessengerBackend
-          test -s build/MessengerNative.app/Contents/Resources/CorrespondingSource.zip
-          unzip -t build/MessengerNative.app/Contents/Resources/CorrespondingSource.zip
-          ./scripts/verify_native_bundle.sh build/MessengerNative.app
-          codesign --verify --deep --strict --verbose=2 build/MessengerNative.app
-          ditto -c -k --keepParent build/MessengerNative.app build/MessengerNative-macos.zip
+          test -x build/Messenger.app/Contents/MacOS/Messenger
+          test -x build/Messenger.app/Contents/Helpers/MessengerBackend
+          test -s build/Messenger.app/Contents/Resources/CorrespondingSource.zip
+          unzip -t build/Messenger.app/Contents/Resources/CorrespondingSource.zip
+          ./scripts/verify_native_bundle.sh build/Messenger.app
+          codesign --verify --deep --strict --verbose=2 build/Messenger.app
+          ditto -c -k --keepParent build/Messenger.app build/Messenger-macos.zip
 
       - name: Upload app bundle
         uses: actions/upload-artifact@v4
         with:
-          name: MessengerNative-macos-${{ runner.arch }}
-          path: build/MessengerNative-macos.zip
+          name: Messenger-macos-${{ runner.arch }}
+          path: build/Messenger-macos.zip
           if-no-files-found: error
           retention-days: 14

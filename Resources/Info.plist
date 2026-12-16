@@ -9,7 +9,7 @@
     <key>CFBundleDisplayName</key>
     <string>Messenger</string>
     <key>CFBundleExecutable</key>
-    <string>MessengerNative</string>
+    <string>Messenger</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>

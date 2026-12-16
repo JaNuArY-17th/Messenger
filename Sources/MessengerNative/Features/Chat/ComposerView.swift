@@ -7,11 +7,17 @@ struct ComposerView: View {
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
     @State private var composerHeight: CGFloat = 30
     @State private var isEmojiPickerPresented = false
+    @State private var isStickerPickerPresented = false
+    @State private var isGifPickerPresented = false
 
     private let composerRowHeight: CGFloat = 36
 
+    private var theme: ConversationTheme? {
+        store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader?.theme : nil
+    }
+
     private var accent: Color {
-        store.accentTheme.color
+        theme?.color(theme?.controls) ?? theme?.color(theme?.outgoing) ?? store.accentTheme.color
     }
 
     var body: some View {
@@ -115,8 +121,63 @@ struct ComposerView: View {
                     .help(store.l10n.sendPhoto)
                     .accessibilityLabel(store.l10n.sendPhoto)
                     .disabled(store.isSendingFile)
+
+                    Button {
+                        isStickerPickerPresented.toggle()
+                        if isStickerPickerPresented {
+                            store.loadStickerCatalog()
+                        }
+                    } label: {
+                        SolarIcon(name: .sticker, size: 19)
+                            .foregroundStyle(accent)
+                    }
+                    .buttonStyle(.plain)
+                    .help(store.l10n.sendSticker)
+                    .accessibilityLabel(store.l10n.sendSticker)
+                    .disabled(store.isSendingFile || store.isSendingPickerMedia || store.selectedThreadID == nil)
+                    .popover(isPresented: $isStickerPickerPresented, arrowEdge: .bottom) {
+                        StickerPickerView(
+                            store: store,
+                            onSelect: { item in
+                                store.sendSticker(item)
+                                isStickerPickerPresented = false
+                            },
+                            onClose: { isStickerPickerPresented = false }
+                        )
+                    }
+
+                    Button {
+                        isGifPickerPresented.toggle()
+                        if isGifPickerPresented {
+                            store.loadGifCatalog()
+                        }
+                    } label: {
+                        Text("GIF")
+                            .font(.googleSans(size: 11, weight: .heavy))
+                            .foregroundStyle(accent)
+                            .frame(width: composerRowHeight, height: composerRowHeight)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(store.l10n.sendGif)
+                    .accessibilityLabel(store.l10n.sendGif)
+                    .disabled(store.isSendingFile || store.isSendingPickerMedia || store.selectedThreadID == nil)
+                    .popover(isPresented: $isGifPickerPresented, arrowEdge: .bottom) {
+                        GifPickerView(
+                            store: store,
+                            onSelect: { item in
+                                store.sendGif(item)
+                                isGifPickerPresented = false
+                            },
+                            onClose: { isGifPickerPresented = false }
+                        )
+                    }
                 }
                 .frame(height: composerRowHeight)
+                .onChange(of: store.selectedThreadID) {
+                    isStickerPickerPresented = false
+                    isGifPickerPresented = false
+                }
 
                 // Native macOS text input (full Telex/VNI IME + Enter to send + Shift+Enter newline + auto-focus)
                 ZStack(alignment: .leading) {
@@ -172,6 +233,11 @@ struct ComposerView: View {
                     }
                 }
                 .liquidGlassInputContainer(cornerRadius: 18, accent: accent)
+                .background {
+                    if let color = theme?.color(theme?.input) {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous).fill(color)
+                    }
+                }
 
                 // Send or Quick Reaction button
                 if store.currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -200,7 +266,10 @@ struct ComposerView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
-            .background(liquidGlassEnabled ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.clear))
+            .background {
+                if let color = theme?.color(theme?.composer) { color }
+                else if liquidGlassEnabled { Rectangle().fill(.ultraThinMaterial) }
+            }
             .overlay(alignment: .top) {
                 if liquidGlassEnabled {
                     Rectangle()

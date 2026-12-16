@@ -260,7 +260,8 @@ struct SidebarView: View {
                                 .padding(.top, 4)
                         }
                     }
-                    .padding(.horizontal, 10)
+                    .padding(.leading, 10)
+                    .padding(.trailing, 17)
                     .padding(.vertical, 8)
                 }
             }

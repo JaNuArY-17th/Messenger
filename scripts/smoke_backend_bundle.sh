@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_BUNDLE="${1:-$ROOT_DIR/build/MessengerNative.app}"
+APP_BUNDLE="${1:-$ROOT_DIR/build/Messenger.app}"
 HELPER="$APP_BUNDLE/Contents/Helpers/MessengerBackend"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/MessengerNative-backend-smoke.XXXXXX")"
 SOCKET_PATH="$TMP_DIR/backend.sock"

@@ -9,6 +9,10 @@ Icons in this directory are from Solar Icons by 480 Design and are licensed unde
 
 The icon assets have been recolored at display time; the Dock app icon uses the Solar Bold chat-round glyph over MessengerNative's existing gradient background.
 
+## Sticker Icon
+
+- `sticker.svg` is hand-drawn for MessengerNative in the same 24x24 Solar Bold visual style (rounded sticker with folded corner and smile); it is not part of the Solar icon collection and carries no third-party license.
+
 ## Send Icon
 
 - Source: https://www.svgrepo.com/svg/460074/send

@@ -263,6 +263,11 @@ func persistTableWithRemap(ctx context.Context, db *sql.DB, batch *table.LSTable
 			return err
 		}
 	}
+	for _, gradient := range batch.LSUpsertGradientColor {
+		if err = persistThemeGradient(ctx, tx, gradient); err != nil {
+			return err
+		}
+	}
 	for _, thread := range batch.LSDeleteThenInsertThread {
 		threadKey := mapThreadKey(thread.ThreadKey)
 		touchedThreads[strconv.FormatInt(threadKey, 10)] = struct{}{}
@@ -286,6 +291,28 @@ func persistTableWithRemap(ctx context.Context, db *sql.DB, batch *table.LSTable
 		if err = persistThreadTheme(ctx, tx, threadKey, thread.ThemeFbid, thread.OutgoingBubbleColor); err != nil {
 			return err
 		}
+	}
+	// Palette updates can arrive independently of thread metadata.
+	for _, theme := range batch.LSUpsertTheme {
+		if theme != nil {
+			if err = touchThemeThreads(ctx, tx, touchedThreads, theme.Fbid); err != nil {
+				return err
+			}
+		}
+	}
+	for _, gradient := range batch.LSUpsertGradientColor {
+		if gradient != nil {
+			if err = touchThemeThreads(ctx, tx, touchedThreads, gradient.ThemeFbid); err != nil {
+				return err
+			}
+		}
+	}
+	for _, update := range batch.LSUpdateThreadTheme {
+		if update == nil || update.ThreadKey == 0 {
+			continue
+		}
+		threadID := strconv.FormatInt(mapThreadKey(update.ThreadKey), 10)
+		touchedThreads[threadID] = struct{}{}
 	}
 	for _, img := range batch.LSSetThreadImageURL {
 		if img.ThreadKey == 0 {
@@ -385,6 +412,9 @@ func persistTableWithRemap(ctx context.Context, db *sql.DB, batch *table.LSTable
 		if err = persistMessageWithReply(ctx, tx, message.MessageId, threadKey, message.SenderId, message.Text, message.TimestampMs, message.SendStatus, selfUserID, message.ReplySourceId, message.ReplyToUserId, firstNonEmpty(message.ReplyMessageText, message.ReplySnippet)); err != nil {
 			return err
 		}
+		if err = persistMessageStickerID(ctx, tx, message.MessageId, message.StickerId); err != nil {
+			return err
+		}
 	}
 	for _, message := range batch.LSUpsertMessage {
 		threadKey := mapThreadKey(message.ThreadKey)
@@ -392,11 +422,17 @@ func persistTableWithRemap(ctx context.Context, db *sql.DB, batch *table.LSTable
 		if err = persistMessageWithReply(ctx, tx, message.MessageId, threadKey, message.SenderId, message.Text, message.TimestampMs, message.SendStatus, selfUserID, message.ReplySourceId, message.ReplyToUserId, firstNonEmpty(message.ReplyMessageText, message.ReplySnippet)); err != nil {
 			return err
 		}
+		if err = persistMessageStickerID(ctx, tx, message.MessageId, message.StickerId); err != nil {
+			return err
+		}
 	}
 	for _, message := range batch.LSDeleteThenInsertMessage {
 		threadKey := mapThreadKey(message.ThreadKey)
 		touchedThreads[strconv.FormatInt(threadKey, 10)] = struct{}{}
 		if err = persistMessageWithReply(ctx, tx, message.MessageId, threadKey, message.SenderId, message.Text, message.TimestampMs, message.SendStatus, selfUserID, message.ReplySourceId, message.ReplyToUserId, firstNonEmpty(message.ReplyMessageText, message.ReplySnippet)); err != nil {
+			return err
+		}
+		if err = persistMessageStickerID(ctx, tx, message.MessageId, message.StickerId); err != nil {
 			return err
 		}
 	}
@@ -808,6 +844,16 @@ func persistMessageWithReply(ctx context.Context, tx *sql.Tx, messageID string, 
 		return err
 	}
 	return nil
+}
+
+// persistMessageStickerID records the Messenger catalog sticker ID carried by
+// a Lightspeed message so the sticker can be re-sent with SendType STICKER.
+func persistMessageStickerID(ctx context.Context, tx *sql.Tx, messageID string, stickerID int64) error {
+	if messageID == "" || stickerID <= 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE messages SET sticker_id=? WHERE id=? AND sticker_id=0`, stickerID, messageID)
+	return err
 }
 
 func inferKindFromAttachmentType(attType table.AttachmentType, mimeType, fallback string) string {

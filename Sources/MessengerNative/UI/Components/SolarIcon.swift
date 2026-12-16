@@ -42,6 +42,7 @@ enum SolarIconName: String {
     case send
     case shield
     case shieldLock = "shield-lock"
+    case sticker
     case shop
     case smileCircle = "smile-circle"
     case userCircle = "user-circle"

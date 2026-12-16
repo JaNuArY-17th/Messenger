@@ -10,8 +10,11 @@ struct ChatView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
     @State private var isDropTargeted = false
+    private var theme: ConversationTheme? {
+        store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader?.theme : nil
+    }
     private var accent: Color {
-        store.accentTheme.color
+        theme?.color(theme?.controls) ?? theme?.color(theme?.outgoing) ?? store.accentTheme.color
     }
 
     var body: some View {
@@ -26,7 +29,13 @@ struct ChatView: View {
 
             ComposerView(store: store)
         }
-        .background(chatBackdrop)
+        .background {
+            ZStack {
+                chatBackdrop
+                if let url = theme?.wallpaperURL { ConversationWallpaper(url: url) }
+                else if let color = theme?.color(theme?.background) { color }
+            }
+        }
         .overlay {
             if isDropTargeted {
                 ZStack {
@@ -130,6 +139,7 @@ struct ChatView: View {
             VStack(alignment: .leading, spacing: 1.5) {
                 Text(title)
                     .font(.googleSans(size: 14.5, weight: .semibold))
+                    .foregroundStyle(theme?.color(theme?.title) ?? .primary)
                     .lineLimit(1)
 
                 if store.isOtherTyping {
@@ -141,7 +151,7 @@ struct ChatView: View {
                           subtitle != "End-to-end encrypted" {
                     Text(subtitle)
                         .font(.googleSans(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(theme?.color(theme?.subtitle) ?? .secondary)
                 }
             }
             }
@@ -171,7 +181,10 @@ struct ChatView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(liquidGlassEnabled ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.clear))
+        .background {
+            if let color = theme?.color(theme?.header) { color }
+            else if liquidGlassEnabled { Rectangle().fill(.ultraThinMaterial) }
+        }
         .overlay(alignment: .bottom) {
             if liquidGlassEnabled {
                 Rectangle()
@@ -181,6 +194,29 @@ struct ChatView: View {
         }
     }
 
+}
+
+private struct ConversationWallpaper: View {
+    let url: String
+    @State private var image: NSImage?
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let image {
+                Image(nsImage: image).resizable().scaledToFill()
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .clipped()
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task(id: url) {
+            image = nil
+            let loaded = await NativeMediaCache.shared.loadImage(from: url, maxPixelSize: 2048)
+            guard !Task.isCancelled else { return }
+            image = loaded
+        }
+    }
 }
 
 private struct IndexedMessages: RandomAccessCollection {
@@ -195,6 +231,9 @@ private struct MessageListView: View {
     var stabilizedMaxBubbleWidth: CGFloat? = nil
     var isPanelAnimating: Bool = false
     @Environment(\.colorScheme) private var colorScheme
+    private var theme: ConversationTheme? {
+        store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader?.theme : nil
+    }
     private var accent: Color { store.accentTheme.color }
     @State private var visibleMessageID: String?
     @State private var scroll = ChatScrollCoordinator()
@@ -268,7 +307,11 @@ private struct MessageListView: View {
                                 maxBubbleWidth: maxBubbleWidth,
                                 incomingAvatarURL: headerAvatar,
                                 incomingTitle: headerTitle,
-                                accentColor: accent,
+                                accentColor: theme?.color(theme?.outgoing) ?? accent,
+                                themeGradient: theme?.gradientColors ?? [],
+                                themeIncoming: theme?.color(theme?.incoming),
+                                themeOutgoingText: theme?.color(theme?.outgoingText) ?? theme?.contrastingText(on: theme?.gradientColors.count ?? 0 >= 2 ? (theme?.gradient ?? []) : [theme?.outgoing].compactMap { $0 }),
+                                themeIncomingText: theme?.color(theme?.incomingText),
                                 fontSize: store.messageFontSize,
                                 fontID: AppFontManager.shared.activeFontID,
                                 cornerRadius: max(store.bubbleCornerRadius, 14),

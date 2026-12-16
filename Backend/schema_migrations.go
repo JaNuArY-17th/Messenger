@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const currentDatabaseSchemaVersion = 8
+const currentDatabaseSchemaVersion = 9
 
 func checkDatabaseSchemaVersion(db *sql.DB) error {
 	var version int
@@ -121,6 +121,10 @@ func migrateDatabaseSchema(ctx context.Context, db *sql.DB) error {
 			}
 			if err := clearPoisonedEncryptedBackfillCursors(ctx, db); err != nil {
 				return fmt.Errorf("schema migration %d: reset E2EE backfill cursors: %w", next, err)
+			}
+		case 9:
+			if err := ensureTableColumn(db, "messages", "sticker_id", `ALTER TABLE messages ADD COLUMN sticker_id INTEGER NOT NULL DEFAULT 0`); err != nil {
+				return fmt.Errorf("schema migration %d: add messages.sticker_id: %w", next, err)
 			}
 		default:
 			return fmt.Errorf("no migration registered for schema version %d", next)
