@@ -7,7 +7,7 @@ struct MainSplitView: View {
     @Binding var liquidGlassEnabled: Bool
     @Environment(\.colorScheme) private var colorScheme
     @State private var sidebarWidth: CGFloat?
-    @AppStorage("messenger.navigationRailExpanded") private var expandRail = false
+    @AppStorage("messenger.navigationRailExpanded") private var isNavRailExpanded = true
     private static let panelAnimation: Animation = .spring(response: 0.28, dampingFraction: 0.88)
     @State private var isPanelAnimating = false
     @State private var panelAnimationTask: Task<Void, Never>?
@@ -30,8 +30,7 @@ struct MainSplitView: View {
                     let selected = store.selectedThreadID != nil || store.activeHeader != nil
                     let showInfo = selected && store.showThreadInfo
                     let gap = MessengerDesktop.gap
-                    let expanded = expandRail && geometry.size.width >= 940
-                    let railWidth: CGFloat = expanded ? 192 : MessengerDesktop.railWidth
+                    let railWidth: CGFloat = isNavRailExpanded ? 190 : 50
                     let available = geometry.size.width - railWidth - 3 * gap
                     let preferredWidth = sidebarWidth ?? min(480, max(300, geometry.size.width * 0.30))
                     let width = min(preferredWidth, max(260, available - gap - 390))
@@ -41,12 +40,18 @@ struct MainSplitView: View {
                     let maxBubbleWidth = MessengerDesktop.bubbleWidth(in: chatWidth)
 
                     HStack(spacing: gap) {
-                        NavigationRailView(store: store, isChatListCollapsed: $isChatListCollapsed,
-                                           expanded: expanded, canExpand: geometry.size.width >= 940,
-                                           toggleRail: { animatePanelChange { expandRail.toggle() } }) {
-                            isSettingsPresented = true
-                        }
-                        .frame(width: railWidth)
+                        NavigationRailView(
+                            store: store,
+                            isExpanded: $isNavRailExpanded,
+                            onToggleExpand: {
+                                animatePanelChange {
+                                    isNavRailExpanded.toggle()
+                                }
+                            },
+                            onOpenSettings: {
+                                isSettingsPresented = true
+                            }
+                        )
                         if !isChatListCollapsed {
                             VStack(spacing: 0) {
                                 if store.isE2EEPinChallengeActive {
@@ -117,6 +122,12 @@ struct MainSplitView: View {
                         }
                     }
                     .animation(.easeInOut(duration: 0.18), value: isChatListCollapsed)
+                    .animation(Self.panelAnimation, value: isNavRailExpanded)
+                    .onChange(of: store.selectedFolder) { _, _ in
+                        if isChatListCollapsed {
+                            animatePanelChange { isChatListCollapsed = false }
+                        }
+                    }
                     .onChange(of: store.searchFocusTrigger) { _, _ in
                         focusSearchOnExpand = isChatListCollapsed
                         isChatListCollapsed = false
