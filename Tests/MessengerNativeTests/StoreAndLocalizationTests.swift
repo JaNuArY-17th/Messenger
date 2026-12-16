@@ -19,6 +19,19 @@ final class StoreAndLocalizationTests: XCTestCase {
         XCTAssertEqual(en.reloadChat, "Reload Chat")
     }
 
+    func testMessagePageDecodesOptionalConversationTheme() throws {
+        let json = """
+        {"messages":[],"hasMoreCached":false,"historyState":"unknown","connectionStatus":"connected",
+         "theme":{"wallpaper":"https://scontent.fbcdn.net/chat.png","outgoing":"#abcdef"}}
+        """
+        let page = try JSONDecoder().decode(BackendMessagesPage.self, from: Data(json.utf8))
+        XCTAssertEqual(page.theme?.wallpaperURL, "https://scontent.fbcdn.net/chat.png")
+        XCTAssertEqual(page.theme?.outgoing, "#abcdef")
+        let other = json.replacingOccurrences(of: "scontent.fbcdn.net", with: "fbcdn.net.example.com")
+        let untrusted = try JSONDecoder().decode(BackendMessagesPage.self, from: Data(other.utf8))
+        XCTAssertNil(untrusted.theme?.wallpaperURL)
+    }
+
     func testRestorePINAcceptsOnlySixASCIIDigits() {
         XCTAssertTrue(MessengerStore.isSixDigitRestorePIN("012345"))
         XCTAssertFalse(MessengerStore.isSixDigitRestorePIN("１２３４５６"))
@@ -41,6 +54,7 @@ final class StoreAndLocalizationTests: XCTestCase {
 
         store.dismissE2EEPinChallenge()
         XCTAssertFalse(store.isE2EEPinChallengeActive)
+        XCTAssertTrue(store.e2eeRestoreAvailable)
 
         store.isE2EEPinChallengeDismissed = false
         store.encryptedHistoryStatus = BackendHistoryStatus(

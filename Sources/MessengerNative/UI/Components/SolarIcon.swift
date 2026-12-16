@@ -59,6 +59,10 @@ struct SolarIcon: View {
     let name: SolarIconName
     var size: CGFloat = 16
 
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
+
     var body: some View {
         Group {
             if let image = name.image {

@@ -21,6 +21,9 @@ enum GoogleSansFont {
 
     @MainActor
     static func font(size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        if AppFontManager.shared.activeFontID == AppFontManager.defaultFontID {
+            return .system(size: size, weight: weight)
+        }
         let ctFont = AppFontManager.shared.resolveCTFont(size: size, weight: weight)
         return Font(ctFont)
     }

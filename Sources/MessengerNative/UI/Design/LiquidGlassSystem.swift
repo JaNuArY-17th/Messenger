@@ -46,6 +46,10 @@ struct CloseCircleButton: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
 
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
+
     var body: some View {
         Button(action: action) {
             SolarIcon(name: .close, size: iconSize)
@@ -79,6 +83,10 @@ struct LiquidGlassBackground: View {
     var accent: Color = Color(red: 0.00, green: 0.52, blue: 1.00)
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
 
     var body: some View {
         Group {

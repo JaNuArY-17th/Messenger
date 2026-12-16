@@ -16,7 +16,7 @@ public enum AccentTheme: String, CaseIterable, Identifiable, Sendable {
 
     public var color: Color {
         switch self {
-        case .messengerBlue: return Color(red: 0.00, green: 0.52, blue: 1.00)
+        case .messengerBlue: return Color(red: 0.035, green: 0.29, blue: 0.98)
         case .system: return .accentColor
         case .indigo: return .indigo
         case .emerald: return Color(red: 0.08, green: 0.68, blue: 0.45)
@@ -277,6 +277,18 @@ public final class MessengerStore {
             ?? MessageGroupInfo(position: .single, samePrev: false, sameNext: false)
     }
 
+    var activeThreadIsEncrypted: Bool {
+        let id = selectedThreadID ?? activeHeader?.threadId
+        let header = activeHeader?.threadId == id ? activeHeader : nil
+        let thread = activeThread
+        return header?.isE2EE == true || header?.href.contains("/e2ee/") == true
+            || thread?.isE2EE == true || thread?.href.contains("/e2ee/") == true
+    }
+
+    var e2eeRestoreAvailable: Bool {
+        historyAvailability == "restore_required" || encryptedHistoryStatus?.state == "pin_required"
+    }
+
     public var activeThread: ThreadItem? {
         guard let tid = selectedThreadID ?? activeHeader?.threadId else { return nil }
         return threads.first(where: { $0.id == tid })
@@ -346,7 +358,7 @@ public final class MessengerStore {
         self.accentTheme = defaults.string(forKey: PrefKey.accentTheme).flatMap(AccentTheme.init(rawValue:)) ?? .messengerBlue
         self.bubbleDensity = defaults.string(forKey: PrefKey.bubbleDensity).flatMap(BubbleDensity.init(rawValue:)) ?? .comfortable
         let savedFontSize = defaults.double(forKey: PrefKey.messageFontSize)
-        self.messageFontSize = savedFontSize > 0 ? savedFontSize : 14.0
+        self.messageFontSize = savedFontSize > 0 ? savedFontSize : 15.0
         let savedRadius = defaults.double(forKey: PrefKey.bubbleCornerRadius)
         self.bubbleCornerRadius = savedRadius > 0 ? savedRadius : 18.0
         self.appLanguage = defaults.string(forKey: PrefKey.appLanguage).flatMap(AppLanguage.init(rawValue:)) ?? .system
@@ -1312,6 +1324,9 @@ public final class MessengerStore {
         }
         hasMoreCachedHistory = page.hasMoreCached
         historyHasMoreBefore = page.hasMoreBefore
+        if before == nil, activeHeader?.threadId == threadID, activeHeader?.theme != page.theme {
+            activeHeader?.theme = page.theme
+        }
         historyAvailability = page.historyState
         historyConnectionStatus = page.connectionStatus
         let timestampIndex = messageTimestampsByThread[threadID] ?? MessageTimestampIndex()
@@ -1394,7 +1409,8 @@ public final class MessengerStore {
             subtitle: activeHeader?.subtitle ?? "",
             avatarURL: thread.avatarURL ?? activeHeader?.avatarURL,
             isGroup: threadIsGroupByID[thread.id] ?? activeHeader?.isGroup,
-            isE2EE: thread.isE2EE
+            isE2EE: thread.isE2EE,
+            theme: activeHeader?.threadId == thread.id ? activeHeader?.theme : nil
         )
         if activeHeader != updated {
             activeHeader = updated

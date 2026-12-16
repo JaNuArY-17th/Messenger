@@ -80,6 +80,10 @@ struct EmojiPickerView: View {
     private var recents: [String] { Array(recentEmojiText.split(separator: "\n").map(String.init).prefix(24)) }
     private var normalizedQuery: String { searchText.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current).trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
+
     var body: some View {
         VStack(spacing: 0) {
             searchField

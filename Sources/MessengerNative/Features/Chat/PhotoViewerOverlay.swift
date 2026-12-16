@@ -33,6 +33,10 @@ struct PhotoViewerOverlay: View {
         return index
     }
 
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
+
     var body: some View {
         GeometryReader { geometry in
             ZStack {
@@ -282,6 +286,10 @@ struct PhotoViewerOverlay: View {
 private struct PhotoViewerThumbnail: View {
     let url: String
     @State private var image: NSImage?
+
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
 
     var body: some View {
         Group {

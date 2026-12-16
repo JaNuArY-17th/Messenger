@@ -9,6 +9,10 @@ struct MenuBarContentView: View {
         store.accentTheme.color
     }
 
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
+
     var body: some View {
         ZStack {
             LiquidGlassBackground(accent: accent)
@@ -118,6 +122,10 @@ private struct MenuBarThreadRow: View {
 
     @State private var isHovering = false
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)

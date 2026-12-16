@@ -47,12 +47,15 @@ final class BackendProcess {
         if let override = supportDirectoryOverride {
             supportDirectory = override
         } else {
+            // The database key belongs to the bundle identifier, so Dev needs its own database and socket.
+            let directory = Bundle.main.bundleIdentifier == "com.local.messengernative.dev"
+                ? "MessengerNative Dev" : "MessengerNative"
             supportDirectory = try FileManager.default.url(
                 for: .applicationSupportDirectory,
                 in: .userDomainMask,
                 appropriateFor: nil,
                 create: true
-            ).appendingPathComponent("MessengerNative", isDirectory: true)
+            ).appendingPathComponent(directory, isDirectory: true)
         }
         try FileManager.default.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
         let stagingURL = supportDirectory.appendingPathComponent("Staging", isDirectory: true)

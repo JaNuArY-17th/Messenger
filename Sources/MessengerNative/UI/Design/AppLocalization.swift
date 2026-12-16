@@ -43,7 +43,7 @@ public struct L10n: Sendable {
         switch folder {
         case .chats: text("Đoạn chat", "Chats")
         case .marketplace: "Marketplace"
-        case .requests: text("Tin nhắn chờ", "Requests")
+        case .requests: text("Tin nhắn đang chờ", "Message requests")
         case .archive: text("Kho lưu trữ", "Archive")
         }
     }
@@ -164,7 +164,7 @@ public struct L10n: Sendable {
 
     // MARK: - Custom Fonts
     public var fontSectionTitle: String { text("Font chữ", "Font") }
-    public var defaultFontName: String { text("Google Sans (Mặc định)", "Google Sans (Default)") }
+    public var defaultFontName: String { text("Hệ thống (Mặc định)", "System (Default)") }
     public var importFontButton: String { text("Tải font lên…", "Import Font…") }
     public var fontImportSubtitle: String {
         text(

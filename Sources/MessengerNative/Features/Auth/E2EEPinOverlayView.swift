@@ -13,6 +13,10 @@ struct E2EEPinOverlayView: View {
         store.accentTheme.color
     }
 
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
+
     var body: some View {
         ZStack {
             Color(nsColor: .windowBackgroundColor)

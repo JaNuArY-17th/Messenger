@@ -5,28 +5,67 @@ struct ChatView: View {
     @Bindable var store: MessengerStore
     var isChatListCollapsed: Bool = false
     var stabilizedMaxBubbleWidth: CGFloat? = nil
-    var isPanelAnimating: Bool = false
-    var onExpandChatList: (() -> Void)? = nil
+    var isPanelAnimating = false
+    let onToggleChatList: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
     @State private var isDropTargeted = false
-    private var accent: Color {
-        store.accentTheme.color
+    @State private var wallpaper: (url: String, image: NSImage)?
+    private var theme: ConversationTheme? {
+        guard let header = store.activeHeader, header.threadId == store.selectedThreadID else { return nil }
+        return header.theme
     }
+    private var accent: Color {
+        store.accentTheme == .messengerBlue ? MessengerDesktop(scheme: colorScheme).brand : store.accentTheme.color
+    }
+
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
 
     var body: some View {
         VStack(spacing: 0) {
             chatHeader
+                .background(Color.chatColor(theme?.header) ?? MessengerDesktop(scheme: colorScheme).canvas)
+                .shadow(color: .black.opacity(0.10), radius: 3, y: 1)
+                .zIndex(1)
+
+            if store.e2eeRestoreAvailable && !store.activeMessages.isEmpty {
+                e2eeRestoreBanner
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
 
             MessageListView(
                 store: store,
                 stabilizedMaxBubbleWidth: stabilizedMaxBubbleWidth,
                 isPanelAnimating: isPanelAnimating
             )
+                .background {
+                    if let wallpaper, wallpaper.url == theme?.wallpaperURL {
+                        GeometryReader { bounds in
+                            Image(nsImage: wallpaper.image)
+                                .resizable().scaledToFill()
+                                .frame(width: bounds.size.width, height: bounds.size.height)
+                                .clipped()
+                                .accessibilityHidden(true)
+                        }
+                    }
+                }
+                .background(Color.chatColor(theme?.background) ?? .clear)
+                .task(id: theme?.wallpaperURL) {
+                    wallpaper = nil
+                    guard let url = theme?.wallpaperURL else { return }
+                    let image = await NativeMediaCache.shared.loadImage(from: url, maxPixelSize: 2560)
+                    if !Task.isCancelled, let image { wallpaper = (url, image) }
+                }
 
             ComposerView(store: store)
+                .background(Color.chatColor(theme?.composer) ?? MessengerDesktop(scheme: colorScheme).canvas)
         }
-        .background(chatBackdrop)
+        .environment(\.conversationTheme, theme)
+        .background(MessengerDesktop(scheme: colorScheme).canvas)
         .overlay {
             if isDropTargeted {
                 ZStack {
@@ -67,118 +106,99 @@ struct ChatView: View {
         }
     }
 
-    // Chat backgrounds follow the app's system appearance for every conversation.
-    // Note: MainSplitView already applies .frostedSquircleSurface() on the outer container,
-    // so avoid stacking a second .ultraThinMaterial layer here during panel animations.
-    @ViewBuilder
-    private var chatBackdrop: some View {
-        if liquidGlassEnabled {
-            ZStack {
-                Rectangle().fill(Color.primary.opacity(colorScheme == .dark ? 0.04 : 0.02))
-                LinearGradient(
-                    colors: [
-                        Color.white.opacity(colorScheme == .dark ? 0.06 : 0.22),
-                        Color.clear
-                    ],
-                    startPoint: .top,
-                    endPoint: .center
-                )
-            }
-        } else {
-            Color(nsColor: .controlBackgroundColor)
-        }
-    }
-
-    // MARK: - Web-Matched Liquid Glass Chat Header
-
     private var chatHeader: some View {
-        HStack(spacing: 11) {
-            if isChatListCollapsed, let onExpandChatList {
-                Button(action: onExpandChatList) {
-                    Image(systemName: "sidebar.left")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.primary.opacity(0.85))
-                        .frame(width: 34, height: 34)
-                        .background(
-                            Color.primary.opacity(colorScheme == .dark ? 0.13 : 0.08),
-                            in: Circle()
-                        )
-                        .overlay {
-                            if liquidGlassEnabled {
-                                Circle()
-                                    .fill(.ultraThinMaterial)
-                                    .opacity(0.28)
-                            }
-                        }
-                }
-                .buttonStyle(.plain)
-                .help("Show chat list")
-                .accessibilityLabel("Show chat list")
-                .transition(.move(edge: .leading).combined(with: .opacity))
+        let header = store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader : nil
+        let title = header?.title ?? store.activeThread?.title ?? "Messenger"
+        let avatar = header?.avatarURL ?? store.activeThread?.avatarURL
+        return HStack(spacing: 8) {
+            if isChatListCollapsed {
+                headerButton("sidebar.left", store.l10n.text("Hiện danh sách chat", "Show chat list"), action: onToggleChatList)
+                    .keyboardShortcut("s", modifiers: [.control, .command])
             }
-
-            let matchedHeader = store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader : nil
-            if matchedHeader == nil && store.activeThread == nil {
-                SkeletonCircle(size: 34)
+            if header == nil && store.activeThread == nil {
+                SkeletonCircle(size: 40)
                 SkeletonBone(width: 132, height: 14, cornerRadius: 6)
             } else {
-            let title = matchedHeader?.title ?? store.activeThread?.title ?? store.activeHeader?.title ?? "Messenger"
-            let avatar = matchedHeader?.avatarURL ?? store.activeThread?.avatarURL ?? store.activeHeader?.avatarURL
-
-            CachedAvatarView(urlString: avatar, title: title, size: 34)
-
-            VStack(alignment: .leading, spacing: 1.5) {
-                Text(title)
-                    .font(.googleSans(size: 14.5, weight: .semibold))
-                    .lineLimit(1)
-
-                if store.isOtherTyping {
-                    Text(store.l10n.typingIndicator)
-                        .font(.googleSans(size: 11, weight: .semibold))
-                        .foregroundStyle(accent)
-                } else if let subtitle = matchedHeader?.subtitle,
-                          !subtitle.isEmpty,
-                          subtitle != "End-to-end encrypted" {
-                    Text(subtitle)
-                        .font(.googleSans(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            }
-
-            Spacer()
-
-            HStack(spacing: 6) {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        store.showThreadInfo.toggle()
-                    }
+                    store.showThreadInfo.toggle()
                 } label: {
-                    SolarIcon(name: .infoCircle, size: 16)
-                        .foregroundStyle(store.showThreadInfo ? .primary : accent)
-                        .frame(width: 30, height: 30)
-                        .background {
-                            if store.showThreadInfo {
-                                Circle().fill(Color.primary.opacity(0.14))
+                    HStack(spacing: 12) {
+                        CachedAvatarView(urlString: avatar, title: title, size: 40)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(title)
+                                .foregroundStyle(Color.chatColor(theme?.title) ?? .primary)
+                                .font(.system(size: 15, weight: .semibold))
+                                .lineLimit(1)
+                            if store.isOtherTyping {
+                                Text(store.l10n.typingIndicator)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(accent)
+                            } else if let subtitle = header?.subtitle, !subtitle.isEmpty,
+                                      subtitle != "End-to-end encrypted" {
+                                Text(subtitle).font(.system(size: 12))
+                                    .foregroundStyle(Color.chatColor(theme?.subtitle) ?? .secondary).lineLimit(1)
                             }
                         }
-                        .contentShape(Circle())
+                    }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(store.l10n.threadInfoHelp)
-                .accessibilityLabel(store.l10n.threadInfoHelp)
+            }
+            Spacer(minLength: 0)
+            if store.activeThreadIsEncrypted {
+                headerButton("lock.shield", store.l10n.restoreEncryptedMessages) {
+                    store.openRestoreMessagesSheet()
+                }
+            }
+            headerButton(store.showThreadInfo ? "info.circle.fill" : "info.circle", store.l10n.threadInfoHelp) {
+                withAnimation(.easeInOut(duration: 0.18)) { store.showThreadInfo.toggle() }
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(liquidGlassEnabled ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.clear))
-        .overlay(alignment: .bottom) {
-            if liquidGlassEnabled {
-                Rectangle()
-                    .fill(Color.white.opacity(0.08))
-                    .frame(height: 0.5)
-            }
+        .frame(height: MessengerDesktop.headerHeight)
+    }
+
+    private func headerButton(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(Color.chatColor(theme?.headerButtons) ?? accent)
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+
+    private var e2eeRestoreBanner: some View {
+        HStack(spacing: 10) {
+            SolarIcon(name: .shieldLock, size: 14)
+                .foregroundStyle(accent)
+
+            Text(store.l10n.restoreEncryptedMessages)
+            .font(.googleSans(size: 12, weight: .medium))
+            .foregroundStyle(.primary)
+            .lineLimit(2)
+
+            Spacer(minLength: 8)
+
+            Button {
+                store.openRestoreMessagesSheet()
+            } label: {
+                Text(store.l10n.text("Khôi phục", "Restore"))
+                    .font(.googleSans(size: 11.5, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5)
+                    .liquidGlassPill(selected: true, accent: accent)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 9)
+        .liquidGlassSurface(cornerRadius: 14, tint: accent, shadowRadius: 8, shadowY: 3)
     }
 
 }
@@ -195,11 +215,16 @@ private struct MessageListView: View {
     var stabilizedMaxBubbleWidth: CGFloat? = nil
     var isPanelAnimating: Bool = false
     @Environment(\.colorScheme) private var colorScheme
-    private var accent: Color { store.accentTheme.color }
+    @Environment(\.conversationTheme) private var theme
+    private var accent: Color { Color.chatColor(theme?.outgoing) ?? store.accentTheme.color }
     @State private var visibleMessageID: String?
     @State private var scroll = ChatScrollCoordinator()
     private var isNearLatest: Bool { scroll.following }
     @State private var latestScrollTask: Task<Void, Never>?
+
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
 
     var body: some View {
         let messages = store.renderedMessages
@@ -210,8 +235,7 @@ private struct MessageListView: View {
         let headerAvatar = group ? nil : (matchedHeader?.avatarURL ?? store.activeThread?.avatarURL ?? matchedHeader?.avatarURL)
 
         return GeometryReader { viewportGeo in
-            let quantizedWidth = max(220, min((((viewportGeo.size.width - 32) * 0.52) / 4).rounded() * 4, 560))
-            let maxBubbleWidth = stabilizedMaxBubbleWidth ?? quantizedWidth
+            let maxBubbleWidth = stabilizedMaxBubbleWidth ?? MessengerDesktop.bubbleWidth(in: viewportGeo.size.width)
 
             ScrollViewReader { proxy in
                 CustomScrollView(metrics: scroll.metrics, onUserScrollOffsetChange: { offset, maximum in
@@ -263,8 +287,8 @@ private struct MessageListView: View {
                             MessageBubbleView(
                                 message: msg,
                                 groupPosition: item.position,
-                                showSenderLabel: !item.samePrev,
-                                topSpacing: idx == 0 ? 0 : (item.samePrev ? 2 : 10),
+                                showSenderLabel: group && !item.samePrev,
+                                topSpacing: idx == 0 ? 0 : (item.samePrev ? 2 : 8),
                                 maxBubbleWidth: maxBubbleWidth,
                                 incomingAvatarURL: headerAvatar,
                                 incomingTitle: headerTitle,
@@ -416,7 +440,7 @@ private struct MessageListView: View {
     @ViewBuilder
     private var emptyThreadStateOverlay: some View {
         let tid = store.selectedThreadID ?? store.activeHeader?.threadId
-        let isE2EE = store.activeThread?.isE2EE ?? (store.activeHeader?.threadId == tid ? store.activeHeader?.isE2EE : nil) ?? false
+        let isE2EE = store.activeThreadIsEncrypted
         switch store.threadLoadState {
         case .loading(let loadingID) where loadingID == tid:
             ZStack(alignment: .top) {
@@ -473,7 +497,7 @@ private struct MessageListView: View {
             }
             .padding(24)
         default:
-            if store.historyAvailability == "restore_required" {
+            if store.e2eeRestoreAvailable {
                 VStack(spacing: 14) {
                     SolarIcon(name: .shieldLock, size: 32)
                         .foregroundStyle(accent.opacity(0.85))
@@ -538,6 +562,10 @@ private struct TypingIndicatorBubble: View {
     let title: String
     let accent: Color
     @State private var phase = 0
+
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {

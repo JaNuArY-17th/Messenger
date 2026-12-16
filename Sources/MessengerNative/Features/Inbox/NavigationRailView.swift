@@ -2,223 +2,132 @@ import SwiftUI
 
 struct NavigationRailView: View {
     @Bindable var store: MessengerStore
-    @Binding var isExpanded: Bool
-    let onToggleExpand: () -> Void
+    @Binding var isChatListCollapsed: Bool
+    let expanded: Bool
+    let canExpand: Bool
+    let toggleRail: () -> Void
+    @State private var hoveredFolder: InboxFolder?
+    @State private var showAccount = false
     let onOpenSettings: () -> Void
-    @State private var isProfileMenuPresented = false
-    @State private var profileSkeletonTimedOut = false
-    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.colorScheme) private var scheme
+    private var palette: MessengerDesktop { MessengerDesktop(scheme: scheme) }
 
-    private var accent: Color { store.accentTheme.color }
-    private var visibleFolders: [InboxFolder] {
-        InboxFolder.allCases.filter { $0 != .marketplace }
-    }
-    private var railWidth: CGFloat { isExpanded ? 190 : 50 }
-    private var profileName: String {
-        guard let name = store.messengerProfile?.name, !name.isEmpty else { return "Messenger" }
-        return name
-    }
-    private var secondaryProfileLine: String? {
-        if let nickname = store.messengerProfile?.nickname, !nickname.isEmpty {
-            return nickname
-        }
-        if let username = store.messengerProfile?.username, !username.isEmpty {
-            return username
-        }
-        return nil
-    }
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
 
     var body: some View {
-        VStack(spacing: 8) {
-            ForEach(visibleFolders) { folder in
-                folderButton(folder)
+        VStack(spacing: 0) {
+            ForEach(InboxFolder.allCases) { folder in
+                let selected = store.selectedFolder == folder
+                let title = store.l10n.folderTitle(folder)
+                Button { selectFolder(folder) } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: symbol(for: folder))
+                            .frame(width: MessengerDesktop.railWidth, height: 52)
+                            .overlay(alignment: .topTrailing) {
+                                if folder == .chats && store.unreadTotalCount > 0 {
+                                    Circle().fill(.red).frame(width: 10, height: 10)
+                                        .padding(.top, 8).padding(.trailing, 7)
+                                }
+                            }
+                        if expanded {
+                            Text(title).font(.system(size: 14, weight: .medium)).lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    .foregroundStyle(selected ? Color.primary : palette.secondary)
+                    .background(selected ? palette.selection : hoveredFolder == folder ? Color.primary.opacity(0.05) : .clear,
+                                in: RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
+                }
+                .help(title)
+                .accessibilityLabel(title)
+                .accessibilityValue(folder == .chats ? store.l10n.filterUnread(store.unreadTotalCount) : "")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .onHover { hovering in hoveredFolder = hovering ? folder : nil }
             }
 
-            Spacer(minLength: 12)
-
-            footer
+            Spacer()
+            Button { showAccount.toggle() } label: {
+                CachedAvatarView(urlString: store.messengerProfile?.avatarURL,
+                                 title: store.messengerProfile?.name ?? "Messenger", size: 32)
+                    .frame(width: 44, height: 52)
+                    .contentShape(Rectangle())
+            }
+            .popover(isPresented: $showAccount, arrowEdge: .trailing) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(store.messengerProfile?.name ?? "Messenger")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .padding(8)
+                    Divider().padding(.vertical, 4)
+                    menuItem(store.l10n.settings, icon: "gearshape", action: onOpenSettings)
+                    menuItem(store.l10n.text("Trợ giúp", "Help"), icon: "questionmark.circle") {
+                        if let url = URL(string: "https://www.facebook.com/help/messenger-app/") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    menuItem(store.l10n.signOut, icon: "rectangle.portrait.and.arrow.right") {
+                        store.signOut()
+                    }
+                }
+                .padding(8)
+                .frame(width: 228)
+            }
+            .help(store.l10n.account)
+            .accessibilityLabel(store.l10n.account)
+            if canExpand {
+                let title = expanded ? store.l10n.text("Thu gọn", "Collapse navigation") : store.l10n.text("Mở rộng", "Expand navigation")
+                Button(action: toggleRail) {
+                    Image(systemName: expanded ? "sidebar.leading" : "sidebar.left")
+                        .font(.system(size: 17, weight: .medium))
+                        .frame(width: 36, height: 36)
+                        .background(palette.field, in: Circle())
+                }
+                .help(title)
+                .accessibilityLabel(title)
+            }
         }
-        .padding(.horizontal, isExpanded ? 4 : 2)
-        .padding(.top, 10)
-        .padding(.bottom, 10)
-        .frame(width: railWidth)
+        .buttonStyle(.plain)
+        .font(.system(size: 20, weight: .medium))
+        .foregroundStyle(palette.secondary)
+        .padding(.top, 16) // Keep the first icon below the macOS window controls.
         .frame(maxHeight: .infinity)
-        .clipped()
-        .task(id: store.authState == .ready && store.messengerProfile == nil) {
-            guard store.authState == .ready && store.messengerProfile == nil else {
-                profileSkeletonTimedOut = false
-                return
-            }
-            try? await Task.sleep(for: .seconds(5))
-            guard !Task.isCancelled else { return }
-            profileSkeletonTimedOut = true
-        }
     }
 
-    private func folderButton(_ folder: InboxFolder) -> some View {
-        let selected = store.selectedFolder == folder
-        return Button {
-            store.switchFolder(folder)
-        } label: {
-            HStack(spacing: 12) {
-                SolarIcon(name: folder.icon, size: 18)
-                    .frame(width: 28, height: 28)
-                    .overlay(alignment: .topTrailing) {
-                        if liquidGlassEnabled && !isExpanded && folder == .chats && store.unreadTotalCount > 0 {
-                            Circle()
-                                .fill(accent)
-                                .frame(width: 8, height: 8)
-                                .overlay(Circle().stroke(.background, lineWidth: 1.5))
-                                .offset(x: -1, y: 1)
-                        }
-                    }
-
-                if isExpanded {
-                    Text(store.l10n.folderTitle(folder))
-                        .font(.googleSans(size: 14, weight: selected ? .semibold : .medium))
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if folder == .chats && store.unreadTotalCount > 0 {
-                        Text(store.unreadTotalCount > 99 ? "99+" : "\(store.unreadTotalCount)")
-                            .font(.googleSans(size: 11, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .frame(minWidth: 22, minHeight: 22)
-                            .background(accent, in: Capsule())
-                    }
-                }
-            }
-            .foregroundStyle(selected ? (liquidGlassEnabled ? accent : .white) : Color.primary.opacity(0.72))
-            .padding(.horizontal, isExpanded ? 8 : 0)
-            .frame(maxWidth: .infinity, minHeight: 46, alignment: isExpanded ? .leading : .center)
-            .frame(width: isExpanded ? nil : 46, height: isExpanded ? nil : 46)
-            .background {
-                if selected {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(liquidGlassEnabled ? accent.opacity(0.15) : accent)
-                }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .help(store.l10n.folderTitle(folder))
-        .accessibilityLabel(store.l10n.folderTitle(folder))
-        .accessibilityAddTraits(selected ? .isSelected : [])
+    private func selectFolder(_ folder: InboxFolder) {
+        isChatListCollapsed = false
+        store.setUnreadFilter(false)
+        store.searchQuery = ""
+        store.remoteSearchResults = []
+        if store.selectedFolder != folder { store.switchFolder(folder) }
     }
 
-    private var footer: some View {
-        Group {
-            if store.messengerProfile == nil && store.authState == .ready && !profileSkeletonTimedOut {
-                if isExpanded {
-                    HStack(spacing: 10) {
-                        SkeletonCircle(size: 34)
-                        VStack(alignment: .leading, spacing: 5) {
-                            SkeletonBone(width: 82, height: 11, cornerRadius: 4)
-                            SkeletonBone(width: 58, height: 9, cornerRadius: 4)
-                        }
-                        Spacer(minLength: 0)
-                        collapseButton
-                    }
-                    .padding(.horizontal, 4)
-                } else {
-                    VStack(spacing: 12) {
-                        SkeletonCircle(size: 34)
-                        collapseButton
-                    }
-                }
-            } else if isExpanded {
-                HStack(spacing: 10) {
-                    profileAvatar(size: 34)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(profileName)
-                            .font(.googleSans(size: 12.5, weight: .semibold))
-                            .lineLimit(1)
-                        if let secondary = secondaryProfileLine, !secondary.isEmpty {
-                            Text(secondary)
-                                .font(.googleSans(size: 11, weight: .regular))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    collapseButton
-                }
-                .padding(.horizontal, 4)
-            } else {
-                VStack(spacing: 12) {
-                    profileAvatar(size: 34)
-                    collapseButton
-                }
-            }
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    @ViewBuilder
-    private func profileAvatar(size: CGFloat) -> some View {
+    private func menuItem(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button {
-            isProfileMenuPresented.toggle()
+            showAccount = false
+            action()
         } label: {
-            Group {
-                if let profile = store.messengerProfile,
-                   !profile.name.isEmpty || profile.avatarURL != nil || profile.username != nil || profile.nickname != nil {
-                    CachedAvatarView(urlString: profile.avatarURL, title: profile.name, size: size)
-                } else {
-                    SolarIcon(name: .userCircle, size: size)
-                        .foregroundStyle(.secondary)
-                        .frame(width: size, height: size)
-                }
+            HStack(spacing: 10) {
+                Image(systemName: icon).frame(width: 18)
+                Text(title)
+                Spacer()
             }
-            .contentShape(Circle())
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.primary)
+            .padding(9)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Account menu")
-        .accessibilityLabel("Account menu")
-        .popover(isPresented: $isProfileMenuPresented, arrowEdge: .trailing) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(profileName)
-                    .font(.googleSans(size: 13.5, weight: .semibold))
-                    .lineLimit(1)
-
-                Button {
-                    isProfileMenuPresented = false
-                    onOpenSettings()
-                } label: {
-                    Label(store.l10n.settings, systemImage: "gearshape")
-                        .font(.googleSans(size: 12, weight: .medium))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-
-                Divider()
-
-                Button(role: .destructive) {
-                    isProfileMenuPresented = false
-                    store.signOut()
-                } label: {
-                    Label(store.l10n.signOut, systemImage: "rectangle.portrait.and.arrow.right")
-                        .font(.googleSans(size: 12, weight: .medium))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(14)
-            .frame(width: 210)
-        }
     }
 
-    private var collapseButton: some View {
-        Button {
-            onToggleExpand()
-        } label: {
-            SolarIcon(name: isExpanded ? .panelLeftClose : .panelLeftOpen, size: 14)
-                .frame(width: 36, height: 36)
-                .foregroundStyle(.secondary)
-                .contentShape(Circle())
-                .background(liquidGlassEnabled ? Color.primary.opacity(0.08) : Color(nsColor: .controlBackgroundColor), in: Circle())
+    private func symbol(for folder: InboxFolder) -> String {
+        switch folder {
+        case .chats: "bubble.left.fill"
+        case .marketplace: "storefront.fill"
+        case .requests: "ellipsis.bubble.fill"
+        case .archive: "archivebox.fill"
         }
-        .buttonStyle(.plain)
-        .help(isExpanded ? "Collapse navigation" : "Expand navigation")
-        .accessibilityLabel(isExpanded ? "Collapse navigation" : "Expand navigation")
     }
 }

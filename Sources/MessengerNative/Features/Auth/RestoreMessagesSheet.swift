@@ -56,6 +56,10 @@ struct RestoreMessagesSheet: View {
         }
     }
 
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
+
     var body: some View {
         ZStack {
             LiquidGlassBackground(accent: accent)
