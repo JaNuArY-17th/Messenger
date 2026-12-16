@@ -539,6 +539,74 @@ public final class MessengerStore {
         return cookies
     }
 
+    var nativeLoginStep: NativeLoginStep?
+    var nativeLoginBusy = false
+    var nativeLoginError: String?
+    private var nativeLoginGeneration = UUID()
+
+    func cancelNativeSignIn() {
+        nativeLoginGeneration = UUID()
+        nativeLoginStep = nil
+        nativeLoginBusy = false
+        nativeLoginError = nil
+        if let path = BackendProcess.shared.socketPath {
+            Task { try? await BackendAPIClient(socketPath: path).cancelNativeLogin() }
+        }
+    }
+
+    func backNativeSignIn() {
+        guard !nativeLoginBusy, let path = BackendProcess.shared.socketPath else { return }
+        let generation = nativeLoginGeneration
+        nativeLoginBusy = true
+        Task {
+            defer { if generation == nativeLoginGeneration { nativeLoginBusy = false } }
+            do {
+                let result = try await BackendAPIClient(socketPath: path).stepBackNativeLogin()
+                if generation == nativeLoginGeneration { nativeLoginStep = result.step }
+            } catch {
+                if generation == nativeLoginGeneration { nativeLoginError = error.localizedDescription }
+            }
+        }
+    }
+
+    func submitNativeSignIn(_ input: [String: String]) {
+        guard !nativeLoginBusy else { return }
+        let generation = nativeLoginGeneration
+        nativeLoginBusy = true
+        nativeLoginError = nil
+        Task {
+            defer { if generation == nativeLoginGeneration { nativeLoginBusy = false } }
+            do {
+                let (api, process, path) = try await ensureBackendReadyForAuth()
+                let response = try await api.nativeLogin(userInput: input)
+                guard generation == nativeLoginGeneration else { return }
+                if response.state == "connected", let cookies = response.cookies,
+                   let userID = response.userID, let platform = response.platform {
+                    let account = String(userID)
+                    try SessionCredentialStore.save(cookies, platform: platform, nativeSession: response.nativeSession, accountID: account)
+                    process.setActiveAccountID(account)
+                    let scoped = api.scoped(to: account)
+                    let cursor = try await scoped.currentEventCursor()
+                    let page = try await scoped.threadPage()
+                    guard generation == nativeLoginGeneration else { return }
+                    nativeLoginStep = nil
+                    activateNativeSession(name: response.name ?? "", username: response.username ?? "", avatarURL: response.avatarURL, accountID: account, page: page, socketPath: path, eventCursor: cursor)
+                } else if let step = response.step {
+                    nativeLoginStep = step
+                    if response.state == "waiting" || step.type == "display_and_wait" {
+                        try? await Task.sleep(for: .seconds(1))
+                        if generation == nativeLoginGeneration {
+                            nativeLoginBusy = false
+                            submitNativeSignIn([:])
+                        }
+                    }
+                } else { nativeLoginError = "Sign-in could not continue." }
+            } catch {
+                if generation == nativeLoginGeneration { nativeLoginError = error.localizedDescription }
+            }
+        }
+    }
+
     public func submitSessionCookies(_ cookies: [String: String]) {
         guard Self.hasRequiredSessionCookies(cookies) else {
             browserGrabErrorMessage = "Messenger session requires c_user, xs, and datr cookies."
@@ -784,6 +852,9 @@ public final class MessengerStore {
 
     public func dismissE2EEPinChallenge() {
         isE2EEPinChallengeDismissed = true
+        if let account = BackendProcess.shared.activeAccountID {
+            UserDefaults.standard.set(true, forKey: "historyDeferred." + account)
+        }
         restoreErrorMessage = nil
     }
 
@@ -851,7 +922,10 @@ public final class MessengerStore {
                 ready = await waitForBackendReady(api)
             }
             guard ready else { throw BackendAPIError.notReady }
-            guard let session = SessionCredentialStore.load(), !session.cookies.isEmpty else { return }
+            guard let session = SessionCredentialStore.load(), !session.cookies.isEmpty else {
+                authState = .needsAuth(AuthPromptInfo(stage: "nativeLogin", title: "Sign in to Messenger", message: ""))
+                return
+            }
             let login = try await api.login(cookies: session.cookies, platform: session.platform, nativeSession: session.nativeSession)
             let accountID = String(login.userID)
             let sessionAPI = api.scoped(to: accountID)
@@ -860,6 +934,7 @@ public final class MessengerStore {
             let threadPage = try await sessionAPI.threadPage()
             activateNativeSession(login: login, page: threadPage, socketPath: socketPath, eventCursor: initialEventCursor)
         } catch {
+            authState = .needsAuth(AuthPromptInfo(stage: "error", title: "Connection failed", message: "Unable to restore your session. Try again when connected.", errorMessage: error.localizedDescription))
             // Keep credentials available for transient network failures. The native
             // sign-in view remains available if the stored session has expired.
         }
@@ -875,7 +950,7 @@ public final class MessengerStore {
         }
         BackendProcess.shared.setActiveAccountID(accountID)
         encryptedHistoryStatus = nil
-        isE2EEPinChallengeDismissed = false
+        isE2EEPinChallengeDismissed = UserDefaults.standard.bool(forKey: "historyDeferred." + accountID)
         restoreErrorMessage = nil
         messengerProfile = MessengerProfile(name: name, avatarURL: avatarURL?.isEmpty == false ? avatarURL : nil, username: username)
         nativeBackendSocketPath = socketPath

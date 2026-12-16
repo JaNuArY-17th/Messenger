@@ -26,8 +26,7 @@ struct MainSplitView: View {
                         .ignoresSafeArea(.container, edges: .top)
 
                     GeometryReader { splitGeo in
-                        let showInfo = !store.isE2EEPinChallengeActive
-                            && store.showThreadInfo
+                        let showInfo = store.showThreadInfo
                             && (store.selectedThreadID != nil || store.activeHeader != nil)
                         let targetRailWidth: CGFloat = isNavRailExpanded ? 190 : 50
                         let targetSidebarWidth: CGFloat = isChatListCollapsed ? 0 : sidebarWidth
@@ -54,19 +53,23 @@ struct MainSplitView: View {
                                 .frame(width: isChatListCollapsed ? 0 : 12, height: 1)
 
                             ZStack {
+                                VStack(spacing: 0) {
+                                if store.isE2EEPinChallengeActive {
+                                    HStack {
+                                        Button("Restore encrypted history") { store.openRestoreMessagesSheet() }
+                                        Spacer()
+                                        Button { store.dismissE2EEPinChallenge() } label: { Image(systemName: "xmark") }
+                                    }.font(.caption).padding(10)
+                                }
                                 SidebarView(store: store, onCollapseChatList: {
                                     animatePanelChange {
                                         isChatListCollapsed = true
                                     }
                                 })
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                                if store.isE2EEPinChallengeActive {
-                                    E2EEPinOverlayView(store: store)
-                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                        .transition(.opacity)
-                                        .zIndex(1)
                                 }
+
+
                             }
                             .frame(width: sidebarWidth)
                             .liquidGlassSurface(cornerRadius: 14)
@@ -86,8 +89,7 @@ struct MainSplitView: View {
                                 .frame(width: 12, height: 1)
 
                             ZStack {
-                                if !store.isE2EEPinChallengeActive
-                                    && (store.selectedThreadID != nil || store.activeHeader != nil) {
+                                if (store.selectedThreadID != nil || store.activeHeader != nil) {
                                     ChatView(
                                         store: store,
                                         isChatListCollapsed: isChatListCollapsed,
@@ -103,7 +105,7 @@ struct MainSplitView: View {
                                     emptyDetailState
                                 }
 
-                                if !store.isE2EEPinChallengeActive,
+                                if
                                    (store.selectedThreadID != nil || store.activeHeader != nil),
                                    store.previewImageURL != nil {
                                     PhotoViewerOverlay(store: store)

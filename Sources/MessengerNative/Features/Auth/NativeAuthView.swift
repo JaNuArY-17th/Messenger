@@ -6,6 +6,10 @@ struct NativeAuthView: View {
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
     @Environment(\.colorScheme) private var colorScheme
 
+    @State private var accountMode = false
+    @State private var inputs: [String: String] = [:]
+    @Environment(\.locale) private var locale
+    private func tr(_ vi: String, _ en: String) -> String { locale.language.languageCode?.identifier == "vi" ? vi : en }
     @State private var showAdvanced: Bool = false
     @State private var cUserInput: String = ""
     @State private var xsInput: String = ""
@@ -84,6 +88,11 @@ struct NativeAuthView: View {
                     Text(prompt.title.isEmpty ? "Sign-in failed" : prompt.title)
                         .font(.googleSans(size: 21, weight: .bold))
                     errorBanner(prompt.errorMessage ?? prompt.message)
+                    if prompt.title == "Connection failed", let path = BackendProcess.shared.socketPath {
+                        Button(tr("Thử kết nối lại", "Retry connection")) {
+                            Task { await store.restoreNativeSession(socketPath: path) }
+                        }
+                    }
                     loginFormView()
                 }
             default:
@@ -135,29 +144,81 @@ struct NativeAuthView: View {
                     .accessibilityLabel("Messenger")
             }
 
-            Text("Messenger Sign-in")
+            Text(tr("Chào mừng đến Messenger", "Welcome to Messenger"))
                 .font(.googleSans(size: 23, weight: .bold))
-
-            VStack(spacing: 12) {
-                Button {
-                    cookieValidationError = nil
-                    store.runBrowserCookieGrabber(mode: "--from-browser")
-                } label: {
-                    loginMethodLabel("Auto-Import from Browser", isBusy: store.isGrabbingBrowserCookies)
+            if accountMode || store.nativeLoginStep != nil {
+                if let step = store.nativeLoginStep {
+                    Text(step.displayInstructions).font(.callout)
+                    if let wait = step.displayAndWait {
+                        if let url = wait.imageURL, let imageURL = URL(string: url) {
+                            AsyncImage(url: imageURL) { $0.resizable().scaledToFit() } placeholder: { ProgressView() }
+                                .frame(maxHeight: 180)
+                        }
+                        Button(tr("Kiểm tra xác nhận", "Check approval")) { store.submitNativeSignIn([:]) }
+                    }
+                    ForEach(Array(step.inputAttachments.enumerated()), id: \.offset) { _, attachment in
+                        if let data = attachment.content, let image = NSImage(data: data) {
+                            Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 180)
+                        }
+                    }
+                    ForEach(step.inputFields) { field in
+                        VStack(alignment: .leading) {
+                            Text(field.name).font(.caption)
+                            if let options = field.options, !options.isEmpty {
+                                Picker(field.name, selection: binding(field.id)) {
+                                    Text(tr("Chọn", "Select")).tag("")
+                                    ForEach(options, id: \.value) { option in
+                                        Text(option.label).tag(option.value)
+                                    }
+                                }.labelsHidden()
+                            } else if field.type == "password" {
+                                SecureField(field.name, text: binding(field.id))
+                                    .textContentType(.password)
+                            } else {
+                                TextField(field.name, text: binding(field.id))
+                            }
+                        }
+                    }
+                    if step.hasNativeInputFields {
+                        Button(tr("Tiếp tục", "Continue")) {
+                            store.submitNativeSignIn(inputs)
+                            inputs.removeAll()
+                        }.buttonStyle(MessengerLoginButtonStyle(tint: messengerBlue))
+                    }
+                } else {
+                    TextField(tr("Email hoặc số điện thoại", "Email or phone"), text: binding("username"))
+                        .textContentType(.username)
+                    SecureField(tr("Mật khẩu", "Password"), text: binding("password"))
+                        .textContentType(.password)
+                    Button(tr("Đăng nhập", "Sign in")) {
+                        store.submitNativeSignIn(inputs)
+                        inputs.removeAll()
+                    }.buttonStyle(MessengerLoginButtonStyle(tint: messengerBlue))
                 }
-                .buttonStyle(MessengerLoginButtonStyle(tint: messengerBlue))
-                .disabled(store.isGrabbingBrowserCookies || store.isSubmittingAuth)
-
-                Button {
-                    cookieValidationError = nil
-                    store.runBrowserCookieGrabber(mode: "--login")
-                } label: {
-                    loginMethodLabel("Open Web Login & Auto-Capture", isBusy: store.isGrabbingBrowserCookies)
+                if store.nativeLoginBusy { ProgressView().controlSize(.small) }
+                if let error = store.nativeLoginError { Text(error).foregroundStyle(.red) }
+                HStack {
+                    if store.nativeLoginStep?.canCancelStep == true {
+                        Button(tr("Bước trước", "Previous step")) {
+                            inputs.removeAll()
+                            store.backNativeSignIn()
+                        }
+                    }
+                    Button(tr("Hủy", "Cancel")) {
+                        inputs.removeAll()
+                        accountMode = false
+                        store.cancelNativeSignIn()
+                    }
                 }
-                .buttonStyle(MessengerLoginButtonStyle(tint: messengerPurple))
-                .disabled(store.isGrabbingBrowserCookies || store.isSubmittingAuth)
+            } else {
+                Button { accountMode = true } label: {
+                    loginMethodLabel(tr("Đăng nhập bằng tài khoản", "Sign in with account"), isBusy: false)
+                }.buttonStyle(MessengerLoginButtonStyle(tint: messengerBlue))
+                Button { store.runBrowserCookieGrabber(mode: "--login") } label: {
+                    loginMethodLabel(tr("Đăng nhập qua trình duyệt", "Sign in with browser"), isBusy: store.isGrabbingBrowserCookies)
+                }.buttonStyle(MessengerLoginButtonStyle(tint: messengerBlue))
+                    .disabled(store.isGrabbingBrowserCookies || store.isSubmittingAuth)
             }
-
             if let status = store.browserGrabStatusMessage, !status.isEmpty {
                 HStack(spacing: 8) {
                     ProgressView()
@@ -195,6 +256,10 @@ struct NativeAuthView: View {
             }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private func binding(_ key: String) -> Binding<String> {
+        Binding(get: { inputs[key] ?? "" }, set: { inputs[key] = $0 })
     }
 
     private func loginMethodLabel(_ title: String, isBusy: Bool) -> some View {

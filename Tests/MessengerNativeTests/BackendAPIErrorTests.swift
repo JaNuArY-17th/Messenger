@@ -88,7 +88,7 @@ final class BackendAPIErrorTests: XCTestCase {
         XCTAssertTrue(step.hasNativeInputFields)
         XCTAssertTrue(step.canCancelStep)
         XCTAssertEqual(step.inputAttachments.count, 0)
-        XCTAssertEqual(step.inputFields.first?.options, ["Authentication app", "Notification on another device"])
+        XCTAssertEqual(step.inputFields.first?.options?.map(\.value), ["Authentication app", "Notification on another device"])
     }
 
     func testNativeLoginStepDecodesAttachmentDimensionsAndWaitingResponse() throws {

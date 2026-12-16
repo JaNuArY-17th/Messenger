@@ -18,7 +18,7 @@ func accountIDFromContext(ctx context.Context) string {
 
 func accountScopeHandler(next http.Handler, state *backendState) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/v1/") || r.URL.Path == "/v1/health" || r.URL.Path == "/v1/logout" || r.URL.Path == "/v1/login/native/steps" || r.URL.Path == "/v1/login/native/cancel" || r.URL.Path == "/v1/login/cookies" {
+		if !strings.HasPrefix(r.URL.Path, "/v1/") || r.URL.Path == "/v1/health" || r.URL.Path == "/v1/logout" || r.URL.Path == "/v1/login/native/steps" || r.URL.Path == "/v1/login/native/cancel" || r.URL.Path == "/v1/login/native/back" || r.URL.Path == "/v1/login/cookies" {
 			next.ServeHTTP(w, r)
 			return
 		}
