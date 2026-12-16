@@ -14,6 +14,8 @@ enum BridgeCommand: String, CaseIterable, Sendable {
     case forceSync
     case returnToMessengerHome
     case selectThread
+    case openThread
+    case sendMessage
     case selectSearchResult
     case sendText
     case sendQuickReaction

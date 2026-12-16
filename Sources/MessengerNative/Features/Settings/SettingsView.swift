@@ -381,20 +381,6 @@ struct SettingsView: View {
                     }
                 )
             }
-
-            rowDivider
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text(store.l10n.fontPreviewLabel)
-                    .font(.googleSans(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Text(store.l10n.fontPreviewSample)
-                    .font(.googleSans(size: store.messageFontSize))
-                    .foregroundStyle(.primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
         }
     }
 

@@ -4,8 +4,10 @@ import Foundation
 public enum BridgeEvent: String, Codable, Sendable {
     case activeHeader
     case authState
+    case connectionStatus
     case fileSendState
     case lightspeedStatus
+    case messageAck
     case messageDelta
     case messages
     case metrics

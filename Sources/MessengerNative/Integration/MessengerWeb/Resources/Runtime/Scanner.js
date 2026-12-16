@@ -59,6 +59,9 @@
 
   function emitMessagesPayload(threadID, header, messages, force) {
     if (!messages) return;
+    if (typeof COMPILER_BROKER !== "undefined" && COMPILER_BROKER.isOpeningThread(threadID)) {
+      return;
+    }
     const next = new Map();
     const changed = [];
     for (const message of messages) {

@@ -17,6 +17,7 @@ final class ChatScrollCoordinator: NSObject {
     @ObservationIgnored private var idle: Task<Void,Never>?
     @ObservationIgnored private var lastLoad = -Double.infinity
     @ObservationIgnored private var lastOffset = CGFloat.infinity
+    @ObservationIgnored private(set) var requiresDepartureFromTop = false
 
     static func seconds(pages: CGFloat) -> Double {
         pages < 1 ? 0.18 : pages < 3 ? 0.24 : pages < 8 ? 0.30 : 0.36
@@ -25,6 +26,7 @@ final class ChatScrollCoordinator: NSObject {
     func reset() {
         stop()
         metrics.clearPrependAnchor()
+        requiresDepartureFromTop = false
         lastOffset = .infinity
         lastLoad = -.infinity
         phase = .openingThread
@@ -43,7 +45,14 @@ final class ChatScrollCoordinator: NSObject {
         lastOffset = offset
         if link != nil { stop() }
         idle?.cancel()
-        metrics.clearPrependAnchor()
+        if offset > 120 {
+            requiresDepartureFromTop = false
+        }
+        if phase == .loadingOlder || store.isLoadingOlderMessages {
+            metrics.capturePrependAnchor(duration: 10.0)
+        } else if !metrics.hasPendingPrependAnchor {
+            metrics.clearPrependAnchor()
+        }
         moving = true
         idle = Task {
             try? await Task.sleep(for: .milliseconds(130))
@@ -51,27 +60,37 @@ final class ChatScrollCoordinator: NSObject {
         }
         if maximum - offset > 110 || (upward && offset <= 1) {
             if following { store.readHistory() }
-            phase = .readingHistory
+            if phase != .loadingOlder { phase = .readingHistory }
         } else if maximum - offset < 50 && !upward && !following {
             jump(store, animated: false)
         }
-        if upward && offset <= min(420, max(180, metrics.visibleHeight / 2)) { load(store) }
+        if upward && offset <= 48 && !requiresDepartureFromTop {
+            load(store)
+        }
     }
 
     func load(_ store: MessengerStore, retry: Bool = false) {
         let now = CACurrentMediaTime()
         guard !store.isLoadingOlderMessages, !store.historyReachedBeginning,
-              retry || now - lastLoad > 0.7 else { return }
+              retry || (!requiresDepartureFromTop && now - lastLoad > 0.7) else { return }
         lastLoad = now
+        requiresDepartureFromTop = true
         if following { stop() }
         phase = .loadingOlder
         capture()
         store.loadOlderMessages()
     }
 
+    func finishOlderLoad() {
+        if phase == .loadingOlder {
+            phase = .readingHistory
+        }
+        metrics.extendPrependAnchor(duration: 0.5)
+    }
+
     func capture() {
         guard !following else { return }
-        metrics.capturePrependAnchor()
+        metrics.capturePrependAnchor(duration: 10.0)
     }
 
     func jump(_ store: MessengerStore, animated: Bool = true) {

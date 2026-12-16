@@ -32,6 +32,13 @@ public final class MessengerWebEngine: NSObject, MessengerBackend {
     public let webView: WKWebView
     public var onPayload: (@MainActor (BridgePayload) -> Void)?
     public var onCookiesUpdated: (@MainActor ([HTTPCookie]) -> Void)?
+    public private(set) var connectionStatus: ConnectionStatus = .connecting
+
+    private let eventStreamStorage: AsyncStream<BackendTopicEvent>
+    let eventContinuation: AsyncStream<BackendTopicEvent>.Continuation
+    var eventSeq: UInt64 = 0
+
+    public var eventStream: AsyncStream<BackendTopicEvent> { eventStreamStorage }
 
     private var contentRuleList: WKContentRuleList?
     private var lightspeedContentRuleList: WKContentRuleList?
@@ -96,6 +103,10 @@ public final class MessengerWebEngine: NSObject, MessengerBackend {
         let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 920, height: 720), configuration: config)
         wv.allowsBackForwardNavigationGestures = false
         wv.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15"
+
+        let (stream, continuation) = AsyncStream.makeStream(of: BackendTopicEvent.self)
+        self.eventStreamStorage = stream
+        self.eventContinuation = continuation
 
         self.webView = wv
         super.init()
@@ -410,7 +421,7 @@ public final class MessengerWebEngine: NSObject, MessengerBackend {
         }
     }
 
-    func replyToMessage(messageID: String, threadID: String, requestID: String) async -> ReplyPreparationStatus {
+    public func replyToMessage(messageID: String, threadID: String, requestID: String) async -> ReplyPreparationStatus {
         do {
             let result = try await webView.callAsyncJavaScript(
                 BridgeCommand.replyToMessage.asyncReturn(arguments: ["messageID", "threadID", "requestID"]),
@@ -448,7 +459,7 @@ public final class MessengerWebEngine: NSObject, MessengerBackend {
         webView.evaluateJavaScript(BridgeCommand.cancelReply.statement(arguments: [encoded]), completionHandler: nil)
     }
 
-    func reactToMessage(messageID: String, threadID: String, emoji: String) {
+    public func reactToMessage(messageID: String, threadID: String, emoji: String) {
         guard let message = encodeJSONString(messageID), let thread = encodeJSONString(threadID),
               let reaction = encodeJSONString(emoji) else { return }
         webView.evaluateJavaScript(BridgeCommand.reactToMessage.statement(arguments: [message, thread, reaction]), completionHandler: nil)
@@ -469,7 +480,7 @@ public final class MessengerWebEngine: NSObject, MessengerBackend {
 
     private static let historyLog = Logger(subsystem: "com.local.messengernative", category: "History")
 
-    func fetchReactionDetails(messageID: String, threadID: String) async -> [MessageReactionDetail] {
+    public func fetchReactionDetails(messageID: String, threadID: String) async -> [MessageReactionDetail] {
         let result = try? await webView.callAsyncJavaScript(
             BridgeCommand.fetchReactionDetails.asyncReturn(arguments: ["messageID", "threadID"]),
             arguments: ["messageID": messageID, "threadID": threadID],
@@ -731,7 +742,12 @@ extension MessengerWebEngine: WKScriptMessageHandler {
             logAuthEvent(stage: stage)
         } else if payload.event == .lightspeedStatus, let status = payload.lightspeedStatus {
             logLightspeedStatus(status)
+        } else if payload.event == .connectionStatus,
+                  let rawStatus = payload.connectionStatus,
+                  let status = ConnectionStatus(rawValue: rawStatus) {
+            connectionStatus = status
         }
+        emitTopicEvent(from: payload)
         onPayload?(payload)
     }
 }

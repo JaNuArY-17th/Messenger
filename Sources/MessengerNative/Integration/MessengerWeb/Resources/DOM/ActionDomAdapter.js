@@ -478,13 +478,20 @@
     },
 
     sendText(text, threadId, messageId, requestId, replyRequestID) {
-      const box =
-        document.querySelector(META_SELECTORS.main_textbox) ||
-        document.querySelector(META_SELECTORS.main_textbox_2);
-      if (!box) return false;
+      const box = queryComposerBox();
+      if (!box) {
+        recordSendDiagnostic("noBox");
+        return false;
+      }
 
-      if (!threadId || extractThreadId(location.pathname) !== threadId ||
-          !replyMatches(threadId, messageId, replyRequestID)) return false;
+      if (!threadId || !isThreadActiveForSend(threadId)) {
+        recordSendDiagnostic("threadMismatch");
+        return false;
+      }
+      if (!replyMatches(threadId, messageId, replyRequestID)) {
+        recordSendDiagnostic("replyMismatch");
+        return false;
+      }
       return new Promise(resolve => {
         sendQueue.push({rawText: String(text), threadId, messageId, requestID: requestId, replyRequestID, resolve});
         processSendQueue();
@@ -866,8 +873,8 @@
         beforeCount = initialLs.length;
         const initialBoundary = initialLs.findIndex(m => m.id === oldestKnownId);
         if (initialBoundary > 0) {
-          // Return up to 80 older messages before oldestKnownId + the boundary slice so Swift merges cleanly.
-          const sliceStart = Math.max(0, initialBoundary - 80);
+          // Return up to 60 older messages before oldestKnownId + the boundary slice so Swift merges cleanly.
+          const sliceStart = Math.max(0, initialBoundary - 60);
           const page = initialLs.slice(sliceStart);
           added = initialBoundary - sliceStart;
           afterCount = page.length;
@@ -910,7 +917,7 @@
             afterCount = latestLs.length;
             boundaryIndex = latestLs.findIndex(m => m.id === oldestKnownId);
             if (boundaryIndex > 0) {
-              const sliceStart = Math.max(0, boundaryIndex - 80);
+              const sliceStart = Math.max(0, boundaryIndex - 60);
               const page = latestLs.slice(sliceStart);
               added = boundaryIndex - sliceStart;
               boundaryIndex = boundaryIndex - sliceStart;

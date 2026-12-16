@@ -179,4 +179,280 @@ final class MessageDOMTests: XCTestCase {
             XCTAssertEqual(result as? String, "m2image,m1image,m0image")
         }
     }
+
+    @MainActor
+    func testSendTextInUnfocusedOffscreenWebKit() async throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 40))
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 920, height: 720))
+        webView.alphaValue = 0.001
+        container.addSubview(webView)
+        container.addSubview(textView)
+        window.contentView = container
+        window.makeFirstResponder(textView)
+
+        let modules = ["Selectors", "DomUtils", "MessageDomAdapter", "ComposerDomAdapter", "MessageActionDomAdapter", "ActionDomAdapter"]
+            .map { WebResourceLoader.loadText(named: $0, ext: "js", subdirectory: "DOM") }
+            .joined(separator: "\n")
+
+        let result = try await webView.callAsyncJavaScript("""
+        \(modules)
+        const location = {pathname: '/t/789/'};
+        const scanMessagesOnly = () => {};
+        document.body.innerHTML =
+          '<div role="main">' +
+            '<div role="region">' +
+              '<div role="textbox" contenteditable="true" data-lexical-editor="true"><p><br></p></div>' +
+            '</div>' +
+            '<div id="send-slot"></div>' +
+          '</div>';
+        const box = document.querySelector('[role="textbox"]');
+        let sentText = null;
+        box.addEventListener('input', () => {
+          setTimeout(() => {
+            const slot = document.getElementById('send-slot');
+            if (slot.querySelector('button')) return;
+            const btn = document.createElement('button');
+            btn.setAttribute('aria-label', 'Nhấn Enter để gửi');
+            btn.addEventListener('click', () => {
+              sentText = box.textContent.trim();
+              box.innerHTML = '<p><br></p>';
+              btn.remove();
+            });
+            slot.appendChild(btn);
+          }, 70);
+        });
+
+        const ok = await ACTION_DOM_ADAPTER.sendText('Xin chào WebKit', '789', '', 'req-send-1', '');
+        return JSON.stringify({ ok, sentText, remaining: box.textContent.trim() });
+        """, arguments: [:], in: nil, contentWorld: .page)
+
+        XCTAssertEqual(result as? String, #"{"ok":true,"sentText":"Xin chào WebKit","remaining":""}"#)
+    }
+
+    @MainActor
+    func testSendTextFallsBackToEnterKeyWhenNoSendButton() async throws {
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 500))
+        let modules = ["Selectors", "DomUtils", "MessageDomAdapter", "ComposerDomAdapter", "MessageActionDomAdapter", "ActionDomAdapter"]
+            .map { WebResourceLoader.loadText(named: $0, ext: "js", subdirectory: "DOM") }
+            .joined(separator: "\n")
+
+        let result = try await view.callAsyncJavaScript("""
+        \(modules)
+        const location = {pathname: '/e2ee/t/999/'};
+        const scanMessagesOnly = () => {};
+        document.body.innerHTML =
+          '<div role="main">' +
+            '<div role="textbox" contenteditable="true" data-lexical-editor="true"><p><br></p></div>' +
+          '</div>';
+        const box = document.querySelector('[role="textbox"]');
+        let sentViaEnter = null;
+        box.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            sentViaEnter = box.textContent.trim();
+            box.innerHTML = '<p><br></p>';
+          }
+        });
+
+        const ok = await ACTION_DOM_ADAPTER.sendText('Hello Enter', '999', '', 'req-send-2', '');
+        return JSON.stringify({ ok, sentViaEnter });
+        """, arguments: [:], in: nil, contentWorld: .page)
+
+        XCTAssertEqual(result as? String, #"{"ok":true,"sentViaEnter":"Hello Enter"}"#)
+    }
+
+    @MainActor
+    func testCompilerBrokerOpenThreadWaitsForHydrationAndCancelsStaleRequest() async throws {
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 500))
+        let domModules = ["Selectors", "DomUtils", "MessageDomAdapter", "ComposerDomAdapter", "MessageActionDomAdapter", "ActionDomAdapter"]
+            .map { WebResourceLoader.loadText(named: $0, ext: "js", subdirectory: "DOM") }
+            .joined(separator: "\n")
+        let networkHook = WebResourceLoader.loadText(named: "NetworkHook", ext: "js", subdirectory: "Runtime")
+        let compilerBroker = WebResourceLoader.loadText(named: "CompilerBroker", ext: "js", subdirectory: "Runtime")
+
+        let result = try await view.callAsyncJavaScript("""
+        const location = {pathname: '/t/100/'};
+        const post = () => {};
+        const scanMessagesOnly = () => {};
+        const scanNow = () => {};
+        \(networkHook)
+        \(domModules)
+        \(compilerBroker)
+        ACTION_DOM_ADAPTER.selectThread = (href) => {
+          location.pathname = href;
+          setTimeout(() => {
+            document.body.innerHTML =
+              '<div role="main">' +
+                '<div role="log">' +
+                  '<div role="row"><div role="article" data-message-id="m200"><div data-scope="messages_table" data-message-id="m200"><div dir="auto">Hydrated 200</div></div></div></div>' +
+                '</div>' +
+                '<div role="textbox" contenteditable="true" data-lexical-editor="true"></div>' +
+              '</div>';
+          }, 60);
+          return true;
+        };
+
+        const firstPromise = COMPILER_BROKER.openThread('100', '/t/100/', 'req-1', 2000);
+        const secondPromise = COMPILER_BROKER.openThread('200', '/t/200/', 'req-2', 2000);
+        const [first, second] = await Promise.all([firstPromise, secondPromise]);
+        return JSON.stringify({
+          firstStatus: first.status,
+          secondStatus: second.status,
+          secondCount: second.messages.length,
+          secondText: second.messages[0]?.text || ''
+        });
+        """, arguments: [:], in: nil, contentWorld: .page)
+
+        XCTAssertEqual(result as? String, #"{"firstStatus":"cancelled","secondStatus":"ok","secondCount":1,"secondText":"Hydrated 200"}"#)
+    }
+
+    @MainActor
+    func testCompilerBrokerSendMessageWaitsForRouteAndComposerReady() async throws {
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 500))
+        let domModules = ["Selectors", "DomUtils", "MessageDomAdapter", "ComposerDomAdapter", "MessageActionDomAdapter", "ActionDomAdapter"]
+            .map { WebResourceLoader.loadText(named: $0, ext: "js", subdirectory: "DOM") }
+            .joined(separator: "\n")
+        let networkHook = WebResourceLoader.loadText(named: "NetworkHook", ext: "js", subdirectory: "Runtime")
+        let compilerBroker = WebResourceLoader.loadText(named: "CompilerBroker", ext: "js", subdirectory: "Runtime")
+
+        let result = try await view.callAsyncJavaScript("""
+        const location = {pathname: '/'};
+        const post = () => {};
+        const scanMessagesOnly = () => {};
+        const scanNow = () => {};
+        \(networkHook)
+        \(domModules)
+        \(compilerBroker)
+        let sentText = null;
+        ACTION_DOM_ADAPTER.selectThread = (href) => {
+          setTimeout(() => {
+            location.pathname = href;
+            document.body.innerHTML =
+              '<div role="main">' +
+                '<div role="textbox" contenteditable="true" data-lexical-editor="true"><p><br></p></div>' +
+                '<button aria-label="Send" id="send-btn" style="display:none"></button>' +
+              '</div>';
+            const box = document.querySelector('[role="textbox"]');
+            const btn = document.getElementById('send-btn');
+            box.addEventListener('input', () => { btn.style.display = 'block'; });
+            btn.addEventListener('click', () => {
+              sentText = box.textContent.trim();
+              box.innerHTML = '<p><br></p>';
+            });
+          }, 80);
+          return true;
+        };
+
+        const res = await COMPILER_BROKER.sendMessage('First try', '555', '', 'req-first', '');
+        return JSON.stringify({ status: res.status, reason: res.reason, sentText });
+        """, arguments: [:], in: nil, contentWorld: .page)
+
+        XCTAssertEqual(result as? String, #"{"status":"sent","reason":"ok","sentText":"First try"}"#)
+    }
+
+    @MainActor
+    func testComposerSelfHealsViaPasteWhenLexicalIgnoresExecCommand() async throws {
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 500))
+        let domModules = ["Selectors", "DomUtils", "MessageDomAdapter", "ComposerDomAdapter", "MessageActionDomAdapter", "ActionDomAdapter"]
+            .map { WebResourceLoader.loadText(named: $0, ext: "js", subdirectory: "DOM") }
+            .joined(separator: "\n")
+        let networkHook = WebResourceLoader.loadText(named: "NetworkHook", ext: "js", subdirectory: "Runtime")
+        let compilerBroker = WebResourceLoader.loadText(named: "CompilerBroker", ext: "js", subdirectory: "Runtime")
+
+        let result = try await view.callAsyncJavaScript("""
+        const location = {pathname: '/t/777/'};
+        const post = () => {};
+        const scanMessagesOnly = () => {};
+        const scanNow = () => {};
+        \(networkHook)
+        \(domModules)
+        \(compilerBroker)
+        document.body.innerHTML =
+          '<div role="main">' +
+            '<div role="textbox" contenteditable="true" data-lexical-editor="true"><p><br></p></div>' +
+            '<div id="slot"></div>' +
+          '</div>';
+        const box = document.querySelector('[role="textbox"]');
+        let pastedText = null;
+        let sentText = null;
+        // Simulate Lexical ignoring execCommand('insertText') (no send button mounts),
+        // but accepting ClipboardEvent('paste') and mounting the Send button.
+        box.addEventListener('paste', (e) => {
+          e.preventDefault();
+          pastedText = e.clipboardData.getData('text/plain');
+          box.innerHTML = '<p>' + pastedText + '</p>';
+          const slot = document.getElementById('slot');
+          slot.innerHTML = '<button aria-label="Nhấn Enter để gửi"></button>';
+          slot.querySelector('button').addEventListener('click', () => {
+            sentText = box.textContent.trim();
+            box.innerHTML = '<p><br></p>';
+          });
+        });
+
+        const res = await COMPILER_BROKER.sendMessage('Recovered text', '777', '', 'req-heal', '');
+        return JSON.stringify({
+          status: res.status,
+          recovered: res.details.recovered,
+          sendBtnFound: res.details.sendBtnFound,
+          pastedText,
+          sentText
+        });
+        """, arguments: [:], in: nil, contentWorld: .page)
+
+        XCTAssertEqual(result as? String, #"{"status":"sent","recovered":true,"sendBtnFound":true,"pastedText":"Recovered text","sentText":"Recovered text"}"#)
+    }
+
+    @MainActor
+    func testComposerHandlesAsyncLexicalBeforeInputFlush() async throws {
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 500))
+        let domModules = ["Selectors", "DomUtils", "MessageDomAdapter", "ComposerDomAdapter", "MessageActionDomAdapter", "ActionDomAdapter"]
+            .map { WebResourceLoader.loadText(named: $0, ext: "js", subdirectory: "DOM") }
+            .joined(separator: "\n")
+        let networkHook = WebResourceLoader.loadText(named: "NetworkHook", ext: "js", subdirectory: "Runtime")
+        let compilerBroker = WebResourceLoader.loadText(named: "CompilerBroker", ext: "js", subdirectory: "Runtime")
+
+        let result = try await view.callAsyncJavaScript("""
+        const location = {pathname: '/e2ee/t/7015886435199386/'};
+        const post = () => {};
+        const scanMessagesOnly = () => {};
+        const scanNow = () => {};
+        \(networkHook)
+        \(domModules)
+        \(compilerBroker)
+        document.body.innerHTML =
+          '<div role="main">' +
+            '<div role="textbox" contenteditable="true" data-lexical-editor="true"><p><br></p></div>' +
+            '<div id="slot"></div>' +
+          '</div>';
+        const box = document.querySelector('[role="textbox"]');
+        let sentText = null;
+        // Simulate Lexical calling preventDefault() on beforeinput and flushing DOM asynchronously
+        box.addEventListener('beforeinput', (e) => {
+          if (e.inputType === 'insertText' && e.data) {
+            e.preventDefault();
+            const text = e.data;
+            setTimeout(() => {
+              box.innerHTML = '<p>' + text + '</p>';
+              const slot = document.getElementById('slot');
+              slot.innerHTML = '<button aria-label="Nhấn Enter để gửi"></button>';
+              slot.querySelector('button').addEventListener('click', () => {
+                sentText = box.textContent.trim();
+                box.innerHTML = '<p><br></p>';
+              });
+            }, 40);
+          }
+        });
+
+        const res = await COMPILER_BROKER.sendMessage('Async Lexical', '7015886435199386', '', 'req-async-lex', '');
+        return JSON.stringify({ status: res.status, reason: res.reason, sentText });
+        """, arguments: [:], in: nil, contentWorld: .page)
+
+        XCTAssertEqual(result as? String, #"{"status":"sent","reason":"ok","sentText":"Async Lexical"}"#)
+    }
 }

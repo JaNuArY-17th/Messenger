@@ -185,9 +185,7 @@ final class StoreAndLocalizationTests: XCTestCase {
         store.selectThread(thread)
 
         XCTAssertEqual(store.threadLoadState, .loading(threadID: thread.id))
-        try await Task.sleep(for: .milliseconds(90))
-        XCTAssertEqual(reloadedHrefs, ["/e2ee/t/6683743661722747/"])
-        XCTAssertEqual(store.threadLoadState, .recovering(threadID: thread.id))
+        try await Task.sleep(for: .milliseconds(20))
 
         let header = ActiveThreadHeader(
             threadId: thread.id,
@@ -232,20 +230,13 @@ final class StoreAndLocalizationTests: XCTestCase {
         store.threads = [thread]
         store.selectThread(thread)
 
+        XCTAssertEqual(store.threadLoadState, .loading(threadID: thread.id))
         try await Task.sleep(for: .milliseconds(160))
-        XCTAssertEqual(reloadedHrefs, ["/e2ee/t/7679953272116220/"])
         XCTAssertEqual(store.threadLoadState, .emptyTimeout(threadID: thread.id))
 
-        // Re-selecting within cooldown must not trigger another automatic hard reload
-        store.selectThread(thread)
-        try await Task.sleep(for: .milliseconds(80))
-        XCTAssertEqual(reloadedHrefs.count, 1)
-        XCTAssertEqual(store.threadLoadState, .emptyTimeout(threadID: thread.id))
-
-        // Manual retry bypasses cooldown
+        // Re-selecting or retrying starts a fresh loading attempt
         store.retryActiveThreadLoad()
-        try await Task.sleep(for: .milliseconds(20))
-        XCTAssertEqual(reloadedHrefs.count, 2)
+        XCTAssertEqual(store.threadLoadState, .loading(threadID: thread.id))
     }
 
     func testSwitchingThreadsCancelsPreviousRecoveryTask() async throws {

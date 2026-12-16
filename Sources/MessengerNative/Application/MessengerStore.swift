@@ -70,10 +70,12 @@ public struct ThreadLoadTimings: Sendable {
 @Observable
 public final class MessengerStore {
     public let engine: MessengerWebEngine
-    public var backend: any MessengerBackend { engine }
+    private let customBackend: (any MessengerBackend)?
+    public var backend: any MessengerBackend { customBackend ?? engine }
 
-    // Backend store status (Lightspeed IndexedDB)
+    // Backend store & transport status
     public var lightspeedStatus: LightspeedStatus = .unavailable
+    public private(set) var connectionStatus: ConnectionStatus = .connecting
 
     // Auth & connection
     public var authState: AuthState = .loading
@@ -136,6 +138,8 @@ public final class MessengerStore {
     private var pendingThreadSwitchAt: Date?
     public private(set) var threadLoadState: ThreadLoadState = .idle
     @ObservationIgnored private var threadLoadWatchdogTask: Task<Void, Never>?
+    @ObservationIgnored private var openThreadTask: Task<Void, Never>?
+    @ObservationIgnored private var eventStreamTask: Task<Void, Never>?
     @ObservationIgnored private var threadListLoadingTimeoutTask: Task<Void, Never>?
     @ObservationIgnored private var remoteSearchTimeoutTask: Task<Void, Never>?
     @ObservationIgnored private var lastThreadHardReloadAt: [String: Date] = [:]
@@ -291,21 +295,24 @@ public final class MessengerStore {
 
     public init(
         engine: MessengerWebEngine = MessengerWebEngine(),
+        backend: (any MessengerBackend)? = nil,
         autoStart: Bool = true,
         threadLoadTimings: ThreadLoadTimings = .default,
         replyPreparation: (@MainActor (String, String, String) async -> ReplyPreparationStatus)? = nil
     ) {
         self.engine = engine
+        self.customBackend = backend
+        let activeBackend = backend ?? engine
         self.threadLoadTimings = threadLoadTimings
-        self.replyPreparationOperation = replyPreparation ?? { [weak engine] messageID, threadID, requestID in
-            guard let engine else { return .bridgeError }
-            return await engine.replyToMessage(messageID: messageID, threadID: threadID, requestID: requestID)
+        self.replyPreparationOperation = replyPreparation ?? { [weak activeBackend] messageID, threadID, requestID in
+            guard let activeBackend else { return .bridgeError }
+            return await activeBackend.replyToMessage(messageID: messageID, threadID: threadID, requestID: requestID)
         }
-        self.onHardReloadThread = { [weak engine] href in
-            engine?.loadThreadURL(href: href)
+        self.onHardReloadThread = { [weak activeBackend] href in
+            activeBackend?.loadThreadURL(href: href)
         }
-        self.onForceSync = { [weak engine] in
-            engine?.forceSync()
+        self.onForceSync = { [weak activeBackend] in
+            activeBackend?.forceSync()
         }
 
         let defaults = UserDefaults.standard
@@ -319,7 +326,7 @@ public final class MessengerStore {
         self.appLanguage = defaults.string(forKey: PrefKey.appLanguage).flatMap(AppLanguage.init(rawValue:)) ?? .system
         self.notificationsEnabled = defaults.object(forKey: PrefKey.notificationsEnabled) as? Bool ?? true
 
-        engine.setUltraLite(ultraLiteMode)
+        activeBackend.setUltraLite(ultraLiteMode)
         NotificationManager.shared.isEnabled = notificationsEnabled
         NotificationManager.shared.onOpenThread = { [weak self] threadId in
             guard let self else { return }
@@ -327,20 +334,80 @@ public final class MessengerStore {
                 self.selectThread(thread)
             } else {
                 self.selectedThreadID = threadId
-                self.engine.selectThread(href: "/t/\(threadId)/")
+                self.backend.selectThread(href: "/t/\(threadId)/")
             }
         }
 
-        engine.onPayload = { [weak self] payload in
-            self?.handleBridgePayload(payload)
-        }
-        engine.onCookiesUpdated = { cookies in
+        activeBackend.onCookiesUpdated = { cookies in
             NativeMediaCache.shared.updateCookies(cookies)
         }
+        startEventConsumer(on: activeBackend)
 
         if autoStart {
             NotificationManager.shared.requestAuthorizationIfNeeded()
-            engine.start()
+            activeBackend.start()
+        }
+    }
+
+    private func startEventConsumer(on activeBackend: any MessengerBackend) {
+        eventStreamTask?.cancel()
+        eventStreamTask = Task { [weak self] in
+            for await event in activeBackend.eventStream {
+                guard let self, !Task.isCancelled else { break }
+                self.handleTopicEvent(event)
+            }
+        }
+    }
+
+    public func handleTopicEvent(_ event: BackendTopicEvent) {
+        switch event.kind {
+        case .authStateChanged(let authStatus, let authReason, let authPrompt, let unreadTitleCount):
+            handleBridgePayload(BridgePayload(
+                event: .authState,
+                authStatus: authStatus,
+                authReason: authReason,
+                authPrompt: authPrompt,
+                unreadTitleCount: unreadTitleCount
+            ))
+        case .threadsUpdated(let threads, let unreadTitleCount):
+            handleBridgePayload(BridgePayload(
+                event: .threads,
+                unreadTitleCount: unreadTitleCount,
+                threads: threads
+            ))
+        case .activeHeaderUpdated(let header):
+            handleBridgePayload(BridgePayload(event: .activeHeader, activeHeader: header))
+        case .messagesUpserted(let threadID, let messages, let header, let isDelta, let messageSession, let revision, let messageOrder):
+            var payload = BridgePayload(
+                event: isDelta ? .messageDelta : .messages,
+                activeHeader: header,
+                threadID: threadID,
+                messages: messages
+            )
+            payload.messageSession = messageSession
+            payload.revision = revision
+            payload.messageOrder = messageOrder
+            handleBridgePayload(payload)
+        case .messageAck(let ack):
+            applyMessageAck(ack)
+        case .typingChanged(_, let isTyping):
+            isOtherTyping = isTyping
+        case .profileUpdated(let profile):
+            handleBridgePayload(BridgePayload(event: .profile, profile: profile))
+        case .searchResultsUpdated(let results):
+            handleBridgePayload(BridgePayload(event: .searchResults, searchResults: results))
+        case .metricsUpdated(let metrics):
+            self.metrics = metrics
+        case .lightspeedStatusUpdated(let status):
+            lightspeedStatus = status
+            backend.setLightspeedActive(status.isAvailable && status.messageCount > 0)
+        case .connectionStatusChanged(let status):
+            connectionStatus = status
+        case .fileSendStatusChanged(let status, let error):
+            handleBridgePayload(BridgePayload(event: .fileSendState, error: error, fileSendStatus: status))
+        case .e2eeRestoreStateChanged(let available, let message):
+            e2eeRestoreAvailable = available
+            e2eeRestoreMessage = message ?? ""
         }
     }
 
@@ -579,7 +646,24 @@ public final class MessengerStore {
         case .lightspeedStatus:
             if let status = payload.lightspeedStatus {
                 lightspeedStatus = status
-                engine.setLightspeedActive(status.isAvailable && status.messageCount > 0)
+                backend.setLightspeedActive(status.isAvailable && status.messageCount > 0)
+            }
+
+        case .connectionStatus:
+            if let raw = payload.connectionStatus, let status = ConnectionStatus(rawValue: raw) {
+                connectionStatus = status
+            }
+
+        case .messageAck:
+            if let clientRequestID = payload.clientRequestID,
+               let rawStatus = payload.fileSendStatus,
+               let status = DeliveryAckStatus(rawValue: rawStatus) {
+                applyMessageAck(SendMessageAck(
+                    clientRequestID: clientRequestID,
+                    threadID: payload.threadID ?? selectedThreadID ?? "",
+                    serverMessageID: payload.serverMessageID,
+                    status: status
+                ))
             }
 
         }
@@ -923,15 +1007,19 @@ public final class MessengerStore {
         replyingToMessage = nil
         isOtherTyping = false
         composerFocusTrigger += 1
-        engine.selectThread(href: thread.href)
 
+        openThreadTask?.cancel()
+        openThreadTask = nil
         threadLoadWatchdogTask?.cancel()
         threadLoadWatchdogTask = nil
+
         if !(messagesByThread[thread.id] ?? []).isEmpty {
             threadLoadState = .idle
-        } else {
-            beginThreadLoadWatchdog(for: thread)
+            backend.selectThread(href: thread.href)
+            return
         }
+
+        beginCompilerOpenThread(id: thread.id, href: thread.href)
     }
 
     public func retryActiveThreadLoad() {
@@ -939,9 +1027,48 @@ public final class MessengerStore {
         let href = activeThread?.href
             ?? (activeHeader?.threadId == tid ? activeHeader?.href : nil)
             ?? "/t/\(tid)/"
+        openThreadTask?.cancel()
         threadLoadWatchdogTask?.cancel()
-        threadLoadWatchdogTask = Task { [weak self] in
-            await self?.runRecoveryWait(for: tid, href: href)
+        threadLoadWatchdogTask = nil
+        beginCompilerOpenThread(id: tid, href: href)
+    }
+
+    private func beginCompilerOpenThread(id threadID: String, href: String) {
+        threadLoadState = .loading(threadID: threadID)
+        let activeBackend = backend
+        openThreadTask = Task { [weak self] in
+            do {
+                let response = try await activeBackend.openThread(
+                    threadID: threadID,
+                    href: href,
+                    timeoutSeconds: 10
+                )
+                guard let self, !Task.isCancelled, self.selectedThreadID == threadID else { return }
+                let snapshot = response.data
+                if let header = snapshot.header {
+                    self.activeHeader = header
+                }
+                if !snapshot.messages.isEmpty {
+                    let existing = self.messagesByThread[threadID] ?? []
+                    let failed = existing.filter { $0.id.hasPrefix("failed_") }
+                    let merged = MessageReconciler.reconcileMessages(
+                        existing: existing.filter { !$0.id.hasPrefix("failed_") },
+                        incoming: snapshot.messages
+                    ) + failed
+                    self.setMessages(merged, for: threadID)
+                }
+                self.historyReachedBeginning = snapshot.historyExhausted
+                self.threadLoadState = .idle
+            } catch BackendError.cancelled {
+                return
+            } catch {
+                guard let self, !Task.isCancelled, self.selectedThreadID == threadID else { return }
+                if (self.messagesByThread[threadID] ?? []).isEmpty {
+                    self.threadLoadState = .emptyTimeout(threadID: threadID)
+                } else {
+                    self.threadLoadState = .idle
+                }
+            }
         }
     }
 
@@ -1158,19 +1285,78 @@ public final class MessengerStore {
             replyFailureStatus = nil
         }
 
-        engine.sendText(text, threadID: tid, replyID: replyPreview?.targetID,
-                        replyRequestID: replyRequestID, requestID: optID) { [weak self] accepted in
-            guard let self else { return }
-            if !accepted {
-                if let replyRequestID { self.engine.cancelReply(requestID: replyRequestID) }
+        let activeBackend = backend
+        Task { [weak self] in
+            do {
+                let response = try await activeBackend.sendMessage(
+                    threadID: tid,
+                    text: text,
+                    replyToID: replyPreview?.targetID,
+                    replyRequestID: replyRequestID,
+                    clientRequestID: optID
+                )
+                guard let self else { return }
+                let ack = response.data
+                self.applyMessageAck(ack)
+                if ack.status == .failed || ack.status == .timeout, let replyRequestID {
+                    activeBackend.cancelReply(requestID: replyRequestID)
+                }
+            } catch {
+                guard let self else { return }
+                if let replyRequestID { activeBackend.cancelReply(requestID: replyRequestID) }
                 self.markMessageAsFailed(id: optID, in: tid)
             }
         }
 
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(12))
-            guard !Task.isCancelled else { return }
-            self?.markMessageAsFailed(id: optID, in: tid)
+            guard let self, !Task.isCancelled else { return }
+            if let current = (self.messagesByThread[tid] ?? []).first(where: { $0.id == optID && $0.isOptimistic }),
+               current.deliveryStatus == "Sent" {
+                try? await Task.sleep(for: .seconds(8))
+                guard !Task.isCancelled else { return }
+            }
+            self.markMessageAsFailed(id: optID, in: tid)
+        }
+    }
+
+    private func applyMessageAck(_ ack: SendMessageAck) {
+        let tid = ack.threadID.isEmpty ? (selectedThreadID ?? activeHeader?.threadId ?? "active") : ack.threadID
+        guard var list = messagesByThread[tid],
+              let idx = list.firstIndex(where: { $0.id == ack.clientRequestID && $0.isOptimistic }) else { return }
+        switch ack.status {
+        case .accepted:
+            break
+        case .sent:
+            let old = list[idx]
+            if old.deliveryStatus != "Sent" {
+                list[idx] = ChatMessage(
+                    id: old.id,
+                    domIndex: old.domIndex,
+                    senderName: old.senderName,
+                    senderID: old.senderID,
+                    senderAvatarURL: old.senderAvatarURL,
+                    isOutgoing: true,
+                    text: old.text,
+                    timestampText: old.timestampText,
+                    timestampMs: old.timestampMs,
+                    offlineThreadingID: old.offlineThreadingID,
+                    sectionTimestamp: old.sectionTimestamp,
+                    attachments: old.attachments,
+                    reactions: old.reactions,
+                    replyTo: old.replyTo,
+                    deliveryStatus: "Sent",
+                    seenByAvatars: old.seenByAvatars,
+                    readReceipts: old.readReceipts,
+                    dataSource: old.dataSource,
+                    isOptimistic: true,
+                    optimisticCreatedAt: old.optimisticCreatedAt,
+                    optimisticBaselineCount: old.optimisticBaselineCount
+                )
+                setMessages(list, for: tid)
+            }
+        case .failed, .timeout:
+            markMessageAsFailed(id: ack.clientRequestID, in: tid)
         }
     }
 
@@ -1319,8 +1505,9 @@ public final class MessengerStore {
         isLoadingOlderMessages = false
         historyLoadNeedsRetry = false
         historyReachedBeginning = false
+        let activeBackend = backend
         Task {
-            let page = await engine.scrollToLatestMessages(requestID: request, threadID: tid)
+            let page = try? await activeBackend.jumpToLatest(requestID: request, threadID: tid).data
             guard historyRequest == request, tid == (selectedThreadID ?? activeHeader?.threadId) else { return }
             historyRequest = nil
             if let page, !page.isEmpty {
@@ -1334,7 +1521,7 @@ public final class MessengerStore {
             }
             scrollMode = .followingLatest
             renderedMessageWindowCount = Self.initialRenderWindow
-            engine.forceSync()
+            activeBackend.forceSync()
             latestRevision += 1
         }
     }
@@ -1356,47 +1543,53 @@ public final class MessengerStore {
         isLoadingOlderMessages = true
         historyLoadNeedsRetry = false
         historyReachedBeginning = false
-        Task { [weak self, engine] in
-            let result = await engine.loadOlderMessages(requestID: requestID, threadID: threadID, oldestID: oldestID)
-            guard let self, historyRequest == requestID else { return }
-            if result.status == .loaded {
-                let current = messagesByThread[threadID] ?? []
-                let failed = current.filter { $0.id.hasPrefix("failed_") }
-                let confirmed = current.filter { !$0.id.hasPrefix("failed_") }
-                let incoming = result.messages
-                let computed = await Task.detached(priority: .userInitiated) { () -> ([ChatMessage], [MessageGroupInfo])? in
-                    guard let merged = MessageReconciler.mergeOlderMessageWindow(
-                        existing: confirmed,
-                        incoming: incoming,
-                        oldestID: oldestID
-                    ) else {
-                        return nil
+        let activeBackend = backend
+        Task { [weak self] in
+            do {
+                let response = try await activeBackend.fetchOlderMessages(requestID: requestID, threadID: threadID, oldestID: oldestID)
+                guard let self, historyRequest == requestID else { return }
+                let incoming = response.data
+                if !incoming.isEmpty {
+                    let current = messagesByThread[threadID] ?? []
+                    let failed = current.filter { $0.id.hasPrefix("failed_") }
+                    let confirmed = current.filter { !$0.id.hasPrefix("failed_") }
+                    let computed = await Task.detached(priority: .userInitiated) { () -> ([ChatMessage], [MessageGroupInfo])? in
+                        guard let merged = MessageReconciler.mergeOlderMessageWindow(
+                            existing: confirmed,
+                            incoming: incoming,
+                            oldestID: oldestID
+                        ) else {
+                            return nil
+                        }
+                        let reconciled = MessageReconciler.reconcileMessages(existing: confirmed, incoming: merged)
+                        let groups = MessageGrouping.compute(for: reconciled)
+                        return (reconciled, groups)
+                    }.value
+                    guard historyRequest == requestID else { return }
+                    if let computed {
+                        let combined = computed.0 + failed
+                        let combinedGroups = failed.isEmpty ? computed.1 : MessageGrouping.compute(for: combined)
+                        renderedMessageWindowCount = min(combined.count, renderedMessageWindowCount + Self.renderWindowStep)
+                        setMessages(combined, for: threadID, prepared: combinedGroups)
+                    } else {
+                        historyLoadNeedsRetry = true
                     }
-                    let reconciled = MessageReconciler.reconcileMessages(existing: confirmed, incoming: merged)
-                    let groups = MessageGrouping.compute(for: reconciled)
-                    return (reconciled, groups)
-                }.value
-                guard historyRequest == requestID else { return }
-                if let computed {
-                    let combined = computed.0 + failed
-                    let combinedGroups = failed.isEmpty ? computed.1 : MessageGrouping.compute(for: combined)
-                    let addedCount = max(Self.renderWindowStep, combined.count - current.count)
-                    renderedMessageWindowCount = min(combined.count, renderedMessageWindowCount + addedCount)
-                    setMessages(combined, for: threadID, prepared: combinedGroups)
-                } else {
-                    historyLoadNeedsRetry = true
                 }
+                historyRequest = nil
+                isLoadingOlderMessages = false
+                if let first = activeMessages.first, first.id != oldestID, !first.isOptimistic,
+                   activeMessages.contains(where: { $0.id == oldestID }) {
+                    historyLoadNeedsRetry = false
+                    return
+                }
+                historyReachedBeginning = !response.hasMore
+                historyLoadNeedsRetry = historyLoadNeedsRetry || (incoming.isEmpty && response.hasMore)
+            } catch {
+                guard let self, historyRequest == requestID else { return }
+                historyRequest = nil
+                isLoadingOlderMessages = false
+                historyLoadNeedsRetry = true
             }
-            historyRequest = nil
-            isLoadingOlderMessages = false
-            // Scanner events can deliver the page before the command resolves.
-            if let first = activeMessages.first, first.id != oldestID, !first.isOptimistic,
-               activeMessages.contains(where: { $0.id == oldestID }) {
-                historyLoadNeedsRetry = false
-                return
-            }
-            historyReachedBeginning = result.status == .exhausted
-            historyLoadNeedsRetry = historyLoadNeedsRetry || result.status == .noViewport || result.status == .noChange || result.status == .bridgeError
         }
     }
 
@@ -1441,14 +1634,15 @@ public final class MessengerStore {
         let known = threads.map(\.id)
         threadRetry = false
         isLoadingMoreThreads = true
-        Task { [weak self, engine] in
-            let result = await engine.loadMoreThreads(requestID: requestID, knownIDs: known)
+        let activeBackend = backend
+        Task { [weak self] in
+            let loadedThreads = (try? await activeBackend.loadMoreThreads(requestID: requestID, knownIDs: known).data) ?? []
             guard let self, threadLoadRequest == requestID else { return }
-            if result.status == .loaded && selectedFolder == .chats {
+            if !loadedThreads.isEmpty && selectedFolder == .chats {
                 let oldCount = threads.count
                 threads = ThreadListReconciler.merge(
                     existing: threads,
-                    incoming: result.threads,
+                    incoming: loadedThreads,
                     appendNewItems: true
                 )
                 if threads.count > oldCount {

@@ -40,4 +40,24 @@ final class ChatScrollTests: XCTestCase {
             XCTAssertEqual(MessageGrouping.compute(for: merged).count, rows.count)
         }
     }
+
+    @MainActor func testSingleBatchGateRequiresLeavingTopBeforeNextLoad() {
+        let store = MessengerStore(autoStart: false)
+        let scroll = ChatScrollCoordinator()
+        scroll.phase = .readingHistory
+        scroll.load(store)
+        XCTAssertTrue(scroll.requiresDepartureFromTop)
+        XCTAssertEqual(scroll.phase, .loadingOlder)
+
+        scroll.finishOlderLoad()
+        XCTAssertEqual(scroll.phase, .readingHistory)
+        // Still near top (<= 48px) must NOT re-trigger load immediately
+        scroll.userScroll(20, 1000, store: store)
+        XCTAssertTrue(scroll.requiresDepartureFromTop)
+        XCTAssertEqual(scroll.phase, .readingHistory)
+
+        // Once prepended content shifts offset > 120px, gate re-arms
+        scroll.userScroll(300, 1000, store: store)
+        XCTAssertFalse(scroll.requiresDepartureFromTop)
+    }
 }

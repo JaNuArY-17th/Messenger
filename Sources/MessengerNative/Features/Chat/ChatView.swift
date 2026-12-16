@@ -360,6 +360,13 @@ private struct MessageListView: View {
                 .onChange(of: store.latestRevision) { _, _ in
                     if isNearLatest { scrollToLatest(using: proxy) }
                 }
+                .onChange(of: messages.first?.id) { oldFirst, newFirst in
+                    guard !isNearLatest,
+                          let oldFirst, let newFirst, oldFirst != newFirst else { return }
+                    if !store.isLoadingOlderMessages {
+                        scroll.finishOlderLoad()
+                    }
+                }
                 .onChange(of: messages.last?.id) { old, new in
                     if !isNearLatest, let old, new != nil, let index = messages.lastIndex(where: { $0.id == old }) {
                         scroll.unread += messages[(index + 1)...].filter { !$0.isOutgoing }.count
@@ -381,7 +388,9 @@ private struct MessageListView: View {
                     }
                 }
                 .onChange(of: store.isLoadingOlderMessages) { _, loading in
-                    if !loading && scroll.phase == .loadingOlder { scroll.phase = .readingHistory }
+                    if !loading && scroll.phase == .loadingOlder {
+                        scroll.finishOlderLoad()
+                    }
                 }
                 .onChange(of: scroll.phase) { _, phase in
                     if phase == .settling { scrollToLatest(using: proxy) }

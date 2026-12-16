@@ -28,9 +28,14 @@ final class ScrollMetricsModel {
         pendingPrependAnchorHeight != nil && CACurrentMediaTime() <= pendingPrependAnchorUntil
     }
 
-    func capturePrependAnchor(duration: CFTimeInterval = 1.5) {
+    func capturePrependAnchor(duration: CFTimeInterval = 10.0) {
         guard let docHeight = scrollView?.documentView?.bounds.height else { return }
         pendingPrependAnchorHeight = docHeight
+        pendingPrependAnchorUntil = CACurrentMediaTime() + duration
+    }
+
+    func extendPrependAnchor(duration: CFTimeInterval = 0.5) {
+        guard pendingPrependAnchorHeight != nil else { return }
         pendingPrependAnchorUntil = CACurrentMediaTime() + duration
     }
 
@@ -310,7 +315,9 @@ private final class ScrollObserverNSView: NSView {
                 let delta = event.scrollingDeltaY
                 DispatchQueue.main.async { [weak self] in
                     guard let self, let model = self.model else { return }
-                    if delta > 0, model.scrollOffset <= 72 { model.onScrollTowardHistory?() }
+                    if delta > 0, model.scrollOffset <= 48, !model.hasPendingPrependAnchor {
+                        model.onScrollTowardHistory?()
+                    }
                     if delta < 0, model.maxOffset - model.scrollOffset <= 120 {
                         model.onScrollTowardEnd?(model.scrollOffset, model.maxOffset)
                     }

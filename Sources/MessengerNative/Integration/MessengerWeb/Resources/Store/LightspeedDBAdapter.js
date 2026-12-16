@@ -1183,7 +1183,27 @@ const LIGHTSPEED_ADAPTER = (() => {
     });
     if (!threadMsgs.length) return null;
 
-    threadMsgs.sort((a, b) => {
+    const dedupedByOtid = new Map();
+    const withoutOtid = [];
+    for (const row of threadMsgs) {
+      const otid = i64ToString(pick(row, ["offlineThreadingId", "offline_threading_id"]));
+      if (!otid) {
+        withoutOtid.push(row);
+        continue;
+      }
+      const existing = dedupedByOtid.get(otid);
+      if (!existing) {
+        dedupedByOtid.set(otid, row);
+      } else {
+        const existingSendStatus = i64ToNumber(pick(existing, ["sendStatusV2", "sendStatus", "send_status"]));
+        const currentSendStatus = i64ToNumber(pick(row, ["sendStatusV2", "sendStatus", "send_status"]));
+        if (existingSendStatus === 1 && currentSendStatus !== 1) {
+          dedupedByOtid.set(otid, row);
+        }
+      }
+    }
+    const mergedThreadMsgs = [...withoutOtid, ...dedupedByOtid.values()];
+    mergedThreadMsgs.sort((a, b) => {
       const ta = i64ToNumber(pick(a, ["timestampMs", "timestamp_ms"])) || 0;
       const tb = i64ToNumber(pick(b, ["timestampMs", "timestamp_ms"])) || 0;
       if (ta !== tb) return ta - tb;
@@ -1192,7 +1212,7 @@ const LIGHTSPEED_ADAPTER = (() => {
       return sa - sb;
     });
 
-    const sliced = threadMsgs.slice(-limit);
+    const sliced = mergedThreadMsgs.slice(-limit);
     const msgIdSet = new Set(sliced.map((m) => i64ToString(pick(m, ["messageId", "message_id", "id"]))));
 
     const reactionsByMsg = new Map();
