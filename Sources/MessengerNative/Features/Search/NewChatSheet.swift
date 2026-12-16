@@ -12,6 +12,10 @@ struct NewChatSheet: View {
         store.newChatSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
+
     var body: some View {
         Group {
             if liquidGlassEnabled {
@@ -21,7 +25,7 @@ struct NewChatSheet: View {
             } else {
                 sheetContent
                     .padding(18)
-                    .background(Color(nsColor: .controlBackgroundColor))
+                    .background(MessengerDesktop(scheme: colorScheme).canvas)
             }
         }
         .frame(minWidth: 420, minHeight: 460)
@@ -32,9 +36,9 @@ struct NewChatSheet: View {
         VStack(spacing: 14) {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("New chat")
+                        Text(store.l10n.newChat)
                             .font(.googleSans(size: 19, weight: .bold))
-                        Text("Choose someone on Messenger")
+                        Text(store.l10n.text("Chọn người nhận trên Messenger", "Choose someone on Messenger"))
                             .font(.googleSans(size: 12, weight: .regular))
                             .foregroundStyle(.secondary)
                     }
@@ -48,7 +52,7 @@ struct NewChatSheet: View {
                 HStack(spacing: 9) {
                     SolarIcon(name: .magnifier, size: 13)
                         .foregroundStyle(.secondary)
-                    TextField("Search people", text: $store.newChatSearchQuery)
+                    TextField(store.l10n.text("Tìm người", "Search people"), text: $store.newChatSearchQuery)
                         .textFieldStyle(.plain)
                         .font(.googleSans(size: 12))
                         .focused($isSearchFocused)
@@ -77,7 +81,8 @@ struct NewChatSheet: View {
                     }
                 }
                 .padding(.horizontal, 12)
-                .liquidGlassSingleLineInput(cornerRadius: 14, isFocused: isSearchFocused, accent: accent)
+                .frame(height: 36)
+                .background(MessengerDesktop(scheme: colorScheme).field, in: RoundedRectangle(cornerRadius: 10))
 
                 ScrollView {
                     LazyVStack(spacing: 4) {

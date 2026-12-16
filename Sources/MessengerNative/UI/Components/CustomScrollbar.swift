@@ -159,6 +159,10 @@ struct CustomScrollView<Content: View>: View {
         self.content = content
     }
 
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
+
     var body: some View {
         ScrollView {
             content()
@@ -189,6 +193,10 @@ private struct CustomScrollbarOverlay: View {
 
     private let verticalInset: CGFloat = 6
     private let trailingInset: CGFloat = 4
+
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
 
     var body: some View {
         GeometryReader { geo in

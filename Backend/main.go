@@ -161,6 +161,9 @@ func main() {
 	if err := ensureTableColumn(db, "outbox", "message_id", `ALTER TABLE outbox ADD COLUMN message_id TEXT NOT NULL DEFAULT ''`); err != nil {
 		log.Fatalf("initialize send confirmations: %v", err)
 	}
+	if _, err := db.Exec(conversationThemeSchema); err != nil {
+		log.Fatalf("initialize conversation themes: %v", err)
+	}
 	if err := repairAvatarURLs(context.Background(), db); err != nil {
 		log.Fatalf("repair avatar URLs: %v", err)
 	}
@@ -736,6 +739,7 @@ func main() {
 			return
 		}
 		writeJSON(w, map[string]any{
+			"theme":            readThreadTheme(r.Context(), db, r.PathValue("threadID")),
 			"messages":         messages,
 			"hasMoreCached":    hasMoreCached,
 			"historyState":     availability.State,
@@ -1735,7 +1739,7 @@ func prepareAccount(ctx context.Context, db *sql.DB, userID string) error {
 		return err
 	}
 	if current != userID {
-		for _, statement := range []string{`DELETE FROM message_attachments`, `DELETE FROM thread_message_ranges`, `DELETE FROM thread_read_receipts`, `DELETE FROM thread_participants`, `DELETE FROM contacts`, `DELETE FROM threads`, `DELETE FROM outbox`} {
+		for _, statement := range []string{`DELETE FROM conversation_themes`, `DELETE FROM thread_themes`, `DELETE FROM message_attachments`, `DELETE FROM thread_message_ranges`, `DELETE FROM thread_read_receipts`, `DELETE FROM thread_participants`, `DELETE FROM contacts`, `DELETE FROM threads`, `DELETE FROM outbox`} {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
 				return err
 			}

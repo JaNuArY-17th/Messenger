@@ -19,6 +19,10 @@ struct SettingsView: View {
 
     private var accent: Color { store.accentTheme.color }
 
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
+
     var body: some View {
         HStack(spacing: 0) {
             sidebarColumn
@@ -390,13 +394,7 @@ struct SettingsView: View {
 
             fontOptionRow(
                 title: store.l10n.defaultFontName,
-                previewFont: Font(
-                    CTFontCreateWithName(
-                        AppFontManager.googleSansFaceName(for: .medium) as CFString,
-                        13,
-                        nil
-                    )
-                ),
+                previewFont: .system(size: 13, weight: .medium),
                 isSelected: fontManager.activeFontID == AppFontManager.defaultFontID,
                 badgeText: store.l10n.vietnameseSupportedBadge,
                 badgeColor: .green,

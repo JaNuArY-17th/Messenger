@@ -6,13 +6,16 @@ struct MessengerNativeApp: App {
     @State private var store = MessengerStore()
     @State private var backendProcess = BackendProcess.shared
     @AppStorage("messenger.appearance.colorScheme") private var appearanceColorScheme = AppearanceColorScheme.system.rawValue
-    @AppStorage("messenger.appearance.liquidGlassEnabled") private var liquidGlassEnabled = true
+    @AppStorage("messenger.appearance.liquidGlassEnabled") private var liquidGlassEnabled = false
 
     private var preferredColorScheme: ColorScheme? {
         AppearanceColorScheme(rawValue: appearanceColorScheme)?.preferredColorScheme
     }
 
     init() {
+        #if DEBUG && INJECTION
+        InjectionObserver.start()
+        #endif
         GoogleSansFont.registerBundledFaces()
         AppFontManager.shared.registerAllStoredFonts()
     }
@@ -24,7 +27,7 @@ struct MessengerNativeApp: App {
                 appearanceColorScheme: $appearanceColorScheme,
                 liquidGlassEnabled: $liquidGlassEnabled
             )
-                .frame(minWidth: 1060, minHeight: 580)
+                .frame(minWidth: 800, minHeight: 540)
                 .tint(store.accentTheme.color)
                 .environment(\.font, .googleSans(size: 13))
                 .environment(\.liquidGlassEnabled, liquidGlassEnabled)
@@ -56,7 +59,7 @@ struct MessengerNativeApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact)
-        .defaultSize(width: 1260, height: 760)
+        .defaultSize(width: 1100, height: 720)
         .commands {
             CommandGroup(after: .sidebar) {
                 Button("Quick Switcher...") {

@@ -2,18 +2,23 @@ import SwiftUI
 import AppKit
 
 struct MainSplitView: View {
-    private static let panelAnimation: Animation = .spring(response: 0.28, dampingFraction: 0.88)
-
     @Bindable var store: MessengerStore
     @Binding var appearanceColorScheme: String
     @Binding var liquidGlassEnabled: Bool
-    @AppStorage("messenger.navigationRailExpanded") private var isNavRailExpanded = true
-    @State private var sidebarWidth: CGFloat = 300
-    @State private var sidebarDragStartWidth: CGFloat?
-    @State private var isChatListCollapsed = false
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var sidebarWidth: CGFloat?
+    @AppStorage("messenger.navigationRailExpanded") private var expandRail = false
+    private static let panelAnimation: Animation = .spring(response: 0.28, dampingFraction: 0.88)
     @State private var isPanelAnimating = false
     @State private var panelAnimationTask: Task<Void, Never>?
+    @State private var sidebarDragStartWidth: CGFloat?
+    @State private var isChatListCollapsed = false
+    @State private var focusSearchOnExpand = false
     @State private var isSettingsPresented = false
+
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
 
     var body: some View {
         ZStack {
@@ -21,125 +26,106 @@ struct MainSplitView: View {
                 NativeAuthView(store: store)
                     .transition(.opacity)
             } else {
-                ZStack {
-                    LiquidGlassBackground(accent: store.accentTheme.color)
-                        .ignoresSafeArea(.container, edges: .top)
+                GeometryReader { geometry in
+                    let selected = store.selectedThreadID != nil || store.activeHeader != nil
+                    let showInfo = selected && store.showThreadInfo
+                    let gap = MessengerDesktop.gap
+                    let expanded = expandRail && geometry.size.width >= 940
+                    let railWidth: CGFloat = expanded ? 192 : MessengerDesktop.railWidth
+                    let available = geometry.size.width - railWidth - 3 * gap
+                    let preferredWidth = sidebarWidth ?? min(480, max(300, geometry.size.width * 0.30))
+                    let width = min(preferredWidth, max(260, available - gap - 390))
+                    let inlineInfo = showInfo && available - (isChatListCollapsed ? 0 : width + gap) >= 706
 
-                    GeometryReader { splitGeo in
-                        let showInfo = store.showThreadInfo
-                            && (store.selectedThreadID != nil || store.activeHeader != nil)
-                        let targetRailWidth: CGFloat = isNavRailExpanded ? 190 : 50
-                        let targetSidebarWidth: CGFloat = isChatListCollapsed ? 0 : sidebarWidth
-                        let targetInfoWidth: CGFloat = showInfo ? 296 : 0
-                        let totalGaps: CGFloat = 24 + (isChatListCollapsed ? 0 : 12) + 12 + (showInfo ? 12 : 0)
-                        let targetChatWidth = max(320, splitGeo.size.width - targetRailWidth - targetSidebarWidth - targetInfoWidth - totalGaps)
-                        let stabilizedMaxBubbleWidth = max(220, min(((targetChatWidth - 32) * 0.52 / 4).rounded() * 4, 560))
+                    let chatWidth = available - (isChatListCollapsed ? 0 : width + gap) - (inlineInfo ? 296 + gap : 0)
+                    let maxBubbleWidth = MessengerDesktop.bubbleWidth(in: chatWidth)
 
-                        HStack(spacing: 0) {
-                            NavigationRailView(
-                                store: store,
-                                isExpanded: $isNavRailExpanded,
-                                onToggleExpand: {
-                                    animatePanelChange {
-                                        isNavRailExpanded.toggle()
-                                    }
-                                },
-                                onOpenSettings: {
-                                    isSettingsPresented = true
-                                }
-                            )
-
-                            Color.clear
-                                .frame(width: isChatListCollapsed ? 0 : 12, height: 1)
-
-                            ZStack {
-                                VStack(spacing: 0) {
+                    HStack(spacing: gap) {
+                        NavigationRailView(store: store, isChatListCollapsed: $isChatListCollapsed,
+                                           expanded: expanded, canExpand: geometry.size.width >= 940,
+                                           toggleRail: { animatePanelChange { expandRail.toggle() } }) {
+                            isSettingsPresented = true
+                        }
+                        .frame(width: railWidth)
+                        if !isChatListCollapsed {
+                            VStack(spacing: 0) {
                                 if store.isE2EEPinChallengeActive {
-                                    HStack {
-                                        Button("Restore encrypted history") { store.openRestoreMessagesSheet() }
-                                        Spacer()
-                                        Button { store.dismissE2EEPinChallenge() } label: { Image(systemName: "xmark") }
-                                    }.font(.caption).padding(10)
-                                }
-                                SidebarView(store: store, onCollapseChatList: {
-                                    animatePanelChange {
-                                        isChatListCollapsed = true
-                                    }
-                                })
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                }
-
-
-                            }
-                            .frame(width: sidebarWidth)
-                            .liquidGlassSurface(cornerRadius: 14)
-                            .frame(width: isChatListCollapsed ? 0 : sidebarWidth, alignment: .leading)
-                            .clipped()
-                            .opacity(isChatListCollapsed ? 0 : 1)
-                            .allowsHitTesting(!isChatListCollapsed)
-                            .overlay(alignment: .trailing) {
-                                if !isChatListCollapsed {
-                                    sidebarResizeHandle
-                                        .offset(x: 4)
-                                        .zIndex(2)
-                                }
-                            }
-
-                            Color.clear
-                                .frame(width: 12, height: 1)
-
-                            ZStack {
-                                if (store.selectedThreadID != nil || store.activeHeader != nil) {
-                                    ChatView(
-                                        store: store,
-                                        isChatListCollapsed: isChatListCollapsed,
-                                        stabilizedMaxBubbleWidth: stabilizedMaxBubbleWidth,
-                                        isPanelAnimating: isPanelAnimating,
-                                        onExpandChatList: {
-                                            animatePanelChange {
-                                                isChatListCollapsed = false
-                                            }
+                                    HStack(spacing: 8) {
+                                        Button(store.l10n.restoreEncryptedMessages) {
+                                            store.openRestoreMessagesSheet()
                                         }
-                                    )
-                                } else {
-                                    emptyDetailState
+                                        Spacer()
+                                        Button {
+                                            store.dismissE2EEPinChallenge()
+                                        } label: {
+                                            Image(systemName: "xmark")
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel(store.l10n.cancel)
+                                    }
+                                    .font(.caption)
+                                    .padding(10)
                                 }
-
-                                if
-                                   (store.selectedThreadID != nil || store.activeHeader != nil),
-                                   store.previewImageURL != nil {
-                                    PhotoViewerOverlay(store: store)
-                                        .transition(.opacity)
-                                        .zIndex(5)
+                                SidebarView(store: store, focusOnAppear: focusSearchOnExpand) {
+                                    focusSearchOnExpand = false
+                                    animatePanelChange { isChatListCollapsed = true }
                                 }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
                             }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .frostedSquircleSurface(cornerRadius: 14)
-                            .clipped()
-
-                            if showInfo {
-                                Color.clear
-                                    .frame(width: 12, height: 1)
-
-                                ThreadInfoView(store: store)
-                                    .frame(width: 296)
-                                    .frostedSquircleSurface(cornerRadius: 14)
-                                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                            .frame(width: width)
+                            .messengerPanel(colorScheme)
+                            .overlay(alignment: .trailing) { sidebarResizeHandle(width: width).offset(x: 4) }
+                            .transition(.move(edge: .leading))
+                            .zIndex(1)
+                        }
+                        ZStack {
+                            if selected {
+                                ChatView(store: store, isChatListCollapsed: isChatListCollapsed,
+                                         stabilizedMaxBubbleWidth: maxBubbleWidth, isPanelAnimating: isPanelAnimating) {
+                                    focusSearchOnExpand = false
+                                    animatePanelChange { isChatListCollapsed.toggle() }
+                                }
+                            } else {
+                                emptyDetailState
                             }
                         }
-                        .padding([.horizontal, .bottom], 12)
-                        .animation(Self.panelAnimation, value: isNavRailExpanded)
-                        .animation(Self.panelAnimation, value: isChatListCollapsed)
-                        .animation(Self.panelAnimation, value: store.showThreadInfo)
-                        .onChange(of: store.selectedThreadID == nil && store.activeHeader == nil) { _, noSelection in
-                            if noSelection && isChatListCollapsed {
-                                animatePanelChange {
-                                    isChatListCollapsed = false
-                                }
-                            }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .messengerPanel(colorScheme)
+                        if inlineInfo {
+                            ThreadInfoView(store: store).frame(width: 296).messengerPanel(colorScheme)
                         }
                     }
+                    .padding(gap)
+                    .background(MessengerDesktop(scheme: colorScheme).backdrop)
+                    .overlay(alignment: .trailing) {
+                        if showInfo && !inlineInfo {
+                            Color.black.opacity(0.2)
+                                .onTapGesture { store.showThreadInfo = false }
+                                .overlay(alignment: .trailing) {
+                                    ThreadInfoView(store: store)
+                                        .frame(width: 296)
+                                        .background(MessengerDesktop(scheme: colorScheme).canvas)
+                                        .overlay(alignment: .topTrailing) {
+                                            CloseCircleButton { store.showThreadInfo = false }.padding(10)
+                                        }
+                                }
+                        }
+                    }
+                    .overlay {
+                        if selected && store.previewImageURL != nil {
+                            PhotoViewerOverlay(store: store)
+                        }
+                    }
+                    .animation(.easeInOut(duration: 0.18), value: isChatListCollapsed)
+                    .onChange(of: store.searchFocusTrigger) { _, _ in
+                        focusSearchOnExpand = isChatListCollapsed
+                        isChatListCollapsed = false
+                    }
+                    .onChange(of: !selected) { _, noSelection in
+                        if noSelection { isChatListCollapsed = false }
+                    }
                 }
+                .ignoresSafeArea(.container, edges: .top)
                 .transition(.opacity)
             }
         }
@@ -181,16 +167,6 @@ struct MainSplitView: View {
             }
         }
         .animation(.easeInOut(duration: 0.18), value: isSettingsPresented)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                HStack(spacing: 6) {
-                    MessengerBubbleLogo(size: 18)
-                    Text(store.authState == .ready ? "Messenger" : "Messenger Sign-in")
-                        .font(.googleSans(size: 13.5, weight: .semibold))
-                }
-                .accessibilityElement(children: .combine)
-            }
-        }
         .animation(.easeInOut(duration: 0.22), value: store.authState == .ready)
         .overlay {
             if store.showQuickSwitcher {
@@ -268,7 +244,7 @@ struct MainSplitView: View {
         }
     }
 
-    private var sidebarResizeHandle: some View {
+    private func sidebarResizeHandle(width: CGFloat) -> some View {
         HorizontalResizeCursorRegion()
         .background(Color.clear)
         .contentShape(Rectangle())
@@ -276,10 +252,10 @@ struct MainSplitView: View {
             DragGesture(minimumDistance: 0, coordinateSpace: .global)
                 .onChanged { value in
                     if sidebarDragStartWidth == nil {
-                        sidebarDragStartWidth = sidebarWidth
+                        sidebarDragStartWidth = width
                     }
-                    let startWidth = sidebarDragStartWidth ?? sidebarWidth
-                    sidebarWidth = min(400, max(200, startWidth + value.translation.width))
+                    let startWidth = sidebarDragStartWidth ?? width
+                    sidebarWidth = min(480, max(260, startWidth + value.translation.width))
                 }
                 .onEnded { _ in
                     sidebarDragStartWidth = nil
@@ -292,14 +268,19 @@ struct MainSplitView: View {
     }
 
     private var emptyDetailState: some View {
-        VStack(spacing: 30) {
-            SolarIcon(name: .chatRoundDots, size: 84)
+        VStack(spacing: 16) {
+            Image(systemName: "bubble.left.and.bubble.right.fill")
+                .font(.system(size: 56))
                 .foregroundStyle(store.accentTheme.color)
                 .accessibilityHidden(true)
 
             Text(store.l10n.noThreadSelected)
-                .font(.googleSans(size: 20, weight: .bold))
+                .font(.system(size: 18, weight: .semibold))
                 .multilineTextAlignment(.center)
+            if store.e2eeRestoreAvailable && !store.isE2EEPinChallengeActive {
+                Button(store.l10n.restoreEncryptedMessages) { store.openRestoreMessagesSheet() }
+                    .buttonStyle(.borderedProminent)
+            }
         }
         .padding(16)
     }

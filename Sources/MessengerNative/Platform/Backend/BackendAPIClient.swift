@@ -94,6 +94,7 @@ struct BackendMessage: Decodable, Identifiable, Sendable {
 }
 
 struct BackendMessagesPage: Decodable, Sendable {
+    let theme: ConversationTheme?
     let messages: [BackendMessage]
     let hasMoreCached: Bool
     let historyState: String

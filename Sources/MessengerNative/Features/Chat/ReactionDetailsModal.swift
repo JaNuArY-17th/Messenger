@@ -42,6 +42,10 @@ struct ReactionDetailsModal: View {
         return message.reactions
     }
 
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
+
     var body: some View {
         ZStack {
             Color.black.opacity(0.46)

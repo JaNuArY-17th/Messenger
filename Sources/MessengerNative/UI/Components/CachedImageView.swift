@@ -7,7 +7,12 @@ struct CachedAvatarView: View {
     let size: CGFloat
 
     @State private var image: NSImage?
+    @Environment(\.colorScheme) private var scheme
     @State private var isLoading = false
+
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
 
     var body: some View {
         let pixelTarget = size * 2
@@ -23,21 +28,17 @@ struct CachedAvatarView: View {
             } else if isLoading {
                 SkeletonCircle(size: size)
             } else {
-                ZStack {
-                    Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: [Color.accentColor.opacity(0.75), Color.purple.opacity(0.65)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                    Text(initials)
-                        .font(.googleSans(size: size * 0.38, weight: .semibold))
-                        .foregroundStyle(.white)
+                ZStack(alignment: .bottom) {
+                    Circle().fill(scheme == .dark ? Color(white: 0.28) : Color(white: 0.86))
+                    Image(systemName: "person.fill")
+                        .resizable().scaledToFit()
+                        .frame(width: size * 0.74, height: size * 0.77)
+                        .foregroundStyle(MessengerDesktop(scheme: scheme).secondary)
+                        .offset(y: size * 0.04)
                 }
             }
         }
+        .accessibilityLabel(title)
         .frame(width: size, height: size)
         .clipShape(Circle())
         .task(id: urlString) {
@@ -58,12 +59,6 @@ struct CachedAvatarView: View {
             image = loaded
         }
     }
-
-    private var initials: String {
-        let parts = title.split(separator: " ").prefix(2)
-        let chars = parts.compactMap { $0.first }.map(String.init).joined()
-        return chars.isEmpty ? "M" : chars.uppercased()
-    }
 }
 
 struct CachedPhotoView: View {
@@ -76,6 +71,10 @@ struct CachedPhotoView: View {
     @State private var image: NSImage?
     @State private var loadFailed = false
     @State private var retryNonce = 0
+
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
 
     var body: some View {
         let pixelTarget: CGFloat? = maxWidth < 800 ? maxWidth * 2 : nil

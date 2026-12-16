@@ -251,18 +251,27 @@ func persistTableWithRemap(ctx context.Context, db *sql.DB, batch *table.LSTable
 			}
 		}
 		_, _ = tx.ExecContext(ctx, `UPDATE OR IGNORE messages SET thread_id=? WHERE thread_id=?`, waStr, fbStr)
+		_, _ = tx.ExecContext(ctx, `UPDATE OR IGNORE thread_themes SET thread_id=? WHERE thread_id=?`, waStr, fbStr)
 		if _, err = tx.ExecContext(ctx, `DELETE FROM threads WHERE id=?`, fbStr); err != nil {
 			return err
 		}
 		touchedThreads[waStr] = struct{}{}
 	}
 
+	for _, theme := range batch.LSUpsertTheme {
+		if err = persistTheme(ctx, tx, theme); err != nil {
+			return err
+		}
+	}
 	for _, thread := range batch.LSDeleteThenInsertThread {
 		threadKey := mapThreadKey(thread.ThreadKey)
 		touchedThreads[strconv.FormatInt(threadKey, 10)] = struct{}{}
 		avatarURL := avatarURLForDisplay(strings.TrimSpace(thread.ThreadPictureUrl), strings.TrimSpace(thread.ThreadPictureUrlFallback))
 		if _, err = tx.ExecContext(ctx, `INSERT INTO threads (id, title, snippet, avatar_url, updated_at, unread, folder, last_read_at, is_group, is_e2ee) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title=CASE WHEN excluded.title='' THEN threads.title ELSE excluded.title END, snippet=CASE WHEN excluded.snippet='' THEN threads.snippet ELSE excluded.snippet END, avatar_url=CASE WHEN excluded.avatar_url='' THEN threads.avatar_url ELSE excluded.avatar_url END, updated_at=MAX(threads.updated_at, excluded.updated_at), unread=excluded.unread, folder=excluded.folder, last_read_at=excluded.last_read_at, is_group=excluded.is_group, is_e2ee=excluded.is_e2ee`,
 			strconv.FormatInt(threadKey, 10), thread.ThreadName, thread.Snippet, avatarURL, thread.LastActivityTimestampMs, thread.UnreadMessageCount > 0, normalizeFolder(thread.FolderName), thread.LastReadWatermarkTimestampMs, !thread.ThreadType.IsOneToOne(), thread.ThreadType.IsWhatsApp()); err != nil {
+			return err
+		}
+		if err = persistThreadTheme(ctx, tx, threadKey, thread.ThemeFbid, thread.OutgoingBubbleColor); err != nil {
 			return err
 		}
 	}
@@ -272,6 +281,9 @@ func persistTableWithRemap(ctx context.Context, db *sql.DB, batch *table.LSTable
 		avatarURL := avatarURLForDisplay(strings.TrimSpace(thread.ThreadPictureUrl), strings.TrimSpace(thread.ThreadPictureUrlFallback))
 		if _, err = tx.ExecContext(ctx, `INSERT INTO threads (id, title, snippet, avatar_url, updated_at, unread, folder, last_read_at, is_group, is_e2ee) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title=CASE WHEN excluded.title='' THEN threads.title ELSE excluded.title END, snippet=CASE WHEN excluded.snippet='' THEN threads.snippet ELSE excluded.snippet END, avatar_url=CASE WHEN excluded.avatar_url='' THEN threads.avatar_url ELSE excluded.avatar_url END, updated_at=MAX(threads.updated_at, excluded.updated_at), folder=excluded.folder, last_read_at=MAX(threads.last_read_at, excluded.last_read_at), is_group=excluded.is_group, is_e2ee=excluded.is_e2ee`,
 			strconv.FormatInt(threadKey, 10), thread.ThreadName, thread.Snippet, avatarURL, thread.LastActivityTimestampMs, normalizeFolder(thread.FolderName), thread.LastReadWatermarkTimestampMs, !thread.ThreadType.IsOneToOne(), thread.ThreadType.IsWhatsApp()); err != nil {
+			return err
+		}
+		if err = persistThreadTheme(ctx, tx, threadKey, thread.ThemeFbid, thread.OutgoingBubbleColor); err != nil {
 			return err
 		}
 	}

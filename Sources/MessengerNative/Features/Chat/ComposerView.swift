@@ -4,15 +4,22 @@ import UniformTypeIdentifiers
 
 struct ComposerView: View {
     @Bindable var store: MessengerStore
-    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.conversationTheme) private var theme
+    @State private var showVoiceRecorder = false
     @State private var composerHeight: CGFloat = 30
     @State private var isEmojiPickerPresented = false
 
     private let composerRowHeight: CGFloat = 36
 
     private var accent: Color {
-        store.accentTheme.color
+        Color.chatColor(theme?.controls) ?? (store.accentTheme == .messengerBlue
+            ? MessengerDesktop(scheme: colorScheme).brand : store.accentTheme.color)
     }
+
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
 
     var body: some View {
         VStack(spacing: 8) {
@@ -91,39 +98,32 @@ struct ComposerView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            // Web-Matched Liquid Glass Composer Bar
-            HStack(alignment: .bottom, spacing: 10) {
-                HStack(spacing: 8) {
-                    Button {
-                        pickAndSendFile()
-                    } label: {
-                        SolarIcon(name: .addCircle, size: 19)
-                            .foregroundStyle(accent)
+            HStack(alignment: .bottom, spacing: 8) {
+                HStack(spacing: 0) {
+                    attachmentButton(store.l10n.text("Ghi âm", "Record audio"), icon: .microphone) {
+                        showVoiceRecorder = true
                     }
-                    .buttonStyle(.plain)
-                    .help(store.l10n.attachFile)
-                    .accessibilityLabel(store.l10n.attachFile)
-                    .disabled(store.isSendingFile)
-
-                    Button {
-                        pickAndSendFile()
-                    } label: {
-                        SolarIcon(name: .gallery, size: 17)
-                            .foregroundStyle(accent)
+                    attachmentButton(store.l10n.attachFile, icon: .file) {
+                        pickAndSendFile(types: [.data])
                     }
-                    .buttonStyle(.plain)
-                    .help(store.l10n.sendPhoto)
-                    .accessibilityLabel(store.l10n.sendPhoto)
-                    .disabled(store.isSendingFile)
+                    attachmentButton(store.l10n.text("Chọn nhãn dán từ máy", "Choose sticker file"), icon: .sticker) {
+                        pickAndSendFile(types: [.png, .webP])
+                    }
+                    attachmentButton(store.l10n.text("Chọn file GIF", "Choose GIF file"), icon: .gif) {
+                        pickAndSendFile(types: [.gif])
+                    }
                 }
-                .frame(height: composerRowHeight)
+                .buttonStyle(.plain)
+                .disabled(store.isSendingFile || store.selectedThreadID == nil ||
+                          store.selectedThreadID != store.activeHeader?.threadId)
+                .foregroundStyle(accent)
 
                 // Native macOS text input (full Telex/VNI IME + Enter to send + Shift+Enter newline + auto-focus)
                 ZStack(alignment: .leading) {
                     if store.currentDraft.isEmpty {
-                        Text(store.l10n.messagePlaceholder)
-                            .font(.googleSans(size: 13.5, weight: .regular))
-                            .foregroundStyle(.tertiary)
+                        Text("Aa")
+                            .font(.system(size: 15))
+                            .foregroundStyle(Color.chatColor(theme?.subtitle) ?? MessengerDesktop(scheme: colorScheme).secondary)
                             .padding(.leading, 6)
                             .allowsHitTesting(false)
                     }
@@ -137,6 +137,7 @@ struct ComposerView: View {
                         placeholder: store.l10n.messagePlaceholder,
                         focusTrigger: store.composerFocusTrigger,
                         fontID: AppFontManager.shared.activeFontID,
+                        inputColor: Color.chatColor(theme?.input),
                         onSubmit: {
                             store.sendCurrentDraft()
                         },
@@ -151,16 +152,15 @@ struct ComposerView: View {
                     )
                     .frame(height: composerHeight)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 3)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
                 .padding(.trailing, 34)
                 .frame(minHeight: composerRowHeight)
                 .overlay(alignment: .bottomTrailing) {
                     Button {
                         isEmojiPickerPresented.toggle()
                     } label: {
-                        SolarIcon(name: .smileCircle, size: 19)
-                            .foregroundStyle(accent)
+                        smileIcon
                             .frame(width: composerRowHeight, height: composerRowHeight)
                             .contentShape(Rectangle())
                     }
@@ -171,14 +171,16 @@ struct ComposerView: View {
                         emojiPicker
                     }
                 }
-                .liquidGlassInputContainer(cornerRadius: 18, accent: accent)
+                .background(Color.chatColor(theme?.input) ?? MessengerDesktop(scheme: colorScheme).field, in: RoundedRectangle(cornerRadius: 18))
 
                 // Send or Quick Reaction button
                 if store.currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Button {
                         store.sendQuickReaction()
                     } label: {
-                        SolarIcon(name: .like, size: 19)
+                        Image(systemName: "hand.thumbsup.fill")
+                            .resizable().scaledToFit()
+                            .frame(width: 17, height: 18)
                             .foregroundStyle(accent)
                     }
                     .buttonStyle(.plain)
@@ -189,7 +191,8 @@ struct ComposerView: View {
                     Button {
                         store.sendCurrentDraft()
                     } label: {
-                        SolarIcon(name: .send, size: 21)
+                        Image(systemName: "paperplane.fill")
+                            .font(.system(size: 18))
                             .foregroundStyle(accent)
                     }
                     .buttonStyle(.plain)
@@ -198,16 +201,11 @@ struct ComposerView: View {
                     .frame(width: composerRowHeight, height: composerRowHeight)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(liquidGlassEnabled ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.clear))
-            .overlay(alignment: .top) {
-                if liquidGlassEnabled {
-                    Rectangle()
-                        .fill(Color.white.opacity(0.08))
-                        .frame(height: 0.5)
-                }
-            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 12)
+        }
+        .sheet(isPresented: $showVoiceRecorder) {
+            VoiceAttachmentView(store: store)
         }
         .animation(.easeOut(duration: 0.18), value: store.replyingToMessage?.id)
     }
@@ -218,12 +216,100 @@ struct ComposerView: View {
         }
     }
 
-    private func pickAndSendFile() {
+    private enum AttachmentIcon { case microphone, file, sticker, gif }
+
+    private func attachmentButton(_ title: String, icon: AttachmentIcon, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Group {
+                switch icon {
+                case .microphone:
+                    Image(systemName: "mic.fill")
+                        .resizable().scaledToFit()
+                        .frame(width: 14, height: 20)
+                case .file: photoIcon
+                case .sticker: stickerIcon
+                case .gif:
+                    Text("GIF").font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Color.chatColor(theme?.composer) ?? MessengerDesktop(scheme: colorScheme).canvas)
+                        .frame(width: 22, height: 18)
+                        .background(accent, in: RoundedRectangle(cornerRadius: 4))
+                }
+            }
+            .frame(width: composerRowHeight, height: composerRowHeight)
+            .contentShape(Rectangle())
+        }
+        .help(title)
+        .accessibilityLabel(title)
+    }
+
+    private var smileIcon: some View {
+        Canvas { context, _ in
+            context.fill(Path(ellipseIn: CGRect(x: 0, y: 0, width: 18, height: 18)), with: .color(accent))
+            context.blendMode = .destinationOut
+            for x: CGFloat in [5.5, 10.5] {
+                context.fill(Path(ellipseIn: CGRect(x: x, y: 5.5, width: 2, height: 2.6)), with: .color(.black))
+            }
+            var smile = Path()
+            smile.move(to: CGPoint(x: 6, y: 11))
+            smile.addQuadCurve(to: CGPoint(x: 12, y: 11), control: CGPoint(x: 9, y: 14))
+            context.stroke(smile, with: .color(.black), style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
+        }
+        .frame(width: 18, height: 18)
+    }
+
+    private var photoIcon: some View {
+        Canvas { context, _ in
+            let frame = CGRect(x: 0, y: 0, width: 21, height: 17)
+            context.fill(Path(roundedRect: frame, cornerRadius: 2.5), with: .color(accent))
+            context.blendMode = .destinationOut
+            context.fill(Path(ellipseIn: CGRect(x: 4.5, y: 4, width: 4.5, height: 4.5)), with: .color(.black))
+            var mountains = Path()
+            mountains.move(to: CGPoint(x: 2, y: 13))
+            mountains.addLine(to: CGPoint(x: 5.5, y: 10))
+            mountains.addQuadCurve(to: CGPoint(x: 7, y: 10), control: CGPoint(x: 6.25, y: 9.4))
+            mountains.addLine(to: CGPoint(x: 8.5, y: 11.5))
+            mountains.addLine(to: CGPoint(x: 12.5, y: 7.5))
+            mountains.addQuadCurve(to: CGPoint(x: 14, y: 7.5), control: CGPoint(x: 13.25, y: 6.8))
+            mountains.addLine(to: CGPoint(x: 19, y: 12))
+            mountains.addLine(to: CGPoint(x: 19, y: 15))
+            mountains.addLine(to: CGPoint(x: 2, y: 15))
+            mountains.closeSubpath()
+            context.fill(mountains, with: .color(.black))
+        }
+        .frame(width: 21, height: 17)
+    }
+
+    private var stickerIcon: some View {
+        Canvas { context, _ in
+            // Folded lower corner and a smile cut out of the sticker.
+            var shape = Path(roundedRect: CGRect(x: 0, y: 0, width: 20, height: 20), cornerRadius: 5)
+            context.fill(shape, with: .color(accent))
+            context.blendMode = .destinationOut
+            shape = Path(roundedRect: CGRect(x: 12, y: 12, width: 14, height: 14), cornerRadius: 5)
+            context.fill(shape, with: .color(.black))
+            var smile = Path()
+            smile.move(to: CGPoint(x: 5, y: 8))
+            smile.addQuadCurve(to: CGPoint(x: 15, y: 8), control: CGPoint(x: 10, y: 14))
+            context.stroke(smile, with: .color(.black), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+            context.blendMode = .normal
+            var fold = Path()
+            fold.move(to: CGPoint(x: 13.5, y: 20))
+            fold.addQuadCurve(to: CGPoint(x: 20, y: 13.5), control: CGPoint(x: 13, y: 13))
+            fold.closeSubpath()
+            context.fill(fold, with: .color(accent))
+        }
+        .frame(width: 20, height: 20)
+    }
+
+    private func pickAndSendFile(types: [UTType]) {
+        guard let threadID = store.selectedThreadID else { return }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        panel.allowedContentTypes = [.image, .pdf, .data]
-        if panel.runModal() == .OK, let url = panel.url {
+        panel.allowedContentTypes = types
+        panel.prompt = store.l10n.text("Gửi", "Send")
+        if panel.runModal() == .OK, let url = panel.url, store.selectedThreadID == threadID,
+           store.activeHeader?.threadId == threadID {
             store.sendFile(at: url)
         }
     }
@@ -236,9 +322,14 @@ struct NativeComposerTextView: NSViewRepresentable {
     let placeholder: String
     let focusTrigger: Int
     let fontID: String
+    let inputColor: Color?
     let onSubmit: () -> Void
     let onCancel: () -> Void
     let onPasteImage: (Data) -> Void
+
+    private var composerFont: NSFont {
+        fontID == AppFontManager.defaultFontID ? .systemFont(ofSize: 15) : GoogleSansFont.nsFont(size: 15)
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -252,10 +343,11 @@ struct NativeComposerTextView: NSViewRepresentable {
 
         let textView = ComposerNSTextView()
         textView.delegate = context.coordinator
+        textView.setAccessibilityLabel(placeholder)
         textView.isRichText = false
         textView.allowsUndo = true
         textView.drawsBackground = false
-        textView.font = GoogleSansFont.nsFont(size: 13.5, weight: .regular)
+        textView.font = composerFont
         textView.textContainerInset = NSSize(width: 0, height: 6)
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
@@ -274,9 +366,18 @@ struct NativeComposerTextView: NSViewRepresentable {
         context.coordinator.parent = self
         guard let textView = scrollView.documentView as? ComposerNSTextView else { return }
         context.coordinator.textView = textView
+        // Messenger's theme can be dark even when the Mac uses light mode.
+        let background = inputColor.flatMap { NSColor($0).usingColorSpace(.sRGB) }
+        let ink: NSColor = background.map {
+            0.299 * $0.redComponent + 0.587 * $0.greenComponent + 0.114 * $0.blueComponent > 0.55 ? .black : .white
+        } ?? .labelColor
+        if textView.textColor != ink && !textView.hasMarkedText() {
+            textView.textColor = ink
+            textView.insertionPointColor = ink
+        }
         if context.coordinator.lastFontID != fontID {
             context.coordinator.lastFontID = fontID
-            textView.font = GoogleSansFont.nsFont(size: 13.5, weight: .regular)
+            textView.font = composerFont
         }
         if !textView.hasMarkedText(), textView.string != text {
             textView.string = text

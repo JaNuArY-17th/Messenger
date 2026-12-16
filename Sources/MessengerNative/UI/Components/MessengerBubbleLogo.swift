@@ -4,6 +4,10 @@ import SwiftUI
 struct MessengerBubbleLogo: View {
     var size: CGFloat = 18
 
+    #if DEBUG && INJECTION
+    @ObservedObject var injection = InjectionObserver.shared
+    #endif
+
     var body: some View {
         Group {
             if let logo = NativeResourceLoader.loadImage(named: "messenger-logo", ext: "png") {

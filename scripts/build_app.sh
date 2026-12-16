@@ -5,16 +5,37 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="MessengerNative"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
+if [[ "${1:-}" == "--injection" ]]; then
+    BUILD_DIR="$BUILD_DIR/injection"
+    APP_BUNDLE="$BUILD_DIR/Messenger Dev.app"
+fi
 CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 HELPERS_DIR="$CONTENTS_DIR/Helpers"
 
-echo "==> Building $APP_NAME (release)..."
 cd "$ROOT_DIR"
-swift build -c release
-
-BIN_PATH="$(swift build -c release --show-bin-path)"
+if [[ "${1:-}" == "--injection" ]]; then
+    echo "==> Building Messenger Dev with InjectionIII..."
+    if [[ ! -d /Applications/InjectionIII.app/Contents/Resources/macOSInjection.bundle ]]; then
+        echo "Install InjectionIII.app in /Applications first." >&2
+        exit 1
+    fi
+    if pgrep -x "$APP_NAME" >/dev/null; then
+        echo "Quit MessengerNative and Messenger Dev before starting InjectionIII." >&2
+        exit 1
+    fi
+    # InjectionIII looks up each file's compiler command in the Xcode build log.
+    DERIVED_DATA="$HOME/Library/Developer/Xcode/DerivedData/MessengerNativeInjection-$(pwd | cksum | cut -d' ' -f1)"
+    xcodebuild -quiet -scheme "$APP_NAME" -destination "platform=macOS,arch=$(uname -m)" \
+        -derivedDataPath "$DERIVED_DATA" -configuration Debug EMIT_FRONTEND_COMMAND_LINES=YES \
+        'OTHER_SWIFT_FLAGS=$(inherited) -DINJECTION -Xfrontend -enable-experimental-opaque-type-erasure' \
+        'OTHER_LDFLAGS=$(inherited) -Xlinker -interposable' build
+    BIN_PATH="$DERIVED_DATA/Build/Products/Debug"
+else
+    swift build -c release
+    BIN_PATH="$(swift build -c release --show-bin-path)"
+fi
 EXECUTABLE="$BIN_PATH/$APP_NAME"
 SWIFT_BUNDLE="$BIN_PATH/${APP_NAME}_${APP_NAME}.bundle"
 
@@ -25,6 +46,13 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$HELPERS_DIR"
 cp "$EXECUTABLE" "$MACOS_DIR/$APP_NAME"
 chmod +x "$MACOS_DIR/$APP_NAME"
 cp "$ROOT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
+
+if [[ "${1:-}" == "--injection" ]]; then
+    plutil -replace CFBundleIdentifier -string com.local.messengernative.dev "$CONTENTS_DIR/Info.plist"
+    plutil -replace CFBundleDisplayName -string "Messenger Dev" "$CONTENTS_DIR/Info.plist"
+    plutil -replace CFBundleName -string "Messenger Dev" "$CONTENTS_DIR/Info.plist"
+    plutil -remove CFBundleURLTypes "$CONTENTS_DIR/Info.plist"
+fi
 
 echo "==> Building bundled local backend..."
 export GOEXPERIMENT="${GOEXPERIMENT:-jsonv2}"
@@ -39,7 +67,7 @@ if [ -d "$SWIFT_BUNDLE" ]; then
 fi
 
 "$ROOT_DIR/scripts/verify_native_bundle.sh" "$APP_BUNDLE"
-"$ROOT_DIR/scripts/smoke_backend_bundle.sh" "$APP_BUNDLE"
+TMPDIR=/tmp "$ROOT_DIR/scripts/smoke_backend_bundle.sh" "$APP_BUNDLE"
 
 # Generate native macOS AppIcon.icns using Swift + iconutil if not present
 ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
@@ -103,6 +131,12 @@ rm -rf "$ICONSET_DIR"
 SIGNING_IDENTITY="${MESSENGER_NATIVE_SIGNING_IDENTITY:-}"
 NOTARY_PROFILE="${MESSENGER_NATIVE_NOTARY_PROFILE:-}"
 
+if [[ "${1:-}" == "--injection" ]]; then
+    # Local hot reload needs ad-hoc signing and must never be notarized.
+    SIGNING_IDENTITY=""
+    NOTARY_PROFILE=""
+fi
+
 if [[ -n "$SIGNING_IDENTITY" ]]; then
     echo "==> Signing helper and app with hardened runtime..."
     codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$HELPERS_DIR/MessengerBackend"
@@ -132,3 +166,25 @@ fi
 
 du -sh "$APP_BUNDLE"
 echo "Done! Single app bundle created at: $APP_BUNDLE"
+
+if [[ "${1:-}" == "--injection" ]]; then
+    LOG="$BUILD_DIR/injection.log"
+    : > "$LOG"
+    # Override the cached log from other checkouts. InjectionIII scans the enclosing directory.
+    BUILD_LOGS=("$DERIVED_DATA"/Logs/Build/*.xcactivitylog)
+    open -n --env "INJECTION_DIRECTORIES=$ROOT_DIR/Sources,$DERIVED_DATA/Logs/Build" \
+        --env "INJECTION_STANDALONE=1" --env "NSUnbufferedIO=YES" \
+        --stdout "$LOG" --stderr "$BUILD_DIR/stderr.log" "$APP_BUNDLE" \
+        --args -HotReloadingBuildLogsDir "${BUILD_LOGS[0]}"
+    # Standalone InjectionIII consumes the first file event to locate build logs.
+    # Prime it with a non-source change so the first editor save is injected.
+    for ((i=0; i<80; i++)); do
+        if grep -q 'Standalone InjectionIII available' "$LOG"; then
+            echo "$$" > "$DERIVED_DATA/Logs/Build/.injection-ready"
+            sleep 1.5
+            break
+        fi
+        sleep 0.1
+    done
+    echo "InjectionIII log: $LOG"
+fi
