@@ -46,7 +46,8 @@ struct AppActionMenuLayer: View {
                 let frame = geometry.frame(in: .global)
                 let width = min(presentation.width, max(100, geometry.size.width - 12))
                 let rows = presentation.actions.count + (presentation.parentActions == nil ? 0 : 1)
-                let height = min(geometry.size.height - 12, CGFloat(rows) * 32 + 12 + CGFloat(presentation.actions.filter(\.startsSection).count) * 9)
+                let sections = presentation.actions.filter(\.startsSection).count
+                let height = min(geometry.size.height - 12, CGFloat(rows) * 32 + CGFloat(max(0, rows - 1)) * 3 + 12 + CGFloat(sections) * 12)
                 let x = min(max(presentation.point.x - frame.minX, 6), max(6, geometry.size.width - width - 6))
                 let y = min(max(presentation.point.y - frame.minY, 6), max(6, geometry.size.height - height - 6))
                 ZStack(alignment: .topLeading) {
@@ -55,7 +56,7 @@ struct AppActionMenuLayer: View {
                         .onTapGesture { controller.dismiss() }
 
                     ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 3) {
                         if let parent = presentation.parentActions {
                             Button {
                                     controller.presentation = .init(point: presentation.point, actions: parent, ownerMessageID: presentation.ownerMessageID, width: presentation.width)
@@ -89,13 +90,13 @@ struct AppActionMenuLayer: View {
                                     Text(item.title)
                                         .lineLimit(1)
                                     Spacer(minLength: 0)
-                                    if item.isSelected { Image(systemName: "checkmark") }
                                     if !item.children.isEmpty { Text("›") }
                                 }
                                 .foregroundStyle(item.destructive ? Color.red : Color.primary)
                                 .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
                             }
-                            .buttonStyle(AppMenuRowStyle())
+                            .buttonStyle(AppMenuRowStyle(isSelected: item.isSelected))
+                            .accessibilityAddTraits(item.isSelected ? .isSelected : [])
                         }
                     }
                     .padding(6)
@@ -149,6 +150,7 @@ struct AppActionMenuLayer: View {
 }
 
 private struct AppMenuRowStyle: ButtonStyle {
+    var isSelected = false
     @State private var hovering = false
     @Environment(\.colorScheme) private var colorScheme
 
@@ -158,7 +160,7 @@ private struct AppMenuRowStyle: ButtonStyle {
             .padding(.horizontal, 8)
             .background {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.primary.opacity(configuration.isPressed ? 0.17 : hovering ? 0.09 : 0))
+                    .fill(Color.primary.opacity(configuration.isPressed ? 0.20 : isSelected ? (colorScheme == .dark ? 0.17 : 0.12) : hovering ? 0.09 : 0))
             }
             .contentShape(Rectangle())
             .onHover { hovering = $0 }

@@ -59,7 +59,7 @@ func registerEventRoute(mux *http.ServeMux, state *messengerRuntime) {
 				connectionStatus = "disconnected"
 			}
 			response := domain.SyncEventResponse{Cursor: after, ConnectionStatus: connectionStatus, Events: []domain.SyncEvent{}}
-			if after > 0 && minSequence > 0 && after < minSequence-1 {
+			if after > maxSequence || (after > 0 && minSequence > 0 && after < minSequence-1) {
 				response.ResetRequired = true
 				response.Cursor = maxSequence
 				writeJSON(w, response)

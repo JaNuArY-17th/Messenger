@@ -151,7 +151,7 @@ extension MessageBubbleView {
                 pollCard(poll)
             }
 
-            if !message.text.isEmpty && message.poll == nil {
+            if !message.text.isEmpty && message.poll == nil && !(grouped.links.isEmpty == false && ["...", "…"].contains(message.text.trimmingCharacters(in: .whitespacesAndNewlines))) {
                 if message.isStandaloneBigEmoji {
                     Text(message.text)
                         .font(.googleSans(size: 38, weight: .regular))
@@ -197,30 +197,7 @@ extension MessageBubbleView {
             }
 
             ForEach(grouped.links) { link in
-                if let url = URL(string: link.url) {
-                    Link(destination: url) {
-                        HStack(spacing: 6) {
-                            SolarIcon(name: .link, size: 13)
-                            Text(link.title ?? link.url)
-                                .lineLimit(1)
-                        }
-                        .font(.googleSans(size: 12, weight: .medium))
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 7)
-                        .background(
-                            liquidGlassEnabled
-                                ? Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.06)
-                                : Color(nsColor: .controlBackgroundColor),
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        )
-                        .overlay {
-                            if liquidGlassEnabled {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.42), lineWidth: 0.75)
-                            }
-                        }
-                    }
-                }
+                LinkPreviewCard(attachment: link, maxWidth: min(280, maxBubbleWidth))
             }
         }
     }
@@ -248,7 +225,7 @@ extension MessageBubbleView {
     }
 
     var textBubble: some View {
-        Text(message.text)
+        Text(linkedMessageText(message.text))
             .font(.googleSans(size: fontSize, weight: .regular))
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
@@ -300,4 +277,17 @@ extension MessageBubbleView {
                 y: 2
             )
     }
+}
+
+private func linkedMessageText(_ text: String) -> AttributedString {
+    var result = AttributedString(text)
+    guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return result }
+    for match in detector.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+        guard let url = match.url, ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+              let range = Range(match.range, in: text),
+              let lower = AttributedString.Index(range.lowerBound, within: result),
+              let upper = AttributedString.Index(range.upperBound, within: result) else { continue }
+        result[lower..<upper].link = url
+    }
+    return result
 }

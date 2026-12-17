@@ -18,6 +18,8 @@ type e2eeAttachmentRecord struct {
 	MediaType       string // "image" | "video" | "audio" | "document"
 	ServerMediaType string // "image" | "video" | "gif" | "audio" | "sticker" | "file"
 	ReceiverFetchID string
+	LinkURL         string
+	LinkDescription string
 	Filename        string
 	MimeType        string
 	DirectPath      string
@@ -106,7 +108,9 @@ func handleRealtimeE2EEMessage(state *messengerRuntime, userID int64, evt *event
 	}
 	for index, att := range attachments {
 		attachmentID := att.ObjectID
-		if attachmentID == "" {
+		if att.Kind == "link" {
+			attachmentID = evt.Info.ID + ":link:" + strconv.Itoa(index)
+		} else if attachmentID == "" {
 			attachmentID = evt.Info.ID + ":" + strconv.Itoa(index)
 		}
 		playableURL := ""
@@ -116,6 +120,9 @@ func handleRealtimeE2EEMessage(state *messengerRuntime, userID int64, evt *event
 		if err := persistE2EEAttachment(ctx, tx, attachmentID, evt.Info.ID, playableURL, att); err != nil {
 			return
 		}
+	}
+	if err := refreshThreadSnippet(ctx, tx, threadID); err != nil {
+		return
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID); err != nil {
 		return

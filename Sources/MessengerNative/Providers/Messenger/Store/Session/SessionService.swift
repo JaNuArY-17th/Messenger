@@ -4,6 +4,14 @@ import Observation
 @MainActor
 @Observable
 final class SessionService {
+    var networkAvailable: Bool?
+    var backendConnectionStatus = "connected"
+    var recoveryState: SessionConnectionState = .online
+    var recoveryTask: Task<Void, Never>?
+    var recoveryGeneration = UUID()
+    var recoveryAttempt = UUID()
+    var needsRecovery = false
+    @ObservationIgnored let networkMonitor = NetworkAvailabilityMonitor()
     var nativeBackendSocketPath: String?
     var nativeEventTask: Task<Void, Never>?
     var nativeEventCursor: Int64 = 0

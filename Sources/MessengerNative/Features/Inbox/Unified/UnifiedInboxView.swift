@@ -62,8 +62,8 @@ struct UnifiedInboxView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 4) {
+                CustomScrollView {
+                    LazyVStack(spacing: 6) {
                         ForEach(store.unifiedConversations) { item in
                             Button {
                                 store.selectConversation(item)

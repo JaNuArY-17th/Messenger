@@ -19,9 +19,10 @@ func registerMediaDownloadRoute(mux *http.ServeMux, state *messengerRuntime, db 
 		attID := r.PathValue("attachmentID")
 		var messageID, playableURL, previewURL, mimeType, directPath, mediaType, objectID, serverMediaType string
 		var mediaKey, fileSHA256, fileEncSHA256, localData []byte
+		var attachmentKind string
 		var isEncrypted int
 		var urlExpiresAt int64
-		if err := db.QueryRowContext(r.Context(), `SELECT message_id, playable_url, preview_url, mime_type, direct_path, media_type, media_key, file_sha256, file_enc_sha256, is_encrypted, local_data, object_id, server_media_type, url_expires_at FROM message_attachments WHERE attachment_id=?`, attID).Scan(&messageID, &playableURL, &previewURL, &mimeType, &directPath, &mediaType, &mediaKey, &fileSHA256, &fileEncSHA256, &isEncrypted, &localData, &objectID, &serverMediaType, &urlExpiresAt); err != nil {
+		if err := db.QueryRowContext(r.Context(), `SELECT message_id, playable_url, preview_url, mime_type, direct_path, media_type, media_key, file_sha256, file_enc_sha256, is_encrypted, local_data, object_id, server_media_type, url_expires_at, attachment_kind FROM message_attachments WHERE attachment_id=?`, attID).Scan(&messageID, &playableURL, &previewURL, &mimeType, &directPath, &mediaType, &mediaKey, &fileSHA256, &fileEncSHA256, &isEncrypted, &localData, &objectID, &serverMediaType, &urlExpiresAt, &attachmentKind); err != nil {
 			http.Error(w, "media is unavailable", http.StatusNotFound)
 			return
 		}
@@ -101,7 +102,11 @@ func registerMediaDownloadRoute(mux *http.ServeMux, state *messengerRuntime, db 
 					return
 				}
 			}
-			for _, candidate := range []string{playableURL, previewURL} {
+			candidates := []string{playableURL, previewURL}
+			if attachmentKind == "link" {
+				candidates = []string{previewURL}
+			}
+			for _, candidate := range candidates {
 				if !strings.HasPrefix(candidate, "https://") {
 					continue
 				}
@@ -126,6 +131,10 @@ func registerMediaDownloadRoute(mux *http.ServeMux, state *messengerRuntime, db 
 		}
 
 		downloadFirstCandidate := func(pURL, prevURL string) ([]byte, string, error) {
+			// Link destinations are never media download candidates.
+			if attachmentKind == "link" {
+				pURL = ""
+			}
 			var lastErr error
 			seen := make(map[string]struct{}, 2)
 			for _, candidate := range []string{pURL, prevURL} {

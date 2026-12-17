@@ -156,6 +156,11 @@ struct MainSplitView: View {
                             }
                         }
                     }
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if store.recoveryState == .offline || store.recoveryState == .failed || store.recoveryState == .expired {
+                            recoveryBanner
+                        }
+                    }
                 }
                 .transition(.opacity)
             }
@@ -221,6 +226,9 @@ struct MainSplitView: View {
                     Text(store.route == .unified
                          ? store.l10n.text("Inbox chung", "Unified inbox") : store.activeProviderTitle)
                         .font(.googleSans(size: 13.5, weight: .semibold))
+                    if store.recoveryState == .reconnecting || store.recoveryState == .syncing {
+                        HeaderRecoveryIndicator(label: recoveryTitle)
+                    }
                 }
                 .accessibilityElement(children: .combine)
             }
@@ -328,6 +336,34 @@ struct MainSplitView: View {
         .environment(actionMenu)
     }
 
+    private var recoveryBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: store.recoveryState == .offline ? "wifi.slash" : "exclamationmark.triangle")
+            Text(recoveryTitle)
+                .font(.caption.weight(.medium))
+            Spacer()
+            if store.recoveryState == .failed {
+                Button(store.l10n.text("Thử lại", "Retry")) { store.forceSync() }
+            } else if store.recoveryState == .expired {
+                Button(store.l10n.text("Đăng nhập lại", "Sign in again")) { store.signOut() }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(.regularMaterial)
+    }
+
+    private var recoveryTitle: String {
+        switch store.recoveryState {
+        case .online: ""
+        case .offline: store.l10n.text("Mất kết nối mạng", "Network offline")
+        case .reconnecting: store.l10n.text("Đang kết nối lại", "Reconnecting")
+        case .syncing: store.l10n.text("Đang đồng bộ", "Synchronizing")
+        case .failed: store.l10n.text("Không thể đồng bộ", "Unable to synchronize")
+        case .expired: store.l10n.text("Phiên đăng nhập đã hết hạn", "Session expired")
+        }
+    }
+
     private func animatePanelChange(_ mutation: () -> Void) {
         panelAnimationTask?.cancel()
         isPanelAnimating = true
@@ -375,6 +411,23 @@ struct MainSplitView: View {
                 .multilineTextAlignment(.center)
         }
         .padding(16)
+    }
+}
+
+private struct HeaderRecoveryIndicator: View {
+    let label: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var rotating = false
+
+    var body: some View {
+        Image(systemName: "arrow.triangle.2.circlepath")
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.secondary)
+            .rotationEffect(.degrees(rotating && !reduceMotion ? 360 : 0))
+            .animation(reduceMotion ? nil : .linear(duration: 1.2).repeatForever(autoreverses: false), value: rotating)
+            .onAppear { rotating = true }
+            .accessibilityLabel(label)
+            .help(label)
     }
 }
 

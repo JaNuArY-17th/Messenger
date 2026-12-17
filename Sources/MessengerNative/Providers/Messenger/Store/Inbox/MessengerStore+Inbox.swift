@@ -528,22 +528,7 @@ extension MessengerStore {
     }
 
     public func forceSync() {
-        guard let socketPath = nativeBackendSocketPath else {
-            fileSendErrorMessage = "The local Messenger backend is not connected."
-            return
-        }
-        Task { [weak self] in
-            do {
-                try await BackendAPIClient(socketPath: socketPath).forceSync()
-                self?.refreshThreadBackfillSettings()
-                try await self?.loadNativeThreads(socketPath: socketPath)
-                if let threadID = self?.selectedThreadID ?? self?.activeHeader?.threadId {
-                    try await self?.loadNativeMessages(threadID: threadID, socketPath: socketPath)
-                }
-            } catch {
-                self?.fileSendErrorMessage = error.localizedDescription
-            }
-        }
+        scheduleRecovery()
     }
 
     public func refreshThreadBackfillSettings() {

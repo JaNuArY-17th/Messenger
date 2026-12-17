@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"net/http"
 	"strconv"
-	"time"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
@@ -46,7 +45,10 @@ func registerSessionCredentialsRoute(mux *http.ServeMux, state *messengerRuntime
 func registerLogoutRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.DB) {
 	mux.HandleFunc("POST /v1/logout", func(w http.ResponseWriter, _ *http.Request) {
 		cancelInFlightNativeLogin(state)
+		state.syncCoordinator.cancel()
 		state.loginMu.Lock()
+		state.syncCoordinator.cancel()
+		state.clientEventMu.Lock()
 		state.mu.Lock()
 		client, pending, e2eeClient := state.client, state.pendingLogin, state.waClient
 		state.client, state.pendingLogin = nil, nil
@@ -57,6 +59,7 @@ func registerLogoutRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.DB
 		state.pendingLoginCancel = nil
 		state.status, state.userID, state.name, state.avatarURL = "disconnected", 0, "", ""
 		state.mu.Unlock()
+		state.clientEventMu.Unlock()
 		cancelThreadBackfill(state)
 		resetHydrationCooldowns(state)
 		state.loginMu.Unlock()
@@ -79,29 +82,20 @@ func registerLogoutRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.DB
 func registerSyncRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.DB) {
 	mux.HandleFunc("POST /v1/sync", func(w http.ResponseWriter, r *http.Request) {
 		state.mu.RLock()
-		client, status, userID := state.client, state.status, state.userID
+		client, userID := state.client, state.userID
 		state.mu.RUnlock()
-		if client == nil || status != "connected" || userID <= 0 {
+		if client == nil || userID <= 0 {
 			http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
-		defer cancel()
-		_, batch, err := client.LoadMessagesPage(ctx)
+		err := state.syncCoordinator.run(r.Context(), userID, func(ctx context.Context) error {
+			return recoverMessengerSync(ctx, state, client, userID)
+		})
 		if err != nil {
-			http.Error(w, "Messenger sync failed", http.StatusBadGateway)
+			logSyncFailure(r.Header.Get("X-Request-ID"), err)
+			writeSyncFailure(w, err)
 			return
 		}
-		if err := persistTable(ctx, db, batch, state.events); err != nil {
-			http.Error(w, "sync succeeded but local state could not be updated", http.StatusInternalServerError)
-			return
-		}
-		resetHydrationCooldowns(state)
-		resetThreadBackfillState(ctx, db, userID)
-		go startThreadBackfill(state, client, userID)
-		go hydrateMissingContactsAsync(state)
-		go runEncryptedHistoryPreviewBackfill(state, client, userID)
-		go runEncryptedHistoryBackfill(state, client, userID)
 		writeJSON(w, map[string]string{"state": "synced"})
 	})
 }

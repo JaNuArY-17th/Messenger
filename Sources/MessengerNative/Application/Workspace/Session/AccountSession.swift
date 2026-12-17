@@ -2,6 +2,7 @@ import Foundation
 
 @MainActor
 protocol AccountSession: AnyObject {
+    var recoveryState: SessionConnectionState { get }
     var authState: AuthState { get set }
     var isE2EEPinChallengeActive: Bool { get }
     var latestRevision: Int { get set }
@@ -11,4 +12,8 @@ protocol AccountSession: AnyObject {
     func forceSync()
     func openRestoreMessagesSheet()
     func signOut()
+}
+
+extension AccountSession {
+    var recoveryState: SessionConnectionState { .online }
 }

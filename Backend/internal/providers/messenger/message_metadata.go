@@ -113,7 +113,7 @@ func loadMessageMetadata(ctx context.Context, db *sql.DB, messageIDs []string) (
 		metadata[messageID] = item
 	}
 
-	attachmentRows, err := db.QueryContext(ctx, `SELECT message_id, attachment_id, filename, mime_type, attachment_kind, playable_url, preview_url, preview_width, preview_height, file_size, duration_ms, direct_path, is_encrypted, COALESCE(length(local_data), 0)
+	attachmentRows, err := db.QueryContext(ctx, `SELECT message_id, attachment_id, filename, mime_type, attachment_kind, playable_url, preview_url, preview_width, preview_height, file_size, duration_ms, direct_path, is_encrypted, COALESCE(length(local_data), 0), link_description
 		FROM message_attachments
 		WHERE message_id IN (`+placeholders+`)
 		ORDER BY message_id, attachment_id`, arguments...)
@@ -121,10 +121,10 @@ func loadMessageMetadata(ctx context.Context, db *sql.DB, messageIDs []string) (
 		return nil, err
 	}
 	for attachmentRows.Next() {
-		var messageID, attachmentID, filename, mimeType, attachmentKind, playableURL, previewURL, directPath string
+		var messageID, attachmentID, filename, mimeType, attachmentKind, playableURL, previewURL, directPath, linkDescription string
 		var previewWidth, previewHeight, fileSize, durationMs, localDataLen int64
 		var isEncrypted int
-		if err := attachmentRows.Scan(&messageID, &attachmentID, &filename, &mimeType, &attachmentKind, &playableURL, &previewURL, &previewWidth, &previewHeight, &fileSize, &durationMs, &directPath, &isEncrypted, &localDataLen); err != nil {
+		if err := attachmentRows.Scan(&messageID, &attachmentID, &filename, &mimeType, &attachmentKind, &playableURL, &previewURL, &previewWidth, &previewHeight, &fileSize, &durationMs, &directPath, &isEncrypted, &localDataLen, &linkDescription); err != nil {
 			_ = attachmentRows.Close()
 			return nil, err
 		}
@@ -143,6 +143,14 @@ func loadMessageMetadata(ctx context.Context, db *sql.DB, messageIDs []string) (
 			"kind":  kind,
 			"url":   urlValue,
 			"title": filename,
+		}
+		if kind == "link" {
+			if previewURL != "" || (isEncrypted != 0 && directPath != "") || localDataLen > 0 {
+				entry["previewURL"] = "messengernative-media://media/" + url.PathEscape(attachmentID)
+			}
+			if linkDescription != "" {
+				entry["previewDescription"] = linkDescription
+			}
 		}
 		if previewWidth > 0 && previewHeight > 0 {
 			entry["aspectRatio"] = float64(previewWidth) / float64(previewHeight)

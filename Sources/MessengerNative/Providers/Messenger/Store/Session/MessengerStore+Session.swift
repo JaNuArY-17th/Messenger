@@ -106,6 +106,7 @@ extension MessengerStore {
             }
         }
         loadEncryptedHistoryStatus(socketPath: socketPath, accountID: accountID)
+        startNetworkRecovery(accountID: accountID, socketPath: socketPath)
         startNativeEventStream(socketPath: socketPath, after: eventCursor)
         profileRefreshTask?.cancel()
         profileRefreshTask = Task { [weak self] in
@@ -260,10 +261,9 @@ extension MessengerStore {
             do {
                 let batch = try await api.events(after: nativeEventCursor)
                 guard !Task.isCancelled, nativeBackendSocketPath == socketPath else { return }
-                retryBackoff.reset()
-                nativeEventCursor = max(nativeEventCursor, batch.cursor)
                 if let connectionStatus = batch.connectionStatus {
                     historyConnectionStatus = connectionStatus
+                    observeBackendConnection(connectionStatus)
                 }
                 if batch.resetRequired {
                     try await loadNativeThreads(socketPath: socketPath)
@@ -291,6 +291,9 @@ extension MessengerStore {
                         try await refreshNativeTypingIndicator(threadID: selectedThreadID, socketPath: socketPath)
                     }
                 }
+                guard !Task.isCancelled, nativeBackendSocketPath == socketPath else { return }
+                nativeEventCursor = committedEventCursor(previous: nativeEventCursor, received: batch.cursor, reset: batch.resetRequired)
+                retryBackoff.reset()
             } catch is CancellationError {
                 return
             } catch {
@@ -325,6 +328,7 @@ extension MessengerStore {
     }
 
     public func signOut() {
+        stopNetworkRecovery()
         authTask?.cancel()
         authTask = nil
         authSubmitResetTask?.cancel()

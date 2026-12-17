@@ -33,6 +33,7 @@ func registerNativeLoginRoute(mux *http.ServeMux, state *messengerRuntime, db *s
 		if input.Reset {
 			cancelInFlightNativeLogin(state)
 		}
+		state.syncCoordinator.cancel()
 		state.loginMu.Lock()
 		defer state.loginMu.Unlock()
 		if input.Reset {
@@ -122,6 +123,7 @@ func registerNativeLoginRoute(mux *http.ServeMux, state *messengerRuntime, db *s
 			http.Error(w, "failed to store initial inbox", http.StatusInternalServerError)
 			return
 		}
+		state.clientEventMu.Lock()
 		state.mu.Lock()
 		previousClient := state.client
 		previousE2EEClient := state.waClient
@@ -136,6 +138,7 @@ func registerNativeLoginRoute(mux *http.ServeMux, state *messengerRuntime, db *s
 		state.name = account.GetName()
 		state.avatarURL = account.GetAvatarURL()
 		state.mu.Unlock()
+		state.clientEventMu.Unlock()
 		persistSelfContact(ctx, db, account)
 		if previousClient != nil {
 			previousClient.Disconnect()
@@ -208,6 +211,7 @@ func registerCookieLoginRoute(mux *http.ServeMux, state *messengerRuntime, db *s
 		if platform.IsMessengerLite() && client.MessengerLite != nil {
 			client.MessengerLite.SetNativeSession(input.NativeSession)
 		}
+		state.syncCoordinator.cancel()
 		state.loginMu.Lock()
 		defer state.loginMu.Unlock()
 		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
@@ -228,6 +232,7 @@ func registerCookieLoginRoute(mux *http.ServeMux, state *messengerRuntime, db *s
 			http.Error(w, "failed to store initial inbox", http.StatusInternalServerError)
 			return
 		}
+		state.clientEventMu.Lock()
 		state.mu.Lock()
 		previousClient := state.client
 		previousE2EEClient := state.waClient
@@ -239,6 +244,7 @@ func registerCookieLoginRoute(mux *http.ServeMux, state *messengerRuntime, db *s
 		state.name = account.GetName()
 		state.avatarURL = account.GetAvatarURL()
 		state.mu.Unlock()
+		state.clientEventMu.Unlock()
 		persistSelfContact(ctx, db, account)
 		if previousClient != nil {
 			previousClient.Disconnect()

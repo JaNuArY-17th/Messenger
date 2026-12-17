@@ -122,6 +122,7 @@ func cancelThreadBackfill(state *messengerRuntime) {
 	state.threadListBackfillMu.Lock()
 	cancel := state.threadBackfillCancel
 	state.threadBackfillCancel = nil
+	state.threadBackfillGeneration++
 	state.threadBackfillRunning = false
 	state.threadListBackfillMu.Unlock()
 	if cancel != nil {
@@ -135,7 +136,17 @@ func startThreadBackfill(state *messengerRuntime, client *messagix.Client, userI
 	}
 	cfg := readThreadBackfillConfig(context.Background(), state.db)
 
+	state.clientEventMu.Lock()
+	state.mu.RLock()
+	current := state.client == client && state.userID == userID
+	state.mu.RUnlock()
+	if !current {
+		state.clientEventMu.Unlock()
+		return
+	}
 	state.threadListBackfillMu.Lock()
+	state.threadBackfillGeneration++
+	generation := state.threadBackfillGeneration
 	if state.threadBackfillCancel != nil {
 		state.threadBackfillCancel()
 		state.threadBackfillCancel = nil
@@ -143,6 +154,7 @@ func startThreadBackfill(state *messengerRuntime, client *messagix.Client, userI
 	if cfg.BatchCount == 0 {
 		state.threadBackfillRunning = false
 		state.threadListBackfillMu.Unlock()
+		state.clientEventMu.Unlock()
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -151,11 +163,15 @@ func startThreadBackfill(state *messengerRuntime, client *messagix.Client, userI
 	state.threadBackfillRegularPages = 0
 	state.threadBackfillE2EEPages = 0
 	state.threadListBackfillMu.Unlock()
+	state.clientEventMu.Unlock()
 
 	defer func() {
 		cancel()
 		state.threadListBackfillMu.Lock()
-		state.threadBackfillRunning = false
+		if state.threadBackfillGeneration == generation {
+			state.threadBackfillRunning = false
+			state.threadBackfillCancel = nil
+		}
 		state.threadListBackfillMu.Unlock()
 	}()
 

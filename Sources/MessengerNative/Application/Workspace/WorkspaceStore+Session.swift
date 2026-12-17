@@ -1,6 +1,7 @@
 import Foundation
 
 extension WorkspaceStore {
+    var recoveryState: SessionConnectionState { session.recoveryState }
     var authState: AuthState {
         get { session.authState }
         set { session.authState = newValue }

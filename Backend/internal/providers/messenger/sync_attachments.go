@@ -6,7 +6,6 @@ import (
 	"messenger-native/backend/internal/providers/messenger/storage/schema"
 	syncdata "messenger-native/backend/internal/providers/messenger/syncdata"
 	"strconv"
-	"strings"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 )
@@ -86,28 +85,26 @@ func persistSyncAttachmentsAndReactions(ctx context.Context, tx *sql.Tx, batch *
 		}
 		previewURL := firstNonEmpty(xma.PreviewUrl, xma.PreviewUrlFallback, xma.ImageUrl, xma.ImageUrlFallback)
 		playableURL := firstNonEmpty(xma.PlayableUrl, xma.PlayableUrlFallback)
-		if playableURL != "" || previewURL != "" {
-			mimeType := firstNonEmpty(xma.PlayableUrlMimeType, xma.PreviewUrlMimeType)
-			kind := syncdata.InferAttachmentKind(mimeType, "image")
-			if xma.ActionUrl != "" && playableURL == "" && strings.HasPrefix(xma.ActionUrl, "http") {
-				kind = "link"
-				playableURL = xma.ActionUrl
-			}
-			title := firstNonEmpty(xma.TitleText, xma.SubtitleText, xma.ActionUrl)
-			if err = syncdata.PersistLightspeedAttachment(ctx, tx, xma.AttachmentFbid, xma.MessageId, title, mimeType, kind, playableURL, previewURL, xma.PreviewWidth, xma.PreviewHeight, 0, 0, max(xma.PlayableUrlExpirationTimestampMs, xma.PreviewUrlExpirationTimestampMs)); err != nil {
+		kind := syncdata.InferAttachmentKind(firstNonEmpty(xma.PlayableUrlMimeType, xma.PreviewUrlMimeType), "image")
+		mimeType := firstNonEmpty(xma.PlayableUrlMimeType, xma.PreviewUrlMimeType)
+		if validPreviewURL(xma.ActionUrl) {
+			kind = "link"
+			playableURL = xma.ActionUrl
+		}
+		if playableURL == "" && previewURL == "" {
+			continue
+		}
+		title := firstNonEmpty(xma.TitleText, xma.SubtitleText)
+		if err = syncdata.PersistLightspeedAttachment(ctx, tx, xma.AttachmentFbid, xma.MessageId, title, mimeType, kind, playableURL, previewURL, xma.PreviewWidth, xma.PreviewHeight, 0, 0, max(xma.PlayableUrlExpirationTimestampMs, xma.PreviewUrlExpirationTimestampMs)); err != nil {
+			return err
+		}
+		if kind == "link" {
+			if _, err = tx.ExecContext(ctx, `UPDATE message_attachments SET link_description=CASE WHEN ?!='' THEN ? ELSE link_description END WHERE attachment_id=?`, firstNonEmpty(xma.DescriptionText, xma.SubtitleText), firstNonEmpty(xma.DescriptionText, xma.SubtitleText), xma.AttachmentFbid); err != nil {
 				return err
 			}
-			if err = schema.TouchMessageThread(ctx, tx, touchedThreads, xma.MessageId); err != nil {
-				return err
-			}
-		} else if strings.HasPrefix(xma.ActionUrl, "http") {
-			title := firstNonEmpty(xma.TitleText, xma.SubtitleText, xma.ActionUrl)
-			if err = syncdata.PersistLightspeedAttachment(ctx, tx, xma.AttachmentFbid, xma.MessageId, title, "", "link", xma.ActionUrl, "", 0, 0, 0, 0, 0); err != nil {
-				return err
-			}
-			if err = schema.TouchMessageThread(ctx, tx, touchedThreads, xma.MessageId); err != nil {
-				return err
-			}
+		}
+		if err = schema.TouchMessageThread(ctx, tx, touchedThreads, xma.MessageId); err != nil {
+			return err
 		}
 	}
 	for _, reaction := range batch.LSDeleteReaction {

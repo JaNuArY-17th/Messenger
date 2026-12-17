@@ -85,6 +85,16 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 			http.Error(w, "message metadata read failed", http.StatusInternalServerError)
 			return
 		}
+		if beforeID == "" && r.URL.Query().Get("before") == "" && len(baseMessages) > 0 {
+			latest := baseMessages[0]
+			needsPreview := strings.TrimSpace(latest.body) == "..." || strings.TrimSpace(latest.body) == "…"
+			if strings.TrimSpace(latest.body) == "" && len(metadata[latest.id].Attachments) == 0 {
+				needsPreview = true
+			}
+			if needsPreview {
+				scheduleLinkPreviewRecovery(state, r.PathValue("threadID"))
+			}
+		}
 		// Resolve old replies whose quote was never persisted. Restrict lookup to
 		// this conversation, including when the original is outside this page.
 		replyTargets := make([]string, 0)

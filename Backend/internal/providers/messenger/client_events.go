@@ -31,12 +31,28 @@ func refreshThreadThemes(ctx context.Context, state *messengerRuntime, client *m
 		log.Printf("refresh thread theme metadata: %v", err)
 		return
 	}
+	state.clientEventMu.Lock()
+	defer state.clientEventMu.Unlock()
+	state.mu.RLock()
+	current := state.client == client
+	state.mu.RUnlock()
+	if !current {
+		return
+	}
 	if err := persistTableWithRemap(ctx, state.db, batch, state.backfill.snapshotRemap(), state.events); err != nil {
 		log.Printf("persist thread theme metadata: %v", err)
 	}
 }
 
 func handleClientEvent(ctx context.Context, state *messengerRuntime, sourceClient *messagix.Client, sourceUserID int64, event any) {
+	state.clientEventMu.Lock()
+	defer state.clientEventMu.Unlock()
+	state.mu.RLock()
+	current := state.client == sourceClient && state.userID == sourceUserID
+	state.mu.RUnlock()
+	if !current {
+		return
+	}
 	ctx = context.WithValue(ctx, accountIDContextKey{}, strconv.FormatInt(sourceUserID, 10))
 	switch event.(type) {
 	case *messagix.ConnectedEvent, *messagix.ReconnectedEvent:

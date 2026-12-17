@@ -9,7 +9,9 @@ import (
 	"strings"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/armadilloutil"
 	"go.mau.fi/whatsmeow/proto/waArmadilloApplication"
+	"go.mau.fi/whatsmeow/proto/waArmadilloXMA"
 	"go.mau.fi/whatsmeow/proto/waConsumerApplication"
 	"go.mau.fi/whatsmeow/proto/waMediaTransport"
 	"go.mau.fi/whatsmeow/proto/waMsgApplication"
@@ -80,8 +82,21 @@ func extractFBMessageContent(consumer *waConsumerApplication.ConsumerApplication
 	var body string
 	var attachments []e2eeAttachmentRecord
 	if content := consumer.GetPayload().GetContent(); content != nil {
-		if text := strings.TrimSpace(content.GetMessageText().GetText()); text != "" {
+		if text := strings.TrimSpace(firstNonEmpty(content.GetMessageText().GetText(), content.GetExtendedTextMessage().GetText().GetText())); text != "" {
 			body = text
+		}
+		if link := content.GetExtendedTextMessage(); link != nil {
+			target := firstNonEmpty(link.GetCanonicalURL(), link.GetMatchedText())
+			if validPreviewURL(target) {
+				rec := e2eeAttachmentRecord{Kind: "link", LinkURL: target, Filename: link.GetTitle(), LinkDescription: link.GetDescription(), MediaType: "image", ServerMediaType: "image", MimeType: "image/jpeg"}
+				if dec, err := link.DecodeThumbnail(); err == nil && dec != nil {
+					fillMediaTransport(&rec, dec.GetIntegral().GetTransport())
+					if anc := dec.GetAncillary(); anc != nil {
+						rec.Width, rec.Height = int64(anc.GetWidth()), int64(anc.GetHeight())
+					}
+				}
+				attachments = append(attachments, rec)
+			}
 		}
 		if img := content.GetImageMessage(); img != nil {
 			if body == "" {
@@ -141,11 +156,46 @@ func extractFBMessageContent(consumer *waConsumerApplication.ConsumerApplication
 			attachments = append(attachments, rec)
 		}
 	}
-	if body == "" {
-		if armadillo, ok := rawMessage.(*waArmadilloApplication.Armadillo); ok {
-			if content := armadillo.GetPayload().GetContent(); content != nil {
-				if text := strings.TrimSpace(content.GetExtendedContentMessage().GetMessageText()); text != "" {
-					body = text
+	if armadillo, ok := rawMessage.(*waArmadilloApplication.Armadillo); ok {
+		if content := armadillo.GetPayload().GetContent().GetExtendedContentMessage(); content != nil {
+			if body == "" {
+				body = strings.TrimSpace(content.GetMessageText())
+			}
+			switch content.GetTargetType() {
+			case waArmadilloXMA.ExtendedContentMessage_MSG_EXTERNAL_LINK_SHARE,
+				waArmadilloXMA.ExtendedContentMessage_FB_FEED_SHARE,
+				waArmadilloXMA.ExtendedContentMessage_FB_FEED_VIDEO_SHARE,
+				waArmadilloXMA.ExtendedContentMessage_FB_SHORT,
+				waArmadilloXMA.ExtendedContentMessage_IG_SINGLE_IMAGE_POST_SHARE,
+				waArmadilloXMA.ExtendedContentMessage_IG_SINGLE_VIDEO_POST_SHARE,
+				waArmadilloXMA.ExtendedContentMessage_IG_CLIPS_SHARE,
+				waArmadilloXMA.ExtendedContentMessage_IG_IGTV_SHARE:
+				var target string
+				for _, cta := range content.GetCtas() {
+					for _, candidate := range []string{cta.GetNativeURL(), cta.GetActionURL()} {
+						if validPreviewURL(candidate) {
+							target = candidate
+							break
+						}
+					}
+					if target != "" {
+						break
+					}
+				}
+				if target != "" {
+					rec := e2eeAttachmentRecord{Kind: "link", LinkURL: target, Filename: content.GetTitleText(), LinkDescription: content.GetSubtitleText(), MediaType: "image", ServerMediaType: "image", MimeType: "image/jpeg"}
+					for _, raw := range content.GetPreviews() {
+						image, err := armadilloutil.Unmarshal(&waMediaTransport.ImageTransport{}, raw, 2)
+						if err != nil || image.GetIntegral().GetTransport().GetIntegral().GetDirectPath() == "" {
+							continue
+						}
+						fillMediaTransport(&rec, image.GetIntegral().GetTransport())
+						if anc := image.GetAncillary(); anc != nil {
+							rec.Width, rec.Height = int64(anc.GetWidth()), int64(anc.GetHeight())
+						}
+						break
+					}
+					attachments = append(attachments, rec)
 				}
 			}
 		}
@@ -177,12 +227,18 @@ func fillMediaTransport(rec *e2eeAttachmentRecord, transport *waMediaTransport.W
 }
 
 func persistE2EEAttachment(ctx context.Context, tx *sql.Tx, attachmentID, messageID, playableURL string, rec e2eeAttachmentRecord) error {
+	if rec.Kind == "link" {
+		playableURL = rec.LinkURL
+	}
 	isEncrypted := 0
 	if len(rec.MediaKey) > 0 && rec.ReceiverFetchID == "" {
 		isEncrypted = 1
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO message_attachments (attachment_id, message_id, filename, mime_type, attachment_kind, playable_url, preview_width, preview_height, file_size, media_key, file_sha256, file_enc_sha256, direct_path, media_type, object_id, server_media_type, is_encrypted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(attachment_id) DO UPDATE SET message_id=excluded.message_id, filename=CASE WHEN excluded.filename!='' THEN excluded.filename ELSE message_attachments.filename END, mime_type=CASE WHEN excluded.mime_type!='' THEN excluded.mime_type ELSE message_attachments.mime_type END, attachment_kind=CASE WHEN excluded.attachment_kind!='' THEN excluded.attachment_kind ELSE message_attachments.attachment_kind END, playable_url=CASE WHEN excluded.playable_url!='' THEN excluded.playable_url ELSE message_attachments.playable_url END, preview_width=CASE WHEN excluded.preview_width>0 THEN excluded.preview_width ELSE message_attachments.preview_width END, preview_height=CASE WHEN excluded.preview_height>0 THEN excluded.preview_height ELSE message_attachments.preview_height END, file_size=CASE WHEN excluded.file_size>0 THEN excluded.file_size ELSE message_attachments.file_size END, media_key=CASE WHEN excluded.media_key IS NOT NULL AND length(excluded.media_key)>0 THEN excluded.media_key ELSE message_attachments.media_key END, file_sha256=CASE WHEN excluded.file_sha256 IS NOT NULL AND length(excluded.file_sha256)>0 THEN excluded.file_sha256 ELSE message_attachments.file_sha256 END, file_enc_sha256=CASE WHEN excluded.file_enc_sha256 IS NOT NULL AND length(excluded.file_enc_sha256)>0 THEN excluded.file_enc_sha256 ELSE message_attachments.file_enc_sha256 END, direct_path=CASE WHEN excluded.direct_path!='' THEN excluded.direct_path ELSE message_attachments.direct_path END, media_type=CASE WHEN excluded.media_type!='' THEN excluded.media_type ELSE message_attachments.media_type END, object_id=CASE WHEN excluded.object_id!='' THEN excluded.object_id ELSE message_attachments.object_id END, server_media_type=CASE WHEN excluded.server_media_type!='' THEN excluded.server_media_type ELSE message_attachments.server_media_type END, is_encrypted=MAX(message_attachments.is_encrypted, excluded.is_encrypted)`,
 		attachmentID, messageID, rec.Filename, rec.MimeType, rec.Kind, playableURL, rec.Width, rec.Height, rec.FileSize, rec.MediaKey, rec.FileSHA256, rec.FileEncSHA256, rec.DirectPath, rec.MediaType, rec.ObjectID, rec.ServerMediaType, isEncrypted)
+	if err == nil && rec.Kind == "link" && rec.LinkDescription != "" {
+		_, err = tx.ExecContext(ctx, `UPDATE message_attachments SET link_description=? WHERE attachment_id=?`, rec.LinkDescription, attachmentID)
+	}
 	return err
 }
 

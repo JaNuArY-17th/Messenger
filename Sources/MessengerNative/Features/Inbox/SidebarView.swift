@@ -435,7 +435,7 @@ private struct SidebarThreadCell: View {
                             onMenu(CGPoint(x: frame.maxX - 244, y: frame.maxY + 4))
                         } label: {
                             SolarIcon(name: .menuDots, size: 16)
-                                .foregroundStyle(colorScheme == .dark ? Color.white : Color(white: 0.22))
+                                .foregroundStyle(colorScheme == .dark ? Color(white: 0.15) : Color.white)
                                 .frame(width: menuDiameter, height: menuDiameter)
                                 .background { menuButtonSurface }
                         }
@@ -457,22 +457,29 @@ private struct SidebarThreadCell: View {
         .onHover { hovering = $0 }
     }
 
+    @ViewBuilder
     private var menuButtonSurface: some View {
-        Circle()
-            .fill(liquidGlassEnabled ? AnyShapeStyle(.regularMaterial) :
-                    AnyShapeStyle(Color(white: colorScheme == .dark ? 0.43 : 0.98)))
-            .overlay {
-                if liquidGlassEnabled {
-                    Circle().fill(Color.white.opacity(colorScheme == .dark ? 0.22 : 0.48))
+        if liquidGlassEnabled {
+            Circle()
+                .fill(.regularMaterial)
+                .overlay {
+                    Circle().fill(colorScheme == .dark ? Color.white.opacity(0.65) : Color.black.opacity(0.38))
                 }
-            }
-            .overlay {
-                Circle().strokeBorder(
-                    colorScheme == .dark ? Color.white.opacity(0.32) : Color.black.opacity(0.12),
-                    lineWidth: 0.75
-                )
-            }
-            .shadow(color: .black.opacity(colorScheme == .dark ? 0.22 : 0.12), radius: 3, y: 1)
+                .overlay {
+                    Circle().strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.5 : 0.35), lineWidth: 0.75)
+                }
+                .shadow(color: .black.opacity(0.22), radius: 3, y: 1)
+        } else {
+            Circle()
+                .fill(Color(white: colorScheme == .dark ? 0.72 : 0.58))
+                .overlay {
+                    Circle().strokeBorder(
+                        colorScheme == .dark ? Color.white.opacity(0.5) : Color.black.opacity(0.22),
+                        lineWidth: 0.75
+                    )
+                }
+                .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+        }
     }
 }
 
@@ -537,6 +544,14 @@ struct ThreadRowView: View, @MainActor Equatable {
         RoundedRectangle(cornerRadius: 14, style: .continuous)
     }
 
+    private var selectedTextIsWhite: Bool {
+        isSelected && !liquidGlassEnabled && colorScheme == .dark
+    }
+
+    private var selectedTextIsBlack: Bool {
+        isSelected && colorScheme == .light
+    }
+
     var body: some View {
         HStack(spacing: 11) {
             CachedAvatarView(
@@ -555,14 +570,9 @@ struct ThreadRowView: View, @MainActor Equatable {
                 HStack(spacing: 4) {
                     Text(thread.title)
                         .font(.googleSans(size: isCompact ? 13 : 13.5, weight: thread.isUnread ? .bold : .semibold))
-                        .foregroundStyle(isSelected && !liquidGlassEnabled ? Color.white : Color.primary)
+                        .foregroundStyle(selectedTextIsWhite ? Color.white : (selectedTextIsBlack ? Color.black : Color.primary))
                         .lineLimit(1)
 
-                    if thread.isE2EE {
-                        SolarIcon(name: .lock, size: 9)
-                            .foregroundStyle(.tertiary)
-                            .help("End-to-end encrypted")
-                    }
                     if isPinned {
                         Image(systemName: "pin.fill")
                             .font(.system(size: 9))
@@ -583,14 +593,14 @@ struct ThreadRowView: View, @MainActor Equatable {
                     if !thread.timestampText.isEmpty {
                         Text(thread.timestampText)
                             .font(.googleSans(size: 11, weight: thread.isUnread ? .semibold : .regular))
-                            .foregroundStyle(isSelected && !liquidGlassEnabled ? Color.white : (thread.isUnread ? accentColor : .secondary))
+                            .foregroundStyle(selectedTextIsWhite ? Color.white : (selectedTextIsBlack ? Color.black.opacity(0.75) : (thread.isUnread ? accentColor : .secondary)))
                     }
                 }
 
                 HStack(spacing: 5) {
                     Text(thread.snippet.isEmpty ? tapToOpenText : thread.snippet)
                         .font(.googleSans(size: 12, weight: thread.isUnread ? .medium : .regular))
-                        .foregroundStyle(isSelected && !liquidGlassEnabled ? Color.white.opacity(0.84) : (thread.isUnread ? Color.primary : Color.secondary))
+                        .foregroundStyle(selectedTextIsWhite ? Color.white.opacity(0.84) : (selectedTextIsBlack ? Color.black.opacity(0.84) : (thread.isUnread ? Color.primary : Color.secondary)))
                         .lineLimit(1)
 
                     Spacer(minLength: 4)

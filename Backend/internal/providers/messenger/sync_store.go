@@ -201,6 +201,9 @@ func persistTableWithRemap(ctx context.Context, db *sql.DB, batch *table.LSTable
 			preserved.title, preserved.avatarURL, preserved.snippet, waStr)
 	}
 	for threadID := range touchedThreads {
+		if err = refreshThreadSnippet(ctx, tx, threadID); err != nil {
+			return err
+		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID); err != nil {
 			return err
 		}

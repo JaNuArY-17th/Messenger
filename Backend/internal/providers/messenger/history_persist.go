@@ -155,6 +155,9 @@ func persistEncryptedHistoryPage(ctx context.Context, db *sql.DB, userID int64, 
 			if !matched && index < len(protoAttachments) {
 				rec = protoAttachments[index]
 			}
+			if rec.Kind == "link" {
+				attachmentID = messageID + ":link:" + strconv.Itoa(index)
+			}
 			if rec.ObjectID == "" && attachment.ObjectID != "" {
 				rec.ObjectID = attachment.ObjectID
 			}
@@ -183,6 +186,9 @@ func persistEncryptedHistoryPage(ctx context.Context, db *sql.DB, userID int64, 
 		}
 		for index, rec := range protoAttachments {
 			attachmentID := rec.ObjectID
+			if rec.Kind == "link" {
+				attachmentID = messageID + ":link:" + strconv.Itoa(index)
+			}
 			if attachmentID == "" {
 				attachmentID = messageID + ":proto:" + strconv.Itoa(index)
 			}
@@ -193,7 +199,7 @@ func persistEncryptedHistoryPage(ctx context.Context, db *sql.DB, userID int64, 
 			if rec.ReceiverFetchID != "" {
 				playableURL = "receiver-fetch://" + rec.ReceiverFetchID
 			}
-			if rec.DirectPath == "" && playableURL == "" {
+			if rec.DirectPath == "" && playableURL == "" && rec.Kind != "link" {
 				continue
 			}
 			if err := persistE2EEAttachment(ctx, tx, attachmentID, messageID, playableURL, rec); err != nil {
@@ -215,7 +221,7 @@ func persistEncryptedHistoryPage(ctx context.Context, db *sql.DB, userID int64, 
 			return err
 		}
 	}
-	if schema.TxTableExists(ctx, tx, "thread_message_ranges") {
+	if cursorKey != "" && schema.TxTableExists(ctx, tx, "thread_message_ranges") {
 		hasMore := !cursor.Complete
 		if cursor.Complete && schema.TxTableExists(ctx, tx, "thread_cutovers") {
 			var openCount int
@@ -228,6 +234,9 @@ func persistEncryptedHistoryPage(ctx context.Context, db *sql.DB, userID int64, 
 		}
 	}
 	if inserted {
+		if err := refreshThreadSnippet(ctx, tx, threadID); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID); err != nil {
 			return err
 		}
@@ -238,8 +247,10 @@ func persistEncryptedHistoryPage(ctx context.Context, db *sql.DB, userID int64, 
 	if _, err := tx.ExecContext(ctx, `INSERT INTO backend_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, historyDeviceKey(userID), string(encodedDevice)); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO backend_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, cursorKey, string(encodedCursor)); err != nil {
-		return err
+	if cursorKey != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO backend_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, cursorKey, string(encodedCursor)); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err

@@ -28,6 +28,8 @@ type messengerRuntime struct {
 	stagingRoot         string
 	mu                  sync.RWMutex
 	loginMu             sync.Mutex
+	clientEventMu       sync.Mutex
+	syncCoordinator     syncCoordinator
 	client              *messagix.Client
 	pendingLogin        *messagix.Client
 	pendingLoginStarted bool
@@ -75,9 +77,11 @@ type messengerRuntime struct {
 }
 
 type historyState struct {
-	historyMu        sync.Mutex
-	historyPreviewMu sync.Mutex
-	historyRunMu     sync.Mutex
+	previewRecoveryMu sync.Mutex
+	previewRecovery   map[string]time.Time
+	historyMu         sync.Mutex
+	historyPreviewMu  sync.Mutex
+	historyRunMu      sync.Mutex
 }
 
 type hydrationState struct {
@@ -92,6 +96,7 @@ type hydrationState struct {
 type threadBackfillState struct {
 	threadListBackfillMu       sync.Mutex
 	threadBackfillCancel       context.CancelFunc
+	threadBackfillGeneration   uint64
 	threadBackfillRunning      bool
 	threadBackfillRegularPages int
 	threadBackfillE2EEPages    int

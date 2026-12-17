@@ -6,6 +6,8 @@ public struct MessageAttachment: Identifiable, Codable, Hashable, Sendable {
     public let url: String
     public var aspectRatio: Double?
     public let title: String?
+    public let previewURL: String?
+    public let previewDescription: String?
     public let mimeType: String?
     public let fileSize: Int64?
     public let durationMs: Int?
@@ -17,6 +19,8 @@ public struct MessageAttachment: Identifiable, Codable, Hashable, Sendable {
         url: String,
         aspectRatio: Double? = nil,
         title: String? = nil,
+        previewURL: String? = nil,
+        previewDescription: String? = nil,
         mimeType: String? = nil,
         fileSize: Int64? = nil,
         durationMs: Int? = nil,
@@ -27,6 +31,8 @@ public struct MessageAttachment: Identifiable, Codable, Hashable, Sendable {
         self.url = url
         self.aspectRatio = aspectRatio
         self.title = title
+        self.previewURL = previewURL
+        self.previewDescription = previewDescription
         self.mimeType = mimeType
         self.fileSize = fileSize
         self.durationMs = durationMs
