@@ -139,7 +139,7 @@ func registerHistoryRoutes(mux *http.ServeMux, state *backendState) {
 		}
 		var recoveryCode []byte
 		if input.PIN != "" {
-			recovery, recoverErr := client.GetSecureHistoryClient().RecoverPIN(ctx, backup, []byte(input.PIN))
+			recovery, recoverErr := client.GetSecureHistoryClient().RecoverPIN(ctx, backup, input.PIN)
 			if recoverErr != nil {
 				writeHistoryRestoreError(w, recoverErr)
 				return

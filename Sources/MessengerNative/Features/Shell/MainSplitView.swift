@@ -14,6 +14,7 @@ struct MainSplitView: View {
     @State private var isPanelAnimating = false
     @State private var panelAnimationTask: Task<Void, Never>?
     @State private var isSettingsPresented = false
+    @State private var actionMenu = AppActionMenuController()
 
     var body: some View {
         ZStack {
@@ -192,7 +193,7 @@ struct MainSplitView: View {
             ToolbarItem(placement: .principal) {
                 HStack(spacing: 6) {
                     MessengerBubbleLogo(size: 18)
-                    Text(store.authState == .ready ? "Messenger" : "Messenger Sign-in")
+                    Text(store.authState == .loading ? "Connecting to Messenger" : store.authState == .ready ? "Messenger" : "Messenger Sign-in")
                         .font(.googleSans(size: 13.5, weight: .semibold))
                 }
                 .accessibilityElement(children: .combine)
@@ -260,6 +261,10 @@ struct MainSplitView: View {
             }
         }
         .animation(.easeInOut(duration: 0.16), value: store.showRestoreSheet)
+        .overlay {
+            AppActionMenuLayer(controller: actionMenu)
+        }
+        .environment(actionMenu)
     }
 
     private func animatePanelChange(_ mutation: () -> Void) {

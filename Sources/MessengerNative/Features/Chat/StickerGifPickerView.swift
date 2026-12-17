@@ -1,65 +1,293 @@
+import AppKit
 import SwiftUI
 
-// Messenger-web style sticker and GIF picker panels. Both list real account
-// data served by the local backend (stickers and GIFs already present in the
-// synced conversation history); there is no invented catalog API.
+// Sticker packs come from the Messenger tray. Recent GIFs come from synced history.
 
 private let pickerColumns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
 private let pickerThumbnailSize: CGFloat = 72
+private let pickerContentHeight: CGFloat = 280
 
 struct StickerPickerView: View {
     @Bindable var store: MessengerStore
     let onSelect: (BackendStickerItem) -> Void
+    var onSelectPack: (BackendPackSticker) -> Void = { _ in }
     var onClose: () -> Void = {}
 
+    @State private var query = ""
+    @State private var packs: [BackendStickerPack] = []
+    @State private var selectedPack: String?
+    @State private var stickers: [BackendPackSticker] = []
+    @State private var loading = false
+    @State private var error: String?
+    @State private var partial = false
+    @State private var reload = 0
+
+    private var search: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var requestKey: String { "\(selectedPack ?? "")|\(search)|\(reload)" }
+
     var body: some View {
-        PickerPanelScaffold(
-            title: store.l10n.stickersPickerTitle,
-            isLoading: store.isLoadingStickers,
-            errorMessage: store.stickerCatalogErrorMessage,
-            isEmpty: !store.isLoadingStickers && store.stickerCatalog.isEmpty,
-            emptyMessage: store.l10n.noStickersYet,
-            onRetry: { store.loadStickerCatalog(force: true) },
-            retryLabel: store.l10n.retry,
-            isSending: store.isSendingPickerMedia,
-            onClose: onClose
-        ) {
-            LazyVGrid(columns: pickerColumns, spacing: 8) {
-                ForEach(store.stickerCatalog) { item in
-                    CachedPhotoView(
-                        urlString: "messengernative-media://media/\(item.attachmentID)",
-                        maxWidth: pickerThumbnailSize,
-                        ratio: item.aspectRatio.map { CGFloat($0) },
-                        cornerRadius: 12
-                    ) {
-                        onSelect(item)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                if selectedPack != nil && search.isEmpty {
+                    Button {
+                        selectedPack = nil
+                    } label: {
+                        Label(store.l10n.stickerPacksTitle, systemImage: "chevron.left")
+                            .font(.googleSans(size: 15, weight: .semibold))
                     }
-                    .accessibilityLabel(store.l10n.sendSticker)
+                    .buttonStyle(.plain)
+                } else {
+                    Text(store.l10n.stickersPickerTitle)
+                        .font(.googleSans(size: 15, weight: .semibold))
+                }
+                Spacer()
+                CloseCircleButton(size: 24, iconSize: 10, action: onClose)
+            }
+            PickerSearchField(text: $query, placeholder: store.l10n.stickerSearchPlaceholder)
+            VStack(alignment: .leading, spacing: 8) {
+                if loading {
+                    ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let error, !search.isEmpty || selectedPack != nil || store.stickerCatalog.isEmpty {
+                    Text(error).font(.googleSans(size: 12)).foregroundStyle(.secondary)
+                    Button(store.l10n.retry) { reload += 1 }.buttonStyle(.plain)
+                } else if search.count == 1 {
+                    Text(store.l10n.stickerSearchHint).font(.googleSans(size: 12)).foregroundStyle(.secondary)
+                } else if !search.isEmpty || selectedPack != nil {
+                    if partial {
+                        Text(store.l10n.stickerSearchPartial).font(.googleSans(size: 11)).foregroundStyle(.secondary)
+                    }
+                    if stickers.isEmpty {
+                        Text(store.l10n.noStickersYet).font(.googleSans(size: 12)).foregroundStyle(.secondary)
+                    } else {
+                        ScrollView {
+                            LazyVGrid(columns: pickerColumns, spacing: 8) {
+                                ForEach(stickers) { item in
+                                    CachedPhotoView(urlString: item.url, maxWidth: pickerThumbnailSize,
+                                                    ratio: item.aspectRatio.map { CGFloat($0) }, cornerRadius: 12) {
+                                        onSelectPack(item)
+                                    }
+                                    .accessibilityLabel(item.label.isEmpty ? store.l10n.sendSticker : item.label)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            if !packs.isEmpty {
+                                Text(store.l10n.stickerPacksTitle)
+                                    .font(.googleSans(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                                ForEach(packs) { pack in
+                                    Button {
+                                        selectedPack = pack.id
+                                    } label: {
+                                        StickerPackRow(store: store, pack: pack)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            Text(store.l10n.recentStickersTitle)
+                                .font(.googleSans(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                            LazyVGrid(columns: pickerColumns, spacing: 8) {
+                                ForEach(store.stickerCatalog) { item in
+                                    CachedPhotoView(urlString: "messengernative-media://media/\(item.attachmentID)",
+                                                    maxWidth: pickerThumbnailSize,
+                                                    ratio: item.aspectRatio.map { CGFloat($0) }, cornerRadius: 12) {
+                                        onSelect(item)
+                                    }
+                                    .accessibilityLabel(store.l10n.sendSticker)
+                                }
+                            }
+                        }
+                    }
                 }
             }
+            .frame(maxWidth: .infinity)
+            .frame(height: pickerContentHeight, alignment: loading ? .center : .top)
         }
+        .padding(14)
+        .frame(width: 332)
+        .task(id: requestKey) {
+            loading = true
+            error = nil
+            partial = false
+            do {
+                if search.count >= 2 {
+                    try await Task.sleep(for: .milliseconds(500))
+                    let result = try await store.searchPackStickers(search)
+                    try Task.checkCancellation()
+                    stickers = result.items
+                    partial = result.partial
+                } else if search.isEmpty, let selectedPack {
+                    let result = try await store.fetchStickerPack(selectedPack)
+                    try Task.checkCancellation()
+                    stickers = result
+                } else if search.isEmpty {
+                    let result = try await store.fetchStickerPacks()
+                    try Task.checkCancellation()
+                    packs = result
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+            if !Task.isCancelled { loading = false }
+        }
+    }
+}
+
+private struct StickerPackRow: View {
+    let store: MessengerStore
+    let pack: BackendStickerPack
+    @State private var preview: NSImage?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Group {
+                if let preview {
+                    Image(nsImage: preview).resizable().scaledToFit()
+                } else {
+                    SolarIcon(name: .sticker, size: 18).foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 32, height: 32)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+            Text(pack.name).lineLimit(1)
+            Spacer()
+            Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(.secondary)
+        }
+        .font(.googleSans(size: 13))
+        .padding(6)
+        .contentShape(Rectangle())
+        .task(id: pack.id) {
+            guard let stickers = try? await store.fetchStickerPack(pack.id),
+                  let url = stickers.first?.url else { return }
+            let image = await NativeMediaCache.shared.loadImage(from: url, maxPixelSize: 64)
+            if !Task.isCancelled { preview = image }
+        }
+    }
+}
+
+private struct PickerSearchField: View {
+    @Binding var text: String
+    let placeholder: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            SolarIcon(name: .magnifier, size: 15).foregroundStyle(.secondary)
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .font(.googleSans(size: 13))
+                .focused($focused)
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    SolarIcon(name: .closeCircle, size: 14).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .liquidGlassSingleLineInput(cornerRadius: 18, isFocused: focused)
     }
 }
 
 struct GifPickerView: View {
     @Bindable var store: MessengerStore
     let onSelect: (BackendGifItem) -> Void
+    var onSelectGiphy: (BackendGiphyGIF) -> Void = { _ in }
     var onClose: () -> Void = {}
+    @State private var query = ""
+    @State private var giphyEnabled = false
+    @State private var useGiphy = false
+    @State private var results: [BackendGiphyGIF] = []
+    @State private var loading = false
+    @State private var error: String?
+    @State private var retry = 0
+
+    private var filteredGifs: [BackendGifItem] {
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !search.isEmpty else { return store.gifCatalog }
+        return store.gifCatalog.filter { ($0.filename ?? "").localizedCaseInsensitiveContains(search) }
+    }
 
     var body: some View {
+        Group {
+        if useGiphy {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(store.l10n.gifsPickerTitle).font(.googleSans(size: 15, weight: .semibold))
+                    Spacer()
+                    CloseCircleButton(size: 24, iconSize: 10, action: onClose)
+                }
+                sourcePicker
+                PickerSearchField(text: $query, placeholder: store.l10n.gifSearchTitle)
+                VStack {
+                    if loading {
+                        ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+                    } else if let error {
+                        Text(error).font(.googleSans(size: 12)).foregroundStyle(.secondary)
+                        Button(store.l10n.retry) { retry += 1 }.buttonStyle(.plain)
+                    } else if query.trimmingCharacters(in: .whitespacesAndNewlines).count < 2 {
+                        Text(store.l10n.stickerSearchHint).font(.googleSans(size: 12)).foregroundStyle(.secondary)
+                    } else if results.isEmpty {
+                        Text(store.l10n.noGifsYet).font(.googleSans(size: 12)).foregroundStyle(.secondary)
+                    } else {
+                        ScrollView {
+                            LazyVGrid(columns: pickerColumns, spacing: 8) {
+                                ForEach(results) { item in
+                                    CachedPhotoView(urlString: item.previewURL, maxWidth: pickerThumbnailSize,
+                                                    ratio: item.aspectRatio.map { CGFloat($0) }, cornerRadius: 12) {
+                                        onSelectGiphy(item)
+                                    }
+                                    .accessibilityLabel(item.title.isEmpty ? store.l10n.sendGif : item.title)
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: pickerContentHeight)
+                Link("Powered by GIPHY", destination: URL(string: "https://giphy.com")!)
+                    .font(.googleSans(size: 11, weight: .semibold))
+            }
+            .padding(14)
+            .frame(width: 332)
+            .task(id: "\(query)|\(retry)") {
+                let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                results = []
+                error = nil
+                guard term.count >= 2 else { loading = false; return }
+                loading = true
+                do {
+                    try await Task.sleep(for: .milliseconds(500))
+                    let items = try await store.searchGiphy(String(term.prefix(50)))
+                    try Task.checkCancellation()
+                    results = items
+                } catch {
+                    if !Task.isCancelled { self.error = error.localizedDescription }
+                }
+                if !Task.isCancelled { loading = false }
+            }
+        } else {
         PickerPanelScaffold(
             title: store.l10n.gifsPickerTitle,
             isLoading: store.isLoadingGifs,
             errorMessage: store.gifCatalogErrorMessage,
-            isEmpty: !store.isLoadingGifs && store.gifCatalog.isEmpty,
+            isEmpty: !store.isLoadingGifs && filteredGifs.isEmpty,
             emptyMessage: store.l10n.noGifsYet,
             onRetry: { store.loadGifCatalog(force: true) },
             retryLabel: store.l10n.retry,
             isSending: store.isSendingPickerMedia,
-            onClose: onClose
+            onClose: onClose,
+            searchText: $query,
+            searchPlaceholder: store.l10n.gifSearchPlaceholder,
+            giphySelection: giphyEnabled ? $useGiphy : nil,
+            recentTitle: store.l10n.recentGifsTitle
         ) {
             LazyVGrid(columns: pickerColumns, spacing: 8) {
-                ForEach(store.gifCatalog) { item in
+                ForEach(filteredGifs) { item in
                     CachedPhotoView(
                         urlString: "messengernative-media://media/\(item.attachmentID)",
                         maxWidth: pickerThumbnailSize,
@@ -72,6 +300,18 @@ struct GifPickerView: View {
                 }
             }
         }
+        }
+        }
+        .task { giphyEnabled = await store.isGiphyEnabled() }
+        .onChange(of: useGiphy) { _, _ in query = "" }
+    }
+
+    private var sourcePicker: some View {
+        Picker("", selection: $useGiphy) {
+            Text(store.l10n.recentGifsTitle).tag(false)
+            Text("GIPHY").tag(true)
+        }
+        .pickerStyle(.segmented)
     }
 }
 
@@ -85,6 +325,10 @@ private struct PickerPanelScaffold<Content: View>: View {
     let retryLabel: String
     let isSending: Bool
     let onClose: () -> Void
+    var searchText: Binding<String>? = nil
+    var searchPlaceholder: String = ""
+    var giphySelection: Binding<Bool>? = nil
+    var recentTitle: String = ""
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -109,7 +353,22 @@ private struct PickerPanelScaffold<Content: View>: View {
             .padding(.top, 12)
             .padding(.bottom, 8)
 
-            Group {
+            if let giphySelection {
+                Picker("", selection: giphySelection) {
+                    Text(recentTitle).tag(false)
+                    Text("GIPHY").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 10)
+            }
+            if let searchText {
+                PickerSearchField(text: searchText, placeholder: searchPlaceholder)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+            }
+
+            VStack {
                 if let errorMessage {
                     VStack(spacing: 10) {
                         Text(errorMessage)
@@ -143,9 +402,10 @@ private struct PickerPanelScaffold<Content: View>: View {
                             .padding(.horizontal, 14)
                             .padding(.bottom, 14)
                     }
-                    .frame(maxHeight: 320)
                 }
             }
+            .frame(maxWidth: .infinity)
+            .frame(height: pickerContentHeight)
         }
         .frame(width: 332)
     }

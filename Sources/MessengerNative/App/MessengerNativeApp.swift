@@ -33,19 +33,7 @@ struct MessengerNativeApp: App {
                 .environment(\.liquidGlassEnabled, liquidGlassEnabled)
                 .preferredColorScheme(preferredColorScheme)
                 .task {
-                    do {
-                        try await backendProcess.start()
-                        if let socketPath = backendProcess.socketPath {
-                            await store.restoreNativeSession(socketPath: socketPath)
-                        }
-                    } catch {
-                        store.authState = .needsAuth(AuthPromptInfo(
-                            stage: "error",
-                            title: "Messenger backend unavailable",
-                            message: "Unlock your macOS login keychain, then try signing in again.",
-                            errorMessage: error.localizedDescription
-                        ))
-                    }
+                    await store.startSession()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     backendProcess.stop()

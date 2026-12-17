@@ -187,6 +187,10 @@ struct ComposerView: View {
                                 store.sendSticker(item)
                                 isStickerPickerPresented = false
                             },
+                            onSelectPack: { item in
+                                store.sendPackSticker(item)
+                                isStickerPickerPresented = false
+                            },
                             onClose: { isStickerPickerPresented = false }
                         )
                     }
@@ -197,11 +201,8 @@ struct ComposerView: View {
                             store.loadGifCatalog()
                         }
                     } label: {
-                        Text("GIF")
-                            .font(.googleSans(size: 11, weight: .heavy))
+                        SolarIcon(name: .gif, size: 19)
                             .foregroundStyle(accent)
-                            .frame(width: composerRowHeight, height: composerRowHeight)
-                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help(store.l10n.sendGif)
@@ -214,6 +215,10 @@ struct ComposerView: View {
                                 store.sendGif(item)
                                 isGifPickerPresented = false
                             },
+                            onSelectGiphy: { item in
+                                store.sendGiphy(item)
+                                isGifPickerPresented = false
+                            },
                             onClose: { isGifPickerPresented = false }
                         )
                     }
@@ -222,7 +227,7 @@ struct ComposerView: View {
                         Button {
                             isPollComposerPresented.toggle()
                         } label: {
-                            SolarIcon(name: .chatRoundDots, size: 19)
+                            SolarIcon(name: .layersMinimalistic, size: 19)
                                 .foregroundStyle(accent)
                         }
                         .buttonStyle(.plain)

@@ -129,6 +129,14 @@ public struct L10n: Sendable {
     public var addPollOption: String { text("Thêm lựa chọn", "Add option") }
     public var sendPoll: String { text("Gửi bình chọn", "Send poll") }
     public var pollOptionCountHint: String { text("Cần ít nhất 2 lựa chọn", "At least 2 options required") }
+    public var stickerPacksTitle: String { text("Gói sticker", "Sticker packs") }
+    public var recentStickersTitle: String { text("Sticker gần đây", "Recent stickers") }
+    public var stickerSearchPlaceholder: String { text("Tìm sticker", "Search stickers") }
+    public var stickerSearchHint: String { text("Nhập ít nhất 2 ký tự", "Enter at least 2 characters") }
+    public var stickerSearchPartial: String { text("Một số gói chưa tải được", "Some packs could not be loaded") }
+    public var gifSearchPlaceholder: String { text("Tìm GIF gần đây", "Search recent GIFs") }
+    public var gifSearchTitle: String { text("Tìm GIF", "Search GIFs") }
+    public var recentGifsTitle: String { text("Gần đây", "Recent") }
     public var editingBanner: String { text("Đang chỉnh sửa tin nhắn", "Editing message") }
     public var membersSection: String { text("Thành viên", "Members") }
     public var addMemberPlaceholder: String { text("Thêm thành viên…", "Add member…") }

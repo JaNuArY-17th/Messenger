@@ -47,6 +47,8 @@ type healthResponse struct {
 }
 
 type backendState struct {
+	giphy                       giphyCatalog
+	stickerPacks               stickerPackCache
 	mu                         sync.RWMutex
 	loginMu                    sync.Mutex
 	client                     *messagix.Client
@@ -321,6 +323,8 @@ func main() {
 	registerProfileRoute(mux, state)
 	registerOutboxRoutes(mux, state)
 	registerStickerRoutes(mux, state)
+	registerStickerPackRoutes(mux, state)
+	registerGiphyRoutes(mux, state)
 	registerDraftRoutes(mux, state)
 	registerMessageEditRoute(mux, state)
 	registerMessageUnsendRoute(mux, state)

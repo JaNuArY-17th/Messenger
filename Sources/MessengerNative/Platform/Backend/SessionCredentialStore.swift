@@ -29,19 +29,25 @@ enum SessionCredentialStore {
     private static let account = "messenger-session-cookies"
 
     static func load() -> StoredSessionCredentials? {
+        try? loadChecked()
+    }
+
+    static func loadChecked() throws -> StoredSessionCredentials? {
         var query = baseQuery
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return nil }
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw KeychainError.operationFailed(status) }
+        guard let data = result as? Data else { throw KeychainError.operationFailed(errSecDecode) }
         if let session = try? JSONDecoder().decode(StoredSessionCredentials.self, from: data) {
             return session
         }
         if let oldCookies = try? JSONDecoder().decode([String: String].self, from: data) {
             return StoredSessionCredentials(platform: "messenger", cookies: oldCookies, nativeSession: nil, accountID: nil)
         }
-        return nil
+        throw KeychainError.operationFailed(errSecDecode)
     }
 
     static func save(
@@ -125,6 +131,13 @@ enum BackendDatabaseKeyStore {
     }
 }
 
-private enum KeychainError: Error {
+private enum KeychainError: LocalizedError {
     case operationFailed(OSStatus)
+
+    var errorDescription: String? {
+        switch self {
+        case .operationFailed(let status):
+            return "Could not read or save the Messenger session in Keychain (status \(status))."
+        }
+    }
 }

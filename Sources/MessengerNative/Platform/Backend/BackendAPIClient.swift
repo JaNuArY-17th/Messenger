@@ -363,6 +363,45 @@ public struct BackendStickerItem: Decodable, Identifiable, Sendable {
     }
 }
 
+struct BackendStickerPack: Decodable, Identifiable, Sendable {
+    let id: String
+    let name: String
+}
+
+struct BackendPackSticker: Decodable, Identifiable, Sendable {
+    let packID: String
+    let stickerID: String
+    let label: String
+    let url: String
+    let width: Int
+    let height: Int
+
+    var id: String { stickerID }
+    var aspectRatio: Double? {
+        guard width > 0, height > 0 else { return nil }
+        return Double(width) / Double(height)
+    }
+}
+
+struct BackendStickerSearch: Decodable, Sendable {
+    let items: [BackendPackSticker]
+    let partial: Bool
+}
+
+struct BackendGiphyGIF: Decodable, Identifiable, Sendable {
+    let id: String
+    let title: String
+    let width: Int
+    let height: Int
+
+    var aspectRatio: Double? {
+        guard width > 0, height > 0 else { return nil }
+        return Double(width) / Double(height)
+    }
+
+    var previewURL: String { "messengernative-giphy://gif/\(id)" }
+}
+
 public struct BackendGifItem: Decodable, Identifiable, Sendable {
     public let attachmentID: String
     public let filename: String?
@@ -644,16 +683,54 @@ struct BackendAPIClient: Sendable {
         try await get("/v1/stickers")
     }
 
+    func stickerPacks() async throws -> [BackendStickerPack] {
+        try await get("/v1/sticker-packs")
+    }
+
+    func stickerPack(_ id: String) async throws -> [BackendPackSticker] {
+        try await get("/v1/sticker-packs/\(encodedPathSegment(id))")
+    }
+
+    func searchStickers(_ query: String) async throws -> BackendStickerSearch {
+        var components = URLComponents()
+        components.path = "/v1/sticker-search"
+        components.queryItems = [URLQueryItem(name: "q", value: query)]
+        guard let path = components.string else { throw BackendTransportError.invalidResponse }
+        return try await get(path)
+    }
+
+    func giphyEnabled() async throws -> Bool {
+        struct Status: Decodable, Sendable { let enabled: Bool }
+        let status: Status = try await get("/v1/giphy/status")
+        return status.enabled
+    }
+
+    func searchGiphy(_ query: String) async throws -> [BackendGiphyGIF] {
+        var components = URLComponents()
+        components.path = "/v1/giphy/search"
+        components.queryItems = [URLQueryItem(name: "q", value: query)]
+        guard let path = components.string else { throw BackendTransportError.invalidResponse }
+        return try await get(path)
+    }
+
+    func giphyPreview(id: String) async throws -> Data {
+        let encoded = encodedPathSegment(id)
+        return try await Task.detached(priority: .utility) {
+            try UnixHTTPTransport(socketPath: socketPath).request("GET", path: "/v1/giphy/gifs/\(encoded)/preview", body: nil, accountID: accountID)
+        }.value
+    }
+
     func gifs() async throws -> [BackendGifItem] {
         try await get("/v1/gifs")
     }
 
-    func sendSticker(threadID: String, clientRequestID: String, stickerID: String) async throws -> BackendSendResult {
+    func sendSticker(threadID: String, clientRequestID: String, stickerID: String, packID: String? = nil) async throws -> BackendSendResult {
         struct StickerRequest: Encodable, Sendable {
             let clientRequestID: String
             let stickerID: String
+            let packID: String?
         }
-        let payload = try JSONEncoder().encode(StickerRequest(clientRequestID: clientRequestID, stickerID: stickerID))
+        let payload = try JSONEncoder().encode(StickerRequest(clientRequestID: clientRequestID, stickerID: stickerID, packID: packID))
         return try await request("POST", path: "/v1/threads/\(encodedPathSegment(threadID))/stickers", body: payload)
     }
 
@@ -862,7 +939,7 @@ private struct OpenChatResult: Decodable, Sendable {
     let threadID: String
 }
 
-private enum BackendTransportError: LocalizedError {
+enum BackendTransportError: LocalizedError {
     case invalidSocketPath
     case connectionFailed
     case requestFailed

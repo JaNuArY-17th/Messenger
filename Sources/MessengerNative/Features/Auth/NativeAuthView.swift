@@ -84,6 +84,20 @@ struct NativeAuthView: View {
 
         case .needsAuth(let prompt):
             switch prompt.stage {
+            case "startupError":
+                VStack(spacing: 14) {
+                    Text(prompt.title)
+                        .font(.googleSans(size: 21, weight: .bold))
+                    Text(prompt.message)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    if let error = prompt.errorMessage {
+                        errorBanner(error)
+                    }
+                    Button(tr("Thử kết nối lại", "Retry connection")) {
+                        Task { await store.startSession() }
+                    }
+                }
             case "loading":
                 loadingView(
                     title: prompt.title.isEmpty ? "Connecting to Messenger" : prompt.title,

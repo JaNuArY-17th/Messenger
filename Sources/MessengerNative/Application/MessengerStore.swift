@@ -91,11 +91,8 @@ public final class MessengerStore {
     private var draftRevisionByKey: [String: UInt64] = [:]
 
     // Auth & connection
-    public var authState: AuthState = .needsAuth(AuthPromptInfo(
-        stage: "nativeLogin",
-        title: "Sign in to Messenger",
-        message: "Connect your Messenger account to load conversations."
-    ))
+    public var authState: AuthState = .loading
+    private var startupTask: Task<Void, Never>?
     public var isSubmittingAuth: Bool = false
     public var isGrabbingBrowserCookies: Bool = false
     public var browserGrabStatusMessage: String?
@@ -981,6 +978,39 @@ public final class MessengerStore {
         }
     }
 
+    /// Coalesce window tasks and retries into one startup operation.
+    public func startSession() async {
+        await runStartup {
+            try await BackendProcess.shared.start()
+            guard let path = BackendProcess.shared.socketPath else { throw BackendError.helperMissing }
+            await self.restoreNativeSession(socketPath: path)
+        }
+    }
+
+    func runStartup(operation: @escaping @MainActor () async throws -> Void) async {
+        if let startupTask {
+            await startupTask.value
+            return
+        }
+        guard authState != .ready else { return }
+        authState = .loading
+        let task = Task { @MainActor in
+            do {
+                try await operation()
+            } catch {
+                authState = .needsAuth(AuthPromptInfo(
+                    stage: "startupError",
+                    title: "Messenger backend unavailable",
+                    message: "Check your login keychain and try again.",
+                    errorMessage: error.localizedDescription
+                ))
+            }
+        }
+        startupTask = task
+        await task.value
+        startupTask = nil
+    }
+
     public func restoreNativeSession(socketPath: String) async {
         do {
             let api = BackendAPIClient(socketPath: socketPath)
@@ -990,11 +1020,20 @@ public final class MessengerStore {
                 ready = await waitForBackendReady(api)
             }
             guard ready else { throw BackendAPIError.notReady }
-            guard let session = SessionCredentialStore.load(), !session.cookies.isEmpty else {
+            let storedSession = try await Task.detached(priority: .userInitiated) {
+                try SessionCredentialStore.loadChecked()
+            }.value
+            guard let session = storedSession, !session.cookies.isEmpty else {
                 authState = .needsAuth(AuthPromptInfo(stage: "nativeLogin", title: "Sign in to Messenger", message: ""))
                 return
             }
-            let login = try await api.login(cookies: session.cookies, platform: session.platform, nativeSession: session.nativeSession)
+            let login: BackendLoginResult
+            do {
+                login = try await api.login(cookies: session.cookies, platform: session.platform, nativeSession: session.nativeSession)
+            } catch BackendTransportError.httpFailure(401, _) {
+                authState = .needsAuth(AuthPromptInfo(stage: "nativeLogin", title: "Sign in to Messenger", message: "Please sign in again."))
+                return
+            }
             let accountID = String(login.userID)
             let sessionAPI = api.scoped(to: accountID)
             BackendProcess.shared.setActiveAccountID(accountID)
@@ -1002,7 +1041,7 @@ public final class MessengerStore {
             let threadPage = try await sessionAPI.threadPage()
             activateNativeSession(login: login, page: threadPage, socketPath: socketPath, eventCursor: initialEventCursor)
         } catch {
-            authState = .needsAuth(AuthPromptInfo(stage: "error", title: "Connection failed", message: "Unable to restore your session. Try again when connected.", errorMessage: error.localizedDescription))
+            authState = .needsAuth(AuthPromptInfo(stage: "startupError", title: "Unable to restore session", message: "Check your connection and Keychain, then retry.", errorMessage: error.localizedDescription))
             // Keep credentials available for transient network failures. The native
             // sign-in view remains available if the stored session has expired.
         }
@@ -2467,9 +2506,39 @@ public final class MessengerStore {
 
     // MARK: - Sticker and GIF picker catalogs
     //
-    // mautrix-meta does not expose a sticker package catalog or Giphy picker,
-    // so these panels list the stickers and animated GIFs that already exist
-    // in the signed-in account's synced history (real data only).
+    func fetchStickerPacks() async throws -> [BackendStickerPack] {
+        guard let path = nativeBackendSocketPath else { throw CancellationError() }
+        let result = try await BackendAPIClient(socketPath: path).stickerPacks()
+        guard nativeBackendSocketPath == path else { throw CancellationError() }
+        return result
+    }
+
+    func fetchStickerPack(_ id: String) async throws -> [BackendPackSticker] {
+        guard let path = nativeBackendSocketPath else { throw CancellationError() }
+        let result = try await BackendAPIClient(socketPath: path).stickerPack(id)
+        guard nativeBackendSocketPath == path else { throw CancellationError() }
+        return result
+    }
+
+    func searchPackStickers(_ query: String) async throws -> BackendStickerSearch {
+        guard let path = nativeBackendSocketPath else { throw CancellationError() }
+        let result = try await BackendAPIClient(socketPath: path).searchStickers(query)
+        guard nativeBackendSocketPath == path else { throw CancellationError() }
+        return result
+    }
+
+    func isGiphyEnabled() async -> Bool {
+        guard let path = nativeBackendSocketPath else { return false }
+        let enabled = (try? await BackendAPIClient(socketPath: path).giphyEnabled()) ?? false
+        return nativeBackendSocketPath == path && enabled
+    }
+
+    func searchGiphy(_ query: String) async throws -> [BackendGiphyGIF] {
+        guard let path = nativeBackendSocketPath else { throw CancellationError() }
+        let result = try await BackendAPIClient(socketPath: path).searchGiphy(query)
+        guard nativeBackendSocketPath == path else { throw CancellationError() }
+        return result
+    }
 
     public func loadStickerCatalog(force: Bool = false) {
         guard let socketPath = nativeBackendSocketPath else { return }
@@ -2531,6 +2600,24 @@ public final class MessengerStore {
         }
     }
 
+    func sendPackSticker(_ item: BackendPackSticker) {
+        guard let threadID = selectedThreadID ?? activeHeader?.threadId else {
+            fileSendErrorMessage = "Open a conversation before sending a sticker."
+            return
+        }
+        let attachment = MessageAttachment(
+            id: item.stickerID,
+            kind: "sticker",
+            url: item.url,
+            aspectRatio: item.aspectRatio,
+            title: item.label,
+            mimeType: "image/webp"
+        )
+        sendPickerMedia(threadID: threadID, optimisticAttachment: attachment, reloadCatalogAfterSend: true) { api, requestID in
+            try await api.sendSticker(threadID: threadID, clientRequestID: requestID, stickerID: item.stickerID, packID: item.packID)
+        }
+    }
+
     public func sendGif(_ item: BackendGifItem) {
         guard let threadID = selectedThreadID ?? activeHeader?.threadId else {
             fileSendErrorMessage = "Open a conversation before sending a GIF."
@@ -2546,6 +2633,24 @@ public final class MessengerStore {
         )
         sendPickerMedia(threadID: threadID, optimisticAttachment: attachment, reloadCatalogAfterSend: false) { api, requestID in
             try await api.sendGif(threadID: threadID, clientRequestID: requestID, attachmentID: item.attachmentID)
+        }
+    }
+
+    func sendGiphy(_ item: BackendGiphyGIF) {
+        guard let threadID = selectedThreadID ?? activeHeader?.threadId else {
+            fileSendErrorMessage = "Open a conversation before sending a GIF."
+            return
+        }
+        let attachment = MessageAttachment(
+            id: "giphy:\(item.id)",
+            kind: "image",
+            url: item.previewURL,
+            aspectRatio: item.aspectRatio,
+            title: item.title,
+            mimeType: "image/gif"
+        )
+        sendPickerMedia(threadID: threadID, optimisticAttachment: attachment, reloadCatalogAfterSend: false) { api, requestID in
+            try await api.sendGif(threadID: threadID, clientRequestID: requestID, attachmentID: "giphy:\(item.id)")
         }
     }
 

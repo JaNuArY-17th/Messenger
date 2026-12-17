@@ -5,6 +5,7 @@ struct SidebarView: View {
     var onCollapseChatList: (() -> Void)? = nil
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(AppActionMenuController.self) private var actionMenu
     @FocusState private var isSearchFocused: Bool
     @State private var searchDebounceTask: Task<Void, Never>?
 
@@ -235,23 +236,22 @@ struct SidebarView: View {
                                     store.loadMoreNativeThreads()
                                 }
                             }
-                            .contextMenu {
-                                Button {
-                                    store.selectThread(thread)
-                                    store.toggleMuteActiveThread()
-                                } label: {
-                                    Label(
-                                        thread.isMuted ? store.l10n.unmuteButton : store.l10n.muteButton,
-                                        systemImage: thread.isMuted ? "bell" : "bell.slash"
-                                    )
-                                }
-                                if let url = URL(string: "https://www.messenger.com\(thread.href)") {
-                                    Button {
-                                        NSPasteboard.general.clearContents()
-                                        NSPasteboard.general.setString(url.absoluteString, forType: .string)
-                                    } label: {
-                                        Label(store.l10n.copyMessengerLink, systemImage: "link")
+                            .overlay {
+                                AppContextMenuTrigger { point in
+                                    var actions = [AppMenuAction(
+                                        title: thread.isMuted ? store.l10n.unmuteButton : store.l10n.muteButton,
+                                        icon: thread.isMuted ? .bell : .bellOff
+                                    ) {
+                                        store.selectThread(thread)
+                                        store.toggleMuteActiveThread()
+                                    }]
+                                    if let url = URL(string: "https://www.messenger.com\(thread.href)") {
+                                        actions.append(AppMenuAction(title: store.l10n.copyMessengerLink, icon: .link) {
+                                            NSPasteboard.general.clearContents()
+                                            NSPasteboard.general.setString(url.absoluteString, forType: .string)
+                                        })
                                     }
+                                    actionMenu.show(at: point, actions: actions)
                                 }
                             }
                         }

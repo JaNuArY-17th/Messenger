@@ -73,6 +73,7 @@ func registerStickerRoutes(mux *http.ServeMux, state *backendState) {
 		var command struct {
 			ClientRequestID string `json:"clientRequestID"`
 			StickerID       string `json:"stickerID"`
+			PackID          string `json:"packID"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
 		if err := json.NewDecoder(r.Body).Decode(&command); err != nil || command.ClientRequestID == "" || command.StickerID == "" {
@@ -86,19 +87,42 @@ func registerStickerRoutes(mux *http.ServeMux, state *backendState) {
 		}
 		var attachmentID, mimeType string
 		var width, height int64
-		if err := db.QueryRowContext(r.Context(), `
+		lookupErr := db.QueryRowContext(r.Context(), `
 			SELECT a.attachment_id, a.mime_type, a.preview_width, a.preview_height
 			FROM messages m JOIN message_attachments a ON a.message_id = m.id
 			WHERE m.sticker_id = ? AND a.attachment_kind = 'sticker'
-			ORDER BY m.timestamp DESC LIMIT 1`, stickerID).Scan(&attachmentID, &mimeType, &width, &height); err != nil {
-			http.Error(w, "sticker is not available in this account's history", http.StatusNotFound)
-			return
-		}
+			ORDER BY m.timestamp DESC LIMIT 1`, stickerID).Scan(&attachmentID, &mimeType, &width, &height)
 		state.mu.RLock()
 		client := state.client
 		connectionState := state.status
 		waClient, self, owner := state.waClient, state.userID, state.waClientUserID
 		state.mu.RUnlock()
+		var packURL string
+		if errors.Is(lookupErr, sql.ErrNoRows) {
+			sticker, ok := state.cachedPackSticker(self, command.StickerID)
+			if !ok && command.PackID != "" {
+				packClient, packOwner, sessionErr := state.stickerSession()
+				if sessionErr == nil {
+					if stickers, packErr := state.fetchStickerPack(r.Context(), packClient, packOwner, command.PackID); packErr == nil {
+						for _, candidate := range stickers {
+							if candidate.ID == command.StickerID {
+								sticker, ok = candidate, true
+								break
+							}
+						}
+					}
+				}
+			}
+			if !ok {
+				http.Error(w, "Sticker is unavailable; reopen its pack", http.StatusNotFound)
+				return
+			}
+			packURL, width, height = sticker.URL, int64(sticker.Width), int64(sticker.Height)
+			mimeType = "image/webp"
+		} else if lookupErr != nil {
+			http.Error(w, "Sticker lookup failed", http.StatusInternalServerError)
+			return
+		}
 		var encrypted, group bool
 		if err := db.QueryRowContext(r.Context(), `SELECT is_e2ee OR EXISTS (SELECT 1 FROM hybrid_thread_mappings hm WHERE hm.wa_thread_jid=threads.id),is_group FROM threads WHERE id=?`, r.PathValue("threadID")).Scan(&encrypted, &group); err != nil || self <= 0 {
 			http.Error(w, "thread unavailable", http.StatusBadRequest)
@@ -138,7 +162,14 @@ func registerStickerRoutes(mux *http.ServeMux, state *backendState) {
 			}
 			sendCtx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 			defer cancel()
-			payload, resolvedMIME, resolveErr := resolveAttachmentMediaBytes(sendCtx, state, attachmentID)
+			var payload []byte
+			var resolvedMIME string
+			var resolveErr error
+			if packURL != "" {
+				payload, resolvedMIME, resolveErr = fetchMetaMedia(sendCtx, state, packURL, mimeType)
+			} else {
+				payload, resolvedMIME, resolveErr = resolveAttachmentMediaBytes(sendCtx, state, attachmentID)
+			}
 			if resolveErr != nil || len(payload) == 0 {
 				_, _ = db.ExecContext(context.Background(), `UPDATE outbox SET state='failed' WHERE request_id=?`, command.ClientRequestID)
 				http.Error(w, "sticker media could not be resolved for encrypted send", http.StatusBadGateway)
@@ -236,7 +267,16 @@ func registerStickerRoutes(mux *http.ServeMux, state *backendState) {
 		var filename, mimeType string
 		var width, height int64
 		var serverMediaType string
-		if err := db.QueryRowContext(r.Context(), `
+		var giphyMediaURL string
+		if id, isGiphy := strings.CutPrefix(command.AttachmentID, "giphy:"); isGiphy {
+			item, ok := state.giphyItem(id)
+			if !ok || !validGiphyID(id) {
+				http.Error(w, "GIPHY result expired; search again", http.StatusNotFound)
+				return
+			}
+			giphyMediaURL, filename, mimeType = item.mediaURL, "giphy-"+id+".gif", "image/gif"
+			width, height = int64(item.Width), int64(item.Height)
+		} else if err := db.QueryRowContext(r.Context(), `
 			SELECT a.filename, a.mime_type, a.preview_width, a.preview_height, a.server_media_type
 			FROM message_attachments a WHERE a.attachment_id = ?`, command.AttachmentID).Scan(&filename, &mimeType, &width, &height, &serverMediaType); err != nil {
 			http.Error(w, "GIF attachment is not available", http.StatusNotFound)
@@ -263,7 +303,16 @@ func registerStickerRoutes(mux *http.ServeMux, state *backendState) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 		defer cancel()
-		payload, resolvedMIME, err := resolveAttachmentMediaBytes(ctx, state, command.AttachmentID)
+		var payload []byte
+		var resolvedMIME string
+		if giphyMediaURL != "" {
+			payload, resolvedMIME, err = fetchGiphyMedia(ctx, giphyMediaURL)
+			if err == nil && resolvedMIME != "image/gif" {
+				err = errors.New("GIPHY rendition is not a GIF")
+			}
+		} else {
+			payload, resolvedMIME, err = resolveAttachmentMediaBytes(ctx, state, command.AttachmentID)
+		}
 		if err != nil || len(payload) == 0 {
 			http.Error(w, "GIF media could not be resolved; open it once in the conversation first", http.StatusBadGateway)
 			return
@@ -298,6 +347,11 @@ func registerStickerRoutes(mux *http.ServeMux, state *backendState) {
 		state.mu.RLock()
 		waClient, selfUserID := state.waClient, state.userID
 		state.mu.RUnlock()
+		if isE2EE && waClient == nil {
+			_, _ = db.ExecContext(ctx, `UPDATE outbox SET state='failed' WHERE request_id=?`, command.ClientRequestID)
+			http.Error(w, "Encrypted GIF send is unavailable for this session", http.StatusServiceUnavailable)
+			return
+		}
 		if isE2EE && waClient != nil {
 			_, _ = db.ExecContext(ctx, `UPDATE outbox SET state='sending' WHERE request_id=?`, command.ClientRequestID)
 			_, _, sendErr := sendE2EEMediaMessage(ctx, db, state.events, waClient, selfUserID, r.PathValue("threadID"), isGroup, filename, mimeType, "image", payload, width, height)

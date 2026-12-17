@@ -232,6 +232,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
     @State private var showReactionDetails = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(AppActionMenuController.self) private var actionMenu
 
     private let quickEmojis = ["❤️", "😆", "😮", "😢", "😠", "👍"]
 
@@ -270,7 +271,9 @@ struct MessageBubbleView: View, @MainActor Equatable {
     @Environment(\.chatMoving) private var chatMoving
     private var showHoverToolbar: Bool {
         !chatMoving &&
-        !message.isOptimistic && !message.id.hasPrefix("failed_") && (isHovering || isHoveringToolbar || showReactionPicker || showFullEmojiPicker)
+        !message.isOptimistic && !message.id.hasPrefix("failed_") &&
+        (isHovering || isHoveringToolbar || showReactionPicker || showFullEmojiPicker ||
+         actionMenu.presentation?.ownerMessageID == message.id)
     }
 
     var body: some View {
@@ -331,46 +334,17 @@ struct MessageBubbleView: View, @MainActor Equatable {
                                     .offset(x: -2, y: 14)
                             }
                         }
-                        .padding(.bottom, message.reactions.isEmpty ? 0 : 15)
-                        .contextMenu {
-                                if !message.text.isEmpty {
-                                    Button {
-                                        NSPasteboard.general.clearContents()
-                                        NSPasteboard.general.setString(message.text, forType: .string)
-                                    } label: {
-                                        Label { Text(l10n.copyText) } icon: { SolarIcon(name: .clipboardCopy, size: 14) }
-                                    }
-                                }
-                                Button(action: onReply) {
-                                    Label { Text(l10n.reply) } icon: { SolarIcon(name: .reply, size: 14) }
-                                }
-                                Menu(l10n.react) {
-                                    ForEach(quickEmojis, id: \.self) { emoji in
-                                        Button(emoji) { onReact(emoji) }
-                                    }
-                                }
-                                if message.isOutgoing {
-                                    if let onEdit, !message.attachments.isEmpty == false {
-                                        Button {
-                                            onEdit()
-                                        } label: {
-                                            Label { Text(l10n.editMessage) } icon: { SolarIcon(name: .penNewSquare, size: 14) }
-                                        }
-                                    }
-                                    if let onUnsend {
-                                        Button(role: .destructive) {
-                                            onUnsend()
-                                        } label: {
-                                            Label { Text(l10n.unsend) } icon: { SolarIcon(name: .close, size: 14) }
-                                        }
-                                    }
-                                }
+                        .overlay {
+                            AppContextMenuTrigger { point in
+                                actionMenu.show(at: point, actions: contextActions, ownerMessageID: message.id)
                             }
+                        }
 
                         if !message.isOutgoing {
                             hoverToolbarSlot
                         }
                     }
+                    .padding(.bottom, message.reactions.isEmpty ? 0 : 15)
 
                     // Delivery status / Failed retry
                     if message.id.hasPrefix("failed_") {
@@ -1078,31 +1052,51 @@ struct MessageBubbleView: View, @MainActor Equatable {
         colorScheme == .dark ? Color(white: 0.25) : Color(white: 0.90)
     }
 
-    private var moreActionButton: some View {
-        Menu {
-            if !message.text.isEmpty {
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(message.text, forType: .string)
-                } label: {
-                    Label { Text(l10n.copyText) } icon: { SolarIcon(name: .clipboardCopy, size: 14) }
-                }
+    private var contextActions: [AppMenuAction] {
+        var actions = basicActions
+        actions.append(AppMenuAction(title: l10n.react, icon: .smileCircle, children: quickEmojis.map { emoji in
+            AppMenuAction(title: emoji, icon: .smileCircle) { onReact(emoji) }
+        }))
+        if message.isOutgoing {
+            if let onEdit, message.attachments.isEmpty {
+                actions.append(AppMenuAction(title: l10n.editMessage, icon: .penNewSquare, action: onEdit))
             }
-            Button(action: onReply) {
-                Label { Text(l10n.reply) } icon: { SolarIcon(name: .reply, size: 14) }
+            if let onUnsend {
+                actions.append(AppMenuAction(title: l10n.unsend, icon: .close, destructive: true, action: onUnsend))
             }
-        } label: {
-            SolarIcon(name: .menuDots, size: 15)
-                .foregroundStyle(.primary.opacity(0.88))
-                .frame(width: actionButtonSize, height: actionButtonSize)
-                .background(actionButtonBackground, in: Circle())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .tint(.primary)
+        return actions
+    }
+
+    private var basicActions: [AppMenuAction] {
+        var actions: [AppMenuAction] = []
+        if !message.text.isEmpty {
+            actions.append(AppMenuAction(title: l10n.copyText, icon: .clipboardCopy) {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(message.text, forType: .string)
+            })
+        }
+        actions.append(AppMenuAction(title: l10n.reply, icon: .reply, action: onReply))
+        return actions
+    }
+
+    private var moreActionButton: some View {
+        GeometryReader { geometry in
+            Button {
+                let frame = geometry.frame(in: .global)
+                actionMenu.show(at: CGPoint(x: frame.minX, y: frame.maxY + 4), actions: basicActions, ownerMessageID: message.id)
+            } label: {
+                SolarIcon(name: .menuDots, size: 15)
+                    .foregroundStyle(.primary.opacity(0.88))
+                    .frame(width: actionButtonSize, height: actionButtonSize)
+                    .background(actionButtonBackground, in: Circle())
+                    .contentShape(Circle())
+                }
+            .buttonStyle(.plain)
+            .help(l10n.more)
+            .accessibilityLabel(l10n.more)
+        }
         .frame(width: actionButtonSize, height: actionButtonSize)
-        .help(l10n.more)
-        .accessibilityLabel(l10n.more)
     }
 
     private var replyActionButton: some View {

@@ -80,12 +80,15 @@ public final class NativeMediaCache {
             return await task.value
         }
         guard let url = URL(string: urlString),
-              ["http", "https", "messengernative-media"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+              ["http", "https", "messengernative-media", "messengernative-giphy"].contains(url.scheme?.lowercased() ?? "") else { return nil }
 
         let task = Task<NSImage?, Never> {
             do {
                 let data: Data
-                if url.scheme?.lowercased() == "messengernative-media",
+                if url.scheme?.lowercased() == "messengernative-giphy",
+                   let socketPath = BackendProcess.shared.socketPath {
+                    data = try await BackendAPIClient(socketPath: socketPath, accountID: accountID).giphyPreview(id: url.lastPathComponent)
+                } else if url.scheme?.lowercased() == "messengernative-media",
                    let attachmentID = Self.extractAttachmentID(from: url),
                    let socketPath = BackendProcess.shared.socketPath {
                     data = try await BackendAPIClient(socketPath: socketPath, accountID: accountID).media(attachmentID: attachmentID)

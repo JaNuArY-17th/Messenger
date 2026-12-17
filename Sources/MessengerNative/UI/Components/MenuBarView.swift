@@ -14,94 +14,89 @@ struct MenuBarContentView: View {
     #endif
 
     var body: some View {
-        ZStack {
-            LiquidGlassBackground(accent: accent)
-
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Label {
-                        Text("Messenger")
-                    } icon: {
-                        SolarIcon(name: .chatRound, size: 16)
-                    }
-                        .font(.googleSans(size: 13.5, weight: .bold))
-                    Spacer()
-                    if store.unreadTotalCount > 0 {
-                        Text("\(store.unreadTotalCount) unread")
-                            .font(.googleSans(size: 11, weight: .semibold))
-                            .foregroundStyle(accent)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .liquidGlassPill(selected: true, accent: accent)
-                    }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label {
+                    Text("Messenger")
+                } icon: {
+                    SolarIcon(name: .chatRound, size: 16)
                 }
-                .padding(.horizontal, 4)
+                    .font(.googleSans(size: 13.5, weight: .bold))
+                Spacer()
+                if store.unreadTotalCount > 0 {
+                    Text("\(store.unreadTotalCount) unread")
+                        .font(.googleSans(size: 11, weight: .semibold))
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .liquidGlassPill(selected: true, accent: accent)
+                }
+            }
+            .padding(.horizontal, 4)
 
-                Rectangle()
-                    .fill(Color.primary.opacity(0.08))
-                    .frame(height: 0.5)
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(height: 0.5)
 
-                if store.threads.isEmpty {
-                    Text(store.authState == .ready ? "No recent conversations" : "Sign in to view messages")
-                        .font(.googleSans(size: 12))
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 10)
-                        .padding(.horizontal, 4)
-                } else {
-                    VStack(spacing: 4) {
-                        ForEach(store.threads.prefix(6)) { thread in
-                            MenuBarThreadRow(thread: thread, accent: accent) {
-                                store.selectThread(thread)
-                                activateMainWindow()
-                            }
+            if store.threads.isEmpty {
+                Text(store.authState == .ready ? "No recent conversations" : "Sign in to view messages")
+                    .font(.googleSans(size: 12))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 10)
+                    .padding(.horizontal, 4)
+            } else {
+                VStack(spacing: 4) {
+                    ForEach(store.threads.prefix(6)) { thread in
+                        MenuBarThreadRow(thread: thread, accent: accent) {
+                            store.selectThread(thread)
+                            activateMainWindow()
                         }
                     }
                 }
-
-                Rectangle()
-                    .fill(Color.primary.opacity(0.08))
-                    .frame(height: 0.5)
-
-                HStack(spacing: 8) {
-                    Button {
-                        activateMainWindow()
-                    } label: {
-                        Text("Open Messenger")
-                            .font(.googleSans(size: 12, weight: .semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .liquidGlassPill(selected: true, accent: accent)
-                    }
-                    .buttonStyle(.plain)
-
-                    Spacer()
-
-                    Button {
-                        store.forceSync()
-                    } label: {
-                        SolarIcon(name: .refresh, size: 12)
-                            .frame(width: 26, height: 26)
-                            .liquidGlassPill(accent: accent)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Sync")
-
-                    Button {
-                        NSApp.terminate(nil)
-                    } label: {
-                        Text("Quit")
-                            .font(.googleSans(size: 12, weight: .medium))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .liquidGlassPill(accent: accent)
-                    }
-                    .buttonStyle(.plain)
-                }
             }
-            .padding(12)
-            .liquidGlassSurface(cornerRadius: 14, shadowRadius: 12, shadowY: 5)
-            .padding(8)
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(height: 0.5)
+
+            HStack(spacing: 8) {
+                Button {
+                    activateMainWindow()
+                } label: {
+                    Text("Open Messenger")
+                        .font(.googleSans(size: 12, weight: .semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .liquidGlassPill(selected: true, accent: accent)
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Button {
+                    store.forceSync()
+                } label: {
+                    SolarIcon(name: .refresh, size: 12)
+                        .frame(width: 26, height: 26)
+                        .liquidGlassPill(accent: accent)
+                }
+                .buttonStyle(.plain)
+                .help("Sync")
+
+                Button {
+                    NSApp.terminate(nil)
+                } label: {
+                    Text("Quit")
+                        .font(.googleSans(size: 12, weight: .medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .liquidGlassPill(accent: accent)
+                }
+                .buttonStyle(.plain)
+            }
         }
+        .padding(12)
+        .liquidGlassSurface(cornerRadius: 14, shadowRadius: 12, shadowY: 5)
         .frame(width: 316)
     }
 

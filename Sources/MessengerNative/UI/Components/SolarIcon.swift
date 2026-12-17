@@ -20,12 +20,15 @@ enum SolarIconName: String {
     case eye
     case eyeOff = "eye-off"
     case fileSend = "file-send"
+    case fileGif = "file-gif"
     case gallery
+    case gif
     case global
     case infoCircle = "info-circle"
     case inboxArchive = "inbox-archive"
     case inboxIn = "inbox-in"
     case key
+    case layersMinimalistic = "layers-minimalistic"
     case letter
     case like
     case link
@@ -37,6 +40,7 @@ enum SolarIconName: String {
     case panelLeftOpen = "panel-left-open"
     case penNewSquare = "pen-new-square"
     case phone
+    case poll
     case refresh
     case reply
     case send
