@@ -89,6 +89,84 @@ final class BackendRichDataTests: XCTestCase {
         XCTAssertEqual(decoded.attachments.first?.aspectRatio, 1.5)
     }
 
+    func testThreadParticipantListDecodesAdminStates() throws {
+        // Mirrors GET /v1/threads/{id}/participants: isAdmin is null until
+        // Messenger reports the role (never guessed as false).
+        let json = """
+        {
+          "threadID": "101",
+          "participants": [
+            {"contactID": "7", "name": "Self", "nickname": "", "avatarURL": "", "isAdmin": true, "isSelf": true},
+            {"contactID": "8", "name": "Betty", "nickname": "B", "avatarURL": "https://example.invalid/b.png", "isAdmin": false, "isSelf": false},
+            {"contactID": "9", "name": "", "nickname": "", "avatarURL": "", "isAdmin": null, "isSelf": false}
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(ThreadParticipantList.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.threadID, "101")
+        XCTAssertEqual(decoded.participants.count, 3)
+        let selfRow = decoded.participants[0]
+        XCTAssertTrue(selfRow.isSelf)
+        XCTAssertEqual(selfRow.isAdmin, true)
+        XCTAssertEqual(selfRow.displayName, "Self")
+        let betty = decoded.participants[1]
+        XCTAssertEqual(betty.displayName, "B") // nickname wins over contact name
+        XCTAssertEqual(betty.isAdmin, false)
+        let unknown = decoded.participants[2]
+        XCTAssertNil(unknown.isAdmin)
+        XCTAssertEqual(unknown.displayName, "9") // falls back to the ID, never a guessed role
+    }
+
+    func testBackendMessageDecodesPollPayload() throws {
+        let json = """
+        {
+          "id": "m-poll",
+          "threadID": "t1",
+          "senderID": "100026980988750",
+          "senderName": "Long",
+          "body": "",
+          "timestamp": 1765700000000,
+          "outgoing": false,
+          "reactions": [],
+          "attachments": [],
+          "poll": {
+            "pollID": 500,
+            "question": "Lunch?",
+            "options": [
+              {"optionID": 10, "text": "Pizza", "voteCount": 2, "voted": true},
+              {"optionID": 20, "text": "Sushi", "voteCount": 1, "voted": false}
+            ]
+          }
+        }
+        """
+        let decoded = try JSONDecoder().decode(BackendMessage.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.poll?.pollID, 500)
+        XCTAssertEqual(decoded.poll?.question, "Lunch?")
+        XCTAssertEqual(decoded.poll?.options.count, 2)
+        XCTAssertEqual(decoded.poll?.options.first?.optionID, 10)
+        XCTAssertEqual(decoded.poll?.options.first?.voteCount, 2)
+        XCTAssertTrue(decoded.poll?.options.first?.voted == true)
+        XCTAssertFalse(decoded.poll?.options.last?.voted == true)
+    }
+
+    func testBackendMessageDecodesWithoutPoll() throws {
+        let json = """
+        {
+          "id": "m-plain",
+          "threadID": "t1",
+          "senderID": "100026980988750",
+          "senderName": "Long",
+          "body": "hello",
+          "timestamp": 1765700000000,
+          "outgoing": false,
+          "reactions": [],
+          "attachments": []
+        }
+        """
+        let decoded = try JSONDecoder().decode(BackendMessage.self, from: Data(json.utf8))
+        XCTAssertNil(decoded.poll)
+    }
+
     func testMergeLatestPagePreservesOlderHistoryAndOptimisticMessages() {
         let older1 = ChatMessage(id: "m1", senderName: "A", isOutgoing: false, text: "old 1", timestampMs: 1000)
         let older2 = ChatMessage(id: "m2", senderName: "A", isOutgoing: false, text: "old 2", timestampMs: 2000)

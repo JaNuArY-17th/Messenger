@@ -113,6 +113,33 @@ public struct ReplyPreview: Codable, Hashable, Sendable {
     }
 }
 
+public struct PollOptionContent: Identifiable, Codable, Hashable, Sendable {
+    public var id: Int64 { optionID }
+    public let optionID: Int64
+    public let text: String
+    public let voteCount: Int
+    public let voted: Bool
+
+    public init(optionID: Int64, text: String, voteCount: Int = 0, voted: Bool = false) {
+        self.optionID = optionID
+        self.text = text
+        self.voteCount = voteCount
+        self.voted = voted
+    }
+}
+
+public struct PollContent: Codable, Hashable, Sendable {
+    public let pollID: Int64
+    public let question: String
+    public let options: [PollOptionContent]
+
+    public init(pollID: Int64, question: String, options: [PollOptionContent]) {
+        self.pollID = pollID
+        self.question = question
+        self.options = options
+    }
+}
+
 public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
     public let id: String
     public let senderName: String
@@ -132,6 +159,8 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
     public let readReceipts: [MessageReadReceipt]
     public let dataSource: String?
     public let isOptimistic: Bool
+    public let isEdited: Bool
+    public let poll: PollContent?
     public let optimisticCreatedAt: Date?
     public let optimisticBaselineCount: Int?
 
@@ -153,6 +182,8 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
         case readReceipts
         case dataSource
         case isOptimistic
+        case isEdited
+        case poll
     }
 
     public init(
@@ -174,6 +205,8 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
         readReceipts: [MessageReadReceipt] = [],
         dataSource: String? = nil,
         isOptimistic: Bool = false,
+        isEdited: Bool = false,
+        poll: PollContent? = nil,
         optimisticCreatedAt: Date? = nil,
         optimisticBaselineCount: Int? = nil
     ) {
@@ -195,6 +228,8 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
         self.readReceipts = readReceipts
         self.dataSource = dataSource
         self.isOptimistic = isOptimistic
+        self.isEdited = isEdited
+        self.poll = poll
         self.optimisticCreatedAt = optimisticCreatedAt
         self.optimisticBaselineCount = optimisticBaselineCount
     }
@@ -219,6 +254,8 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
         readReceipts = try container.decodeIfPresent([MessageReadReceipt].self, forKey: .readReceipts) ?? []
         dataSource = try container.decodeIfPresent(String.self, forKey: .dataSource)
         isOptimistic = try container.decodeIfPresent(Bool.self, forKey: .isOptimistic) ?? false
+        isEdited = try container.decodeIfPresent(Bool.self, forKey: .isEdited) ?? false
+        poll = try container.decodeIfPresent(PollContent.self, forKey: .poll)
         optimisticCreatedAt = nil
         optimisticBaselineCount = nil
     }

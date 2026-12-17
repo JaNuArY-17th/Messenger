@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const currentDatabaseSchemaVersion = 9
+const currentDatabaseSchemaVersion = 12
 
 func checkDatabaseSchemaVersion(db *sql.DB) error {
 	var version int
@@ -22,6 +22,14 @@ func checkDatabaseSchemaVersion(db *sql.DB) error {
 
 // migrateDatabaseSchema applies idempotent upgrades, recording each version
 // only after its migration succeeds so interrupted upgrades can be retried.
+// ensureBaseSchema creates the original app tables. The SQL is extracted
+// verbatim from main() so tests can bootstrap the exact production schema
+// before running migrations.
+func ensureBaseSchema(db *sql.DB) error {
+	_, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS backend_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, title TEXT NOT NULL, snippet TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 0, folder TEXT NOT NULL DEFAULT 'inbox', last_read_at INTEGER NOT NULL DEFAULT 0, is_group INTEGER NOT NULL DEFAULT 0, is_e2ee INTEGER NOT NULL DEFAULT 0); CREATE INDEX IF NOT EXISTS threads_folder_updated_id ON threads(folder, updated_at DESC, id DESC); CREATE INDEX IF NOT EXISTS threads_unread_folder_updated_id ON threads(unread, folder, updated_at DESC, id DESC); CREATE TABLE IF NOT EXISTS thread_mutes (thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE, muted INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS contacts (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', avatar_url TEXT NOT NULL DEFAULT ''); CREATE TABLE IF NOT EXISTS thread_participants (thread_id TEXT NOT NULL, contact_id TEXT NOT NULL, nickname TEXT NOT NULL DEFAULT '', PRIMARY KEY(thread_id, contact_id)); CREATE INDEX IF NOT EXISTS thread_participants_thread ON thread_participants(thread_id); CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, sender_id TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', timestamp INTEGER NOT NULL, outgoing INTEGER NOT NULL DEFAULT 0); CREATE INDEX IF NOT EXISTS messages_thread_timestamp ON messages(thread_id, timestamp DESC); CREATE TABLE IF NOT EXISTS thread_message_ranges (thread_id TEXT PRIMARY KEY, has_more_before INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS message_attachments (attachment_id TEXT PRIMARY KEY, message_id TEXT NOT NULL, filename TEXT NOT NULL DEFAULT '', mime_type TEXT NOT NULL DEFAULT '', playable_url TEXT NOT NULL DEFAULT '', preview_url TEXT NOT NULL DEFAULT '', preview_width INTEGER NOT NULL DEFAULT 0, preview_height INTEGER NOT NULL DEFAULT 0); CREATE INDEX IF NOT EXISTS attachments_message ON message_attachments(message_id); CREATE TABLE IF NOT EXISTS reactions (message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE, actor_id TEXT NOT NULL, emoji TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(message_id, actor_id)); CREATE INDEX IF NOT EXISTS reactions_message ON reactions(message_id); CREATE TABLE IF NOT EXISTS outbox (request_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', created_at INTEGER NOT NULL, payload_hash TEXT NOT NULL DEFAULT ''); CREATE INDEX IF NOT EXISTS outbox_state_created ON outbox(state, created_at); CREATE TABLE IF NOT EXISTS sync_events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL); CREATE INDEX IF NOT EXISTS sync_events_thread_sequence ON sync_events(thread_id, sequence);`)
+	return err
+}
+
 func migrateDatabaseSchema(ctx context.Context, db *sql.DB) error {
 	var version int
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
@@ -126,6 +134,21 @@ func migrateDatabaseSchema(ctx context.Context, db *sql.DB) error {
 			if err := ensureTableColumn(db, "messages", "sticker_id", `ALTER TABLE messages ADD COLUMN sticker_id INTEGER NOT NULL DEFAULT 0`); err != nil {
 				return fmt.Errorf("schema migration %d: add messages.sticker_id: %w", next, err)
 			}
+		case 10:
+			if err := ensureTableColumn(db, "messages", "is_edited", `ALTER TABLE messages ADD COLUMN is_edited INTEGER NOT NULL DEFAULT 0`); err != nil {
+				return fmt.Errorf("schema migration %d: add messages.is_edited: %w", next, err)
+			}
+		case 11:
+			if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS polls (poll_id INTEGER PRIMARY KEY, thread_id TEXT NOT NULL DEFAULT '', message_id TEXT NOT NULL DEFAULT '', question TEXT NOT NULL DEFAULT '', updated_at_ms INTEGER NOT NULL DEFAULT 0); CREATE TABLE IF NOT EXISTS poll_options (poll_id INTEGER NOT NULL, option_id INTEGER NOT NULL, option_text TEXT NOT NULL DEFAULT '', sort_key INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(poll_id, option_id)); CREATE TABLE IF NOT EXISTS poll_votes (poll_id INTEGER NOT NULL, option_id INTEGER NOT NULL, voter_id INTEGER NOT NULL, voted_at_ms INTEGER NOT NULL DEFAULT 0, vote_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(poll_id, option_id, voter_id)); CREATE INDEX IF NOT EXISTS polls_message ON polls(message_id); CREATE INDEX IF NOT EXISTS polls_thread ON polls(thread_id)`); err != nil {
+				return fmt.Errorf("schema migration %d: create poll storage: %w", next, err)
+			}
+		case 12:
+			// Group member admin status. Nullable on purpose: NULL means
+			// Messenger has not reported admin status for that member yet,
+			// and the app must not claim a role it has not observed.
+			if err := ensureTableColumn(db, "thread_participants", "is_admin", `ALTER TABLE thread_participants ADD COLUMN is_admin INTEGER`); err != nil {
+				return fmt.Errorf("schema migration %d: add thread_participants.is_admin: %w", next, err)
+			}
 		default:
 			return fmt.Errorf("no migration registered for schema version %d", next)
 		}
@@ -170,6 +193,26 @@ func ensureTableColumn(db *sql.DB, table, column, alterStatement string) error {
 	}
 	_, err = db.Exec(alterStatement)
 	return err
+}
+
+func tableColumnExists(ctx context.Context, db *sql.DB, table, column string) bool {
+	rows, err := db.Query(fmt.Sprintf(`PRAGMA table_info("%s")`, table))
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, dataType string
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return false
+		}
+		if name == column {
+			return true
+		}
+	}
+	return false
 }
 
 func tableExists(ctx context.Context, db *sql.DB, table string) (bool, error) {

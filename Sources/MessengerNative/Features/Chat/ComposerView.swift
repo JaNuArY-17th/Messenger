@@ -9,6 +9,7 @@ struct ComposerView: View {
     @State private var isEmojiPickerPresented = false
     @State private var isStickerPickerPresented = false
     @State private var isGifPickerPresented = false
+    @State private var isPollComposerPresented = false
 
     private let composerRowHeight: CGFloat = 36
 
@@ -53,48 +54,92 @@ struct ComposerView: View {
                 .padding(.horizontal, 10)
             }
 
-            // Floating Liquid Glass Reply Banner (14pt squircle)
+            // Transparent reply preview
             if let reply = store.replyingToMessage {
+                VStack(spacing: 6) {
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.16))
+                        .frame(height: 0.5)
+                        .padding(.horizontal, 16)
+
+                    HStack(spacing: 10) {
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(accent)
+                            .frame(width: 3, height: 28)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(store.l10n.replyingTo(reply.isOutgoing ? store.l10n.yourself : (reply.senderName.isEmpty ? store.l10n.messageWord : reply.senderName)))
+                                .font(.googleSans(size: 12, weight: .semibold))
+                            Text(reply.text.isEmpty ? store.l10n.attachmentLabel : reply.text)
+                                .font(.googleSans(size: 12))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            if let failure = store.replyFailureMessage {
+                                Text(failure)
+                                    .font(.googleSans(size: 11, weight: .medium))
+                                    .foregroundStyle(.orange)
+                                    .lineLimit(2)
+                            }
+                        }
+
+                        Spacer()
+
+                        if store.preparingReply {
+                            ProgressView().controlSize(.small)
+                        } else if store.replyFailed {
+                            Button(store.l10n.retry) { store.startReply(to: reply) }
+                        }
+                        Button {
+                            store.cancelReply()
+                        } label: {
+                            SolarIcon(name: .closeCircle, size: 15)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Cancel Reply (Esc)")
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 2)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            // Edit banner (mirrors the reply banner layout)
+            if store.editingMessageID != nil {
                 HStack(spacing: 10) {
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
                         .fill(accent)
                         .frame(width: 3, height: 28)
-
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(store.l10n.replyingTo(reply.isOutgoing ? store.l10n.yourself : (reply.senderName.isEmpty ? store.l10n.messageWord : reply.senderName)))
+                        Text(store.l10n.editingBanner)
                             .font(.googleSans(size: 12, weight: .semibold))
-                        Text(reply.text.isEmpty ? store.l10n.attachmentLabel : reply.text)
+                        Text(store.currentDraft)
                             .font(.googleSans(size: 12))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                        if let failure = store.replyFailureMessage {
-                            Text(failure)
-                                .font(.googleSans(size: 11, weight: .medium))
-                                .foregroundStyle(.orange)
-                                .lineLimit(2)
-                        }
                     }
-
                     Spacer()
-
-                    if store.preparingReply {
-                        ProgressView().controlSize(.small)
-                    } else if store.replyFailed {
-                        Button(store.l10n.retry) { store.startReply(to: reply) }
-                    }
                     Button {
-                        store.cancelReply()
+                        store.cancelEditing()
                     } label: {
                         SolarIcon(name: .closeCircle, size: 15)
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("Cancel Reply (Esc)")
+                    .help("Cancel Edit (Esc)")
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .liquidGlassSurface(cornerRadius: 14, tint: accent, shadowRadius: 8, shadowY: 3)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .padding(.horizontal, 10)
+            }
+
+            if let pollError = store.pollSendErrorMessage, store.editingMessageID == nil {
+                Text(pollError)
+                    .font(.googleSans(size: 12, weight: .medium))
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
             }
 
             // Web-Matched Liquid Glass Composer Bar
@@ -172,11 +217,28 @@ struct ComposerView: View {
                             onClose: { isGifPickerPresented = false }
                         )
                     }
+
+                    if store.canCreatePollInActiveThread {
+                        Button {
+                            isPollComposerPresented.toggle()
+                        } label: {
+                            SolarIcon(name: .chatRoundDots, size: 19)
+                                .foregroundStyle(accent)
+                        }
+                        .buttonStyle(.plain)
+                        .help(store.l10n.createPoll)
+                        .accessibilityLabel(store.l10n.createPoll)
+                        .disabled(store.isSendingFile || store.isSendingPickerMedia)
+                        .popover(isPresented: $isPollComposerPresented, arrowEdge: .bottom) {
+                            PollCreationView(store: store, onClose: { isPollComposerPresented = false })
+                        }
+                    }
                 }
                 .frame(height: composerRowHeight)
                 .onChange(of: store.selectedThreadID) {
                     isStickerPickerPresented = false
                     isGifPickerPresented = false
+                    isPollComposerPresented = false
                 }
 
                 // Native macOS text input (full Telex/VNI IME + Enter to send + Shift+Enter newline + auto-focus)

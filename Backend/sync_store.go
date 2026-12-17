@@ -406,6 +406,28 @@ func persistTableWithRemap(ctx context.Context, db *sql.DB, batch *table.LSTable
 		}
 	}
 
+	for _, edit := range batch.LSEditMessage {
+		if edit.MessageID == "" {
+			continue
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE messages SET body=?, is_edited=1 WHERE id=?`, edit.Text, edit.MessageID); err != nil {
+			return err
+		}
+		if err := touchMessageThread(ctx, tx, touchedThreads, edit.MessageID); err != nil {
+			return err
+		}
+	}
+	for _, del := range batch.LSDeleteMessage {
+		if del.MessageId == "" {
+			continue
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE messages SET unsent=1, body='' WHERE id=?`, del.MessageId); err != nil {
+			return err
+		}
+		if err := touchMessageThread(ctx, tx, touchedThreads, del.MessageId); err != nil {
+			return err
+		}
+	}
 	for _, message := range batch.LSInsertMessage {
 		threadKey := mapThreadKey(message.ThreadKey)
 		touchedThreads[strconv.FormatInt(threadKey, 10)] = struct{}{}
@@ -565,6 +587,120 @@ func persistTableWithRemap(ctx context.Context, db *sql.DB, batch *table.LSTable
 			return err
 		}
 	}
+	// Poll storage (Messenger polls are group-only per upstream ROADMAP.md).
+	// Poll rows arrive through dedicated LS tables; guarded so older test
+	// schemas without the polls tables keep working.
+	if txTableExists(ctx, tx, "polls") {
+		for _, poll := range batch.LSAddPollForThread {
+			if poll.PollID == 0 {
+				continue
+			}
+			threadStr := strconv.FormatInt(mapThreadKey(poll.ThreadKey), 10)
+			touchedThreads[threadStr] = struct{}{}
+			if _, err = tx.ExecContext(ctx, `INSERT INTO polls (poll_id, thread_id, message_id, updated_at_ms) VALUES (?, ?, ?, ?) ON CONFLICT(poll_id) DO UPDATE SET thread_id=CASE WHEN polls.thread_id='' THEN excluded.thread_id ELSE polls.thread_id END, message_id=CASE WHEN excluded.message_id<>'' THEN excluded.message_id ELSE polls.message_id END, updated_at_ms=MAX(polls.updated_at_ms, excluded.updated_at_ms)`,
+				poll.PollID, threadStr, poll.LastUpdateMessageID, poll.LastUpdateMessageTimestampMS); err != nil {
+				return err
+			}
+		}
+		for _, option := range batch.LSAddPollOption {
+			if option.PollID == 0 || option.OptionID == 0 {
+				continue
+			}
+			sortKey := option.SortKeyCreationTimestamp
+			if sortKey == 0 {
+				sortKey = option.SortKeyVotingTimestamp
+			}
+			if _, err = tx.ExecContext(ctx, `INSERT INTO poll_options (poll_id, option_id, option_text, sort_key) VALUES (?, ?, ?, ?) ON CONFLICT(poll_id, option_id) DO UPDATE SET option_text=excluded.option_text, sort_key=excluded.sort_key`,
+				option.PollID, option.OptionID, option.OptionText, sortKey); err != nil {
+				return err
+			}
+		}
+		for _, option := range batch.LSAddPollOptionV2 {
+			if option.PollID == 0 || option.OptionID == 0 {
+				continue
+			}
+			sortKey := option.SortKeyCreationTimestamp
+			if sortKey == 0 {
+				sortKey = option.SortKeyVotingTimestamp
+			}
+			if _, err = tx.ExecContext(ctx, `INSERT INTO poll_options (poll_id, option_id, option_text, sort_key) VALUES (?, ?, ?, ?) ON CONFLICT(poll_id, option_id) DO UPDATE SET option_text=excluded.option_text, sort_key=excluded.sort_key`,
+				option.PollID, option.OptionID, option.OptionText, sortKey); err != nil {
+				return err
+			}
+			if option.MessageID != "" {
+				threadStr := strconv.FormatInt(mapThreadKey(option.ThreadKey), 10)
+				touchedThreads[threadStr] = struct{}{}
+				if _, err = tx.ExecContext(ctx, `INSERT INTO polls (poll_id, thread_id, message_id, updated_at_ms) VALUES (?, ?, ?, ?) ON CONFLICT(poll_id) DO UPDATE SET thread_id=CASE WHEN polls.thread_id='' THEN excluded.thread_id ELSE polls.thread_id END, message_id=CASE WHEN polls.message_id='' THEN excluded.message_id ELSE polls.message_id END, updated_at_ms=MAX(polls.updated_at_ms, excluded.updated_at_ms)`,
+					option.PollID, threadStr, option.MessageID, option.MessageTimestampMS); err != nil {
+					return err
+				}
+			}
+		}
+		for _, vote := range batch.LSAddPollVote {
+			if vote.PollID == 0 || vote.OptionID == 0 {
+				continue
+			}
+			if _, err = tx.ExecContext(ctx, `INSERT INTO poll_votes (poll_id, option_id, voter_id, voted_at_ms, vote_count) VALUES (?, ?, ?, ?, 0) ON CONFLICT(poll_id, option_id, voter_id) DO UPDATE SET voted_at_ms=excluded.voted_at_ms`,
+				vote.PollID, vote.OptionID, vote.ContactID, vote.TimestampMS); err != nil {
+				return err
+			}
+			if vote.MessageID != "" {
+				if err := touchMessageThread(ctx, tx, touchedThreads, vote.MessageID); err != nil {
+					return err
+				}
+			}
+		}
+		for _, vote := range batch.LSAddPollVoteV2 {
+			if vote.PollID == 0 || vote.OptionID == 0 {
+				continue
+			}
+			if _, err = tx.ExecContext(ctx, `INSERT INTO poll_votes (poll_id, option_id, voter_id, voted_at_ms, vote_count) VALUES (?, ?, ?, ?, ?) ON CONFLICT(poll_id, option_id, voter_id) DO UPDATE SET voted_at_ms=excluded.voted_at_ms, vote_count=excluded.vote_count`,
+				vote.PollID, vote.OptionID, vote.ContactID, vote.TimestampMS, vote.VoteCount); err != nil {
+				return err
+			}
+			if vote.MessageID != "" {
+				if err := touchMessageThread(ctx, tx, touchedThreads, vote.MessageID); err != nil {
+					return err
+				}
+			}
+		}
+		for _, vote := range batch.LSRemovePollVoteV2 {
+			if vote.PollID == 0 || vote.OptionID == 0 {
+				continue
+			}
+			if _, err = tx.ExecContext(ctx, `DELETE FROM poll_votes WHERE poll_id=? AND option_id=? AND voter_id=?`, vote.PollID, vote.OptionID, vote.ContactID); err != nil {
+				return err
+			}
+		}
+		for _, summary := range batch.LSUpdatePollAdminMessageSummary {
+			if summary.PollID == 0 {
+				continue
+			}
+			questionClause := "question=question"
+			args := make([]any, 0, 6)
+			if summary.MessageText != "" {
+				questionClause = "question=?"
+				args = append(args, summary.MessageText)
+			}
+			threadStr := strconv.FormatInt(summary.ThreadKey, 10)
+			args = append(args, summary.MessageID, summary.MessageID, threadStr, threadStr, summary.TimestampMS, summary.PollID)
+			if _, err = tx.ExecContext(ctx, `UPDATE polls SET `+questionClause+`, message_id=CASE WHEN ?<>'' THEN ? ELSE message_id END, thread_id=CASE WHEN ?<>'' THEN ? ELSE thread_id END, updated_at_ms=MAX(updated_at_ms, ?) WHERE poll_id=?`,
+				args...); err != nil {
+				return err
+			}
+		}
+		for _, verify := range batch.LSVerifyPollExists {
+			if verify.PollID == 0 {
+				continue
+			}
+			threadStr := strconv.FormatInt(mapThreadKey(verify.ThreadKey), 10)
+			touchedThreads[threadStr] = struct{}{}
+			if _, err = tx.ExecContext(ctx, `INSERT INTO polls (poll_id, thread_id, message_id, updated_at_ms) VALUES (?, ?, ?, ?) ON CONFLICT(poll_id) DO NOTHING`,
+				verify.PollID, threadStr, verify.MessageID, verify.TimestampMS); err != nil {
+				return err
+			}
+		}
+	}
 	if err := persistMessageRanges(ctx, tx, batch, mapThreadKey); err != nil {
 		return err
 	}
@@ -601,7 +737,7 @@ func persistTableWithRemap(ctx context.Context, db *sql.DB, batch *table.LSTable
 }
 
 func persistContactsAndParticipants(ctx context.Context, tx *sql.Tx, batch *table.LSTable, selfUserID int64, mapThreadKey func(int64) int64, touchedThreads map[string]struct{}) error {
-	hasMetadata := len(batch.LSDeleteThenInsertContact) > 0 || len(batch.LSVerifyContactRowExists) > 0 || len(batch.LSAddParticipantIdToGroupThread) > 0 || len(batch.LSVerifyContactParticipantExist) > 0
+	hasMetadata := len(batch.LSDeleteThenInsertContact) > 0 || len(batch.LSVerifyContactRowExists) > 0 || len(batch.LSAddParticipantIdToGroupThread) > 0 || len(batch.LSVerifyContactParticipantExist) > 0 || len(batch.LSRemoveParticipantFromThread) > 0 || len(batch.LSRemoveAllParticipantsForThread) > 0 || len(batch.LSUpdateThreadParticipantAdminStatus) > 0
 	if !hasMetadata && len(touchedThreads) == 0 {
 		return nil
 	}
@@ -655,6 +791,54 @@ func persistContactsAndParticipants(ctx context.Context, tx *sql.Tx, batch *tabl
 		if name := strings.TrimSpace(participant.Name); name != "" {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO contacts (id, name, avatar_url) VALUES (?, ?, '') ON CONFLICT(id) DO UPDATE SET name=CASE WHEN contacts.name='' THEN excluded.name ELSE contacts.name END`, contactID, name); err != nil {
 				return err
+			}
+		}
+	}
+
+	// Participant removals and admin-status updates. These are the official
+	// Messenger sync tables the upstream connector also consumes:
+	// LSRemoveParticipantFromThread is a membership departure
+	// (pkg/connector/handlemeta.go handleRemoveParticipant). Without this the
+	// local member list keeps ghosts after someone leaves or is removed.
+	// LSOverwriteAllThreadParticipantsAdminStatus is deliberately ignored: no
+	// upstream connector consumer and the direction of {ThreadKey, IsAdmin} is
+	// ambiguous, so the app does not guess.
+	if txTableExists(ctx, tx, "thread_participants") {
+		for _, removal := range batch.LSRemoveParticipantFromThread {
+			if removal.ThreadKey == 0 || removal.ParticipantId == 0 {
+				continue
+			}
+			threadID := strconv.FormatInt(mapThreadKey(removal.ThreadKey), 10)
+			if _, err := tx.ExecContext(ctx, `DELETE FROM thread_participants WHERE thread_id=? AND contact_id=?`, threadID, strconv.FormatInt(removal.ParticipantId, 10)); err != nil {
+				return err
+			}
+			touchedThreads[threadID] = struct{}{}
+		}
+		for _, removal := range batch.LSRemoveAllParticipantsForThread {
+			if removal.ThreadKey == 0 {
+				continue
+			}
+			threadID := strconv.FormatInt(mapThreadKey(removal.ThreadKey), 10)
+			if _, err := tx.ExecContext(ctx, `DELETE FROM thread_participants WHERE thread_id=?`, threadID); err != nil {
+				return err
+			}
+			touchedThreads[threadID] = struct{}{}
+		}
+		if txColumnExists(ctx, tx, "thread_participants", "is_admin") {
+			for _, admin := range batch.LSUpdateThreadParticipantAdminStatus {
+				if admin.ThreadKey == 0 || admin.ContactId == 0 {
+					continue
+				}
+				threadID := strconv.FormatInt(mapThreadKey(admin.ThreadKey), 10)
+				adminValue := 0
+				if admin.IsAdmin {
+					adminValue = 1
+				}
+				// Only update members already known locally; a status event must
+				// not conjure phantom members into the list.
+				if _, err := tx.ExecContext(ctx, `UPDATE thread_participants SET is_admin=? WHERE thread_id=? AND contact_id=?`, adminValue, threadID, strconv.FormatInt(admin.ContactId, 10)); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -892,6 +1076,26 @@ func txTableExists(ctx context.Context, tx *sql.Tx, name string) bool {
 		return false
 	}
 	return count > 0
+}
+
+func txColumnExists(ctx context.Context, tx *sql.Tx, table, column string) bool {
+	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(`+strconv.Quote(table)+`)`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, dataType string
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return false
+		}
+		if name == column {
+			return true
+		}
+	}
+	return false
 }
 
 func persistLightspeedAttachment(ctx context.Context, tx *sql.Tx, attachmentID, messageID, filename, mimeType, kind, playableURL, previewURL string, width, height, fileSize, durationMs, expiresAtMS int64) error {

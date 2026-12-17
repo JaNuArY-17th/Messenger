@@ -9,6 +9,8 @@ struct ThreadInfoView: View {
 
     private enum InfoSection: String, CaseIterable, Identifiable {
         case chatInfo
+        case members
+        case manage
         case mediaAndFiles
         case privacyAndSupport
 
@@ -17,10 +19,26 @@ struct ThreadInfoView: View {
         func title(_ l10n: L10n) -> String {
             switch self {
             case .chatInfo: l10n.infoChatSection
+            case .members: l10n.membersSection
+            case .manage: l10n.manageSection
             case .mediaAndFiles: l10n.mediaSection
             case .privacyAndSupport: l10n.privacySection
             }
         }
+    }
+
+    @State private var renameText: String = ""
+    @State private var isRenaming = false
+    @State private var memberToRemove: ThreadParticipant?
+
+    /// Admin actions are only offered when Messenger has confirmed the
+    /// current user is an admin of this group (is_admin reported via sync).
+    private var canManageMembers: Bool {
+        store.threadParticipants.first(where: { $0.isSelf })?.isAdmin == true
+    }
+
+    private var isPendingMessageRequest: Bool {
+        store.activeThread?.folder == "pending"
     }
 
     private var accent: Color {
@@ -122,7 +140,7 @@ struct ThreadInfoView: View {
 
                 // 4 Collapsible Accordion Sections
                 VStack(spacing: 2) {
-                    ForEach(InfoSection.allCases) { section in
+                    ForEach(InfoSection.allCases.filter { $0 != .members || store.activeThreadIsGroup }) { section in
                         accordionSection(section)
                     }
                 }
@@ -251,6 +269,79 @@ struct ThreadInfoView: View {
                 }
             }
 
+        case .members:
+            membersSectionContent
+
+        case .manage:
+            VStack(alignment: .leading, spacing: 10) {
+                if store.activeThreadIsGroup {
+                    if isRenaming {
+                        HStack(spacing: 6) {
+                            TextField(store.l10n.renameThreadLabel, text: $renameText)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.googleSans(size: 12))
+                            Button(store.l10n.saveLabel) {
+                                store.renameActiveThread(renameText)
+                                isRenaming = false
+                            }
+                            .font(.googleSans(size: 12, weight: .semibold))
+                            .buttonStyle(.plain)
+                            .foregroundStyle(accent)
+                            .disabled(renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.isThreadActionRunning)
+                        }
+                    } else {
+                        Button {
+                            renameText = title
+                            isRenaming = true
+                        } label: {
+                            Label {
+                                Text(store.l10n.renameThreadLabel)
+                            } icon: {
+                                SolarIcon(name: .penNewSquare, size: 14)
+                            }
+                                .font(.googleSans(size: 12, weight: .medium))
+                                .foregroundStyle(accent)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                if isPendingMessageRequest {
+                    Button {
+                        store.acceptActiveMessageRequest()
+                    } label: {
+                        Label {
+                            Text(store.l10n.acceptRequestLabel)
+                        } icon: {
+                            SolarIcon(name: .inboxIn, size: 14)
+                        }
+                            .font(.googleSans(size: 12, weight: .medium))
+                            .foregroundStyle(accent)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isThreadActionRunning)
+                }
+                Button {
+                    store.archiveActiveThread()
+                } label: {
+                    Label {
+                        Text(store.l10n.archiveThreadLabel)
+                    } icon: {
+                        SolarIcon(name: .inboxArchive, size: 14)
+                    }
+                        .font(.googleSans(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(store.isThreadActionRunning)
+
+                if let error = store.threadActionErrorMessage {
+                    Text(error)
+                        .font(.googleSans(size: 11, weight: .medium))
+                        .foregroundStyle(.red)
+                        .lineLimit(3)
+                }
+            }
+
         case .privacyAndSupport:
             VStack(alignment: .leading, spacing: 8) {
                 Button {
@@ -280,5 +371,126 @@ struct ThreadInfoView: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+
+    // MARK: - Members (group threads)
+
+    private var membersSectionContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if store.isThreadParticipantsLoading && store.threadParticipants.isEmpty {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if store.threadParticipants.isEmpty && !store.isThreadParticipantsLoading {
+                Text(store.l10n.noMembersLabel)
+                    .font(.googleSans(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(store.threadParticipants) { participant in
+                HStack(spacing: 8) {
+                    CachedAvatarView(
+                        urlString: participant.avatarURL.isEmpty ? nil : participant.avatarURL,
+                        title: participant.displayName,
+                        size: 30
+                    )
+                    HStack(spacing: 5) {
+                        Text(participant.displayName)
+                            .font(.googleSans(size: 12, weight: .medium))
+                            .lineLimit(1)
+                        if participant.isSelf {
+                            memberBadge(store.l10n.selfBadgeLabel)
+                        }
+                        if participant.isAdmin == true {
+                            memberBadge(store.l10n.adminBadgeLabel)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    if canManageMembers && !participant.isSelf {
+                        Button {
+                            store.updateThreadParticipantAdmin(participant.contactID, isAdmin: participant.isAdmin != true)
+                        } label: {
+                            Text(participant.isAdmin == true ? store.l10n.demoteAdminLabel : store.l10n.promoteAdminLabel)
+                                .font(.googleSans(size: 11, weight: .medium))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(accent)
+                        .disabled(store.isThreadActionRunning)
+
+                        Button {
+                            memberToRemove = participant
+                        } label: {
+                            SolarIcon(name: .closeCircle, size: 13)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(store.l10n.removeMemberLabel)
+                        .disabled(store.isThreadActionRunning)
+                    }
+                }
+            }
+
+            TextField(store.l10n.addMemberPlaceholder, text: $store.participantSearchQuery)
+                .textFieldStyle(.roundedBorder)
+                .font(.googleSans(size: 12))
+                .onChange(of: store.participantSearchQuery) { newValue in
+                    store.searchThreadParticipantsToAdd(newValue)
+                }
+            ForEach(store.participantSearchResults.filter { result in
+                !store.threadParticipants.contains { $0.contactID == (result.nativeUserID ?? "") }
+            }) { result in
+                Button {
+                    if let userID = result.nativeUserID {
+                        store.addThreadParticipant(userID)
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        CachedAvatarView(urlString: result.avatarURL, title: result.title, size: 26)
+                        Text(result.title)
+                            .font(.googleSans(size: 12))
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        SolarIcon(name: .addCircle, size: 12)
+                            .foregroundStyle(accent)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(store.isThreadActionRunning || result.nativeUserID == nil)
+            }
+
+            if let error = store.participantActionErrorMessage {
+                Text(error)
+                    .font(.googleSans(size: 11, weight: .medium))
+                    .foregroundStyle(.red)
+                    .lineLimit(3)
+            }
+        }
+        .onAppear {
+            store.loadThreadParticipants()
+        }
+        .confirmationDialog(
+            store.l10n.removeMemberConfirmTitle,
+            isPresented: Binding(get: { memberToRemove != nil }, set: { if !$0 { memberToRemove = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let target = memberToRemove {
+                Button(String(format: store.l10n.removeMemberConfirmMessage, target.displayName), role: .destructive) {
+                    store.removeThreadParticipant(target.contactID)
+                    memberToRemove = nil
+                }
+                Button(store.l10n.cancel, role: .cancel) {
+                    memberToRemove = nil
+                }
+            }
+        }
+    }
+
+    private func memberBadge(_ text: String) -> some View {
+        Text(text)
+            .font(.googleSans(size: 9.5, weight: .semibold))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .background(Capsule().fill(accent.opacity(0.14)))
+            .foregroundStyle(accent)
     }
 }

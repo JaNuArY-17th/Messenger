@@ -106,7 +106,7 @@ struct ChatView: View {
                 Button(action: onExpandChatList) {
                     Image(systemName: "sidebar.left")
                         .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.primary.opacity(0.85))
+                        .foregroundStyle(theme?.color(theme?.title) ?? .primary)
                         .frame(width: 34, height: 34)
                         .background(
                             Color.primary.opacity(colorScheme == .dark ? 0.13 : 0.08),
@@ -302,6 +302,7 @@ private struct MessageListView: View {
                             MessageBubbleView(
                                 message: msg,
                                 groupPosition: item.position,
+                                isThreadFinal: item.isThreadFinal,
                                 showSenderLabel: !item.samePrev,
                                 topSpacing: idx == 0 ? 0 : (item.samePrev ? 2 : 10),
                                 maxBubbleWidth: maxBubbleWidth,
@@ -323,7 +324,10 @@ private struct MessageListView: View {
                                 onOpenAttachment: { attachment in store.openAttachment(attachment) },
                                 onRetry: msg.id.hasPrefix("failed_") ? { store.retryFailedMessage(msg) } : nil,
                                 onDelete: (msg.id.hasPrefix("failed_") || msg.id.hasPrefix("uncertain_")) ? { store.deleteFailedMessage(msg) } : nil,
-                                onShowReactionDetails: { store.openReactionDetails(for: msg) }
+                                onShowReactionDetails: { store.openReactionDetails(for: msg) },
+                                onEdit: (msg.isOutgoing && msg.text.isEmpty == false) ? { store.startEditingMessage(msg) } : nil,
+                                onUnsend: msg.isOutgoing ? { store.unsendMessage(msg) } : nil,
+                                onVotePoll: msg.poll != nil ? { option in store.voteOnPoll(msg, option: option) } : nil
                             )
                             .equatable()
                             .id(msg.id)

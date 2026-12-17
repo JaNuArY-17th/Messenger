@@ -32,13 +32,22 @@ struct NewChatSheet: View {
         VStack(spacing: 14) {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("New chat")
+                        Text(store.newChatGroupMode ? "New group" : "New chat")
                             .font(.googleSans(size: 19, weight: .bold))
-                        Text("Choose someone on Messenger")
+                        Text(store.newChatGroupMode ? "Select people, then create the group" : "Choose someone on Messenger")
                             .font(.googleSans(size: 12, weight: .regular))
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
+                    HStack(spacing: 4) {
+                        modeButton(title: "Chats", selected: !store.newChatGroupMode) {
+                            store.newChatGroupMode = false
+                            store.clearGroupDraftSelections()
+                        }
+                        modeButton(title: "Groups", selected: store.newChatGroupMode) {
+                            store.newChatGroupMode = true
+                        }
+                    }
                     CloseCircleButton(size: 28, iconSize: 11, accessibilityLabelText: "Close") {
                         store.closeNewChat()
                     }
@@ -82,7 +91,11 @@ struct NewChatSheet: View {
                 ScrollView {
                     LazyVStack(spacing: 4) {
                         ForEach(store.newChatSearchResults) { result in
-                            recipientRow(result)
+                            if store.newChatGroupMode {
+                                groupRecipientRow(result)
+                            } else {
+                                recipientRow(result)
+                            }
                         }
 
                         if store.newChatSearchResults.isEmpty {
@@ -104,7 +117,76 @@ struct NewChatSheet: View {
                     .padding(.vertical, 4)
                 }
                 .frame(maxHeight: .infinity)
+
+                if store.newChatGroupMode {
+                    VStack(spacing: 6) {
+                        if let error = store.groupCreateErrorMessage {
+                            Text(error)
+                                .font(.googleSans(size: 11.5, weight: .medium))
+                                .foregroundStyle(.red)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        HStack {
+                            Text(store.groupDraftSelections.isEmpty
+                                 ? "No one selected"
+                                 : "\(store.groupDraftSelections.count) selected")
+                                .font(.googleSans(size: 12, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button {
+                                store.createGroupFromDraft()
+                            } label: {
+                                if store.isCreatingGroup {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Text("Create group")
+                                        .font(.googleSans(size: 12.5, weight: .semibold))
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(store.groupDraftSelections.isEmpty || store.isCreatingGroup ? Color.secondary : accent)
+                            .disabled(store.groupDraftSelections.isEmpty || store.isCreatingGroup)
+                        }
+                    }
+                    .padding(.top, 4)
+                }
         }
+    }
+
+    private func modeButton(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.googleSans(size: 11.5, weight: .semibold))
+                .foregroundStyle(selected ? Color.white : Color.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(selected ? AnyShapeStyle(accent) : AnyShapeStyle(Color.primary.opacity(0.07)), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func groupRecipientRow(_ result: RemoteSearchResult) -> some View {
+        Button {
+            store.toggleNewChatGroupSelection(result)
+        } label: {
+            HStack(spacing: 11) {
+                CachedAvatarView(urlString: result.avatarURL, title: result.title, size: 38)
+                Text(result.title)
+                    .font(.googleSans(size: 13.5, weight: .medium))
+                    .lineLimit(1)
+                Spacer()
+                if store.isGroupSelected(result) {
+                    Text("\u{2713}")
+                        .font(.googleSans(size: 13, weight: .bold))
+                        .foregroundStyle(accent)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .background(liquidGlassEnabled ? Color.primary.opacity(0.035) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
     }
 
     @ViewBuilder

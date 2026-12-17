@@ -83,6 +83,8 @@ public final class MessengerStore {
     private var historyStatusTask: Task<Void, Never>?
     private var historyStatusLoadTask: Task<Void, Never>?
     private var typingPollTask: Task<Void, Never>?
+    private var outgoingTyping = OutgoingTypingCoordinator()
+    private var typingSendChain: Task<Void, Never>?
     private var activeThreadLoadTask: Task<Void, Never>?
     private var activeThreadSelectionGeneration: UInt64 = 0
     private var draftSaveTasks: [String: Task<Void, Never>] = [:]
@@ -133,6 +135,16 @@ public final class MessengerStore {
                 typingPollTask?.cancel()
                 typingPollTask = nil
                 isOtherTyping = false
+                if let previousThreadID = oldValue,
+                   let action = outgoingTyping.forcedStop() {
+                    dispatchOutgoingTypingAction(action, threadID: previousThreadID)
+                }
+                // Editing context belongs to the previous thread: drop it and
+                // restore the draft that was there before the edit prefill.
+                if editingMessageID != nil {
+                    editingMessageID = nil
+                }
+                restoreDraftBeforeEditing()
                 historyRequest = nil
                 isLoadingOlderMessages = false
                 historyLoadNeedsRetry = false
@@ -140,6 +152,10 @@ public final class MessengerStore {
                 historyHasMoreBefore = nil
                 historyAvailability = "unknown"
                 historyConnectionStatus = "disconnected"
+                // Member list belongs to the previous thread.
+                threadParticipants = []
+                participantSearchResults = []
+                participantSearchQuery = ""
             }
         }
     }
@@ -153,6 +169,13 @@ public final class MessengerStore {
     private(set) var historyConnectionStatus = "disconnected"
     public var draftsByThread: [String: String] = [:]
     public var replyingToMessage: ChatMessage?
+    public var editingMessageID: String? = nil
+    /// Draft text (and its thread) that was in the composer before edit prefill,
+    /// so cancel/success/thread-switch can restore it instead of losing it.
+    private var draftBeforeEditing: (threadID: String, text: String)?
+    /// Set while drafts are written programmatically (edit prefill/restore) so
+    /// the outgoing-typing indicator is not fired as if the user typed it.
+    private var suppressDraftTypingDispatch = false
     public var preparingReply: Bool = false
     public var replyFailed: Bool = false
     public var replyFailureMessage: String?
@@ -280,12 +303,12 @@ public final class MessengerStore {
 
     public func messageGroupingInfo(for messageID: String) -> MessageGroupInfo {
         guard let tid = selectedThreadID ?? activeHeader?.threadId else {
-            return MessageGroupInfo(position: .single, samePrev: false, sameNext: false)
+            return MessageGroupInfo(position: .single, samePrev: false, sameNext: false, isThreadFinal: false)
         }
         // Reading the revision makes SwiftUI observe in-place changes to the reference cache.
         _ = groupingRevisionByThread[tid]
         return groupingByMessageIDByThread[tid]?.info(for: messageID)
-            ?? MessageGroupInfo(position: .single, samePrev: false, sameNext: false)
+            ?? MessageGroupInfo(position: .single, samePrev: false, sameNext: false, isThreadFinal: false)
     }
 
     var activeThreadIsEncrypted: Bool {
@@ -317,6 +340,11 @@ public final class MessengerStore {
             guard draftsByThread[key] != newValue else { return }
             draftsByThread[key] = newValue
             scheduleDraftSave(accountID: accountID, threadID: tid, key: key, body: newValue)
+            let isComposing = !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if !suppressDraftTypingDispatch,
+               let action = outgoingTyping.draftChanged(isTyping: isComposing) {
+                dispatchOutgoingTypingAction(action, threadID: tid)
+            }
         }
     }
 
@@ -361,6 +389,23 @@ public final class MessengerStore {
             }
             guard let self, self.draftRevisionByKey[key] == revision else { return }
             self.draftSaveTasks[key] = nil
+        }
+    }
+
+    // Outgoing typing indicators are best-effort: failures are swallowed and
+    // never surface as composer errors. Requests are serialized per store so a
+    // rapid stop/start sequence cannot be reordered by the transport.
+    private func dispatchOutgoingTypingAction(_ action: OutgoingTypingAction, threadID: String) {
+        guard let socketPath = nativeBackendSocketPath,
+              let accountID = BackendProcess.shared.activeAccountID else { return }
+        let previous = typingSendChain
+        typingSendChain = Task { [weak self] in
+            _ = await previous?.value
+            guard let self,
+                  self.nativeBackendSocketPath == socketPath,
+                  BackendProcess.shared.activeAccountID == accountID else { return }
+            _ = try? await BackendAPIClient(socketPath: socketPath, accountID: accountID)
+                .sendTyping(threadID: threadID, typing: action == .start)
         }
     }
 
@@ -972,6 +1017,7 @@ public final class MessengerStore {
             NativeMediaCache.shared.clear()
         }
         BackendProcess.shared.setActiveAccountID(accountID)
+        outgoingTyping.reset()
         encryptedHistoryStatus = nil
         isE2EEPinChallengeDismissed = UserDefaults.standard.bool(forKey: "historyDeferred." + accountID)
         restoreErrorMessage = nil
@@ -1225,16 +1271,10 @@ public final class MessengerStore {
                 let typingTask = Task { @MainActor [weak self] in
                     try? await self?.refreshNativeTypingIndicator(threadID: thread.id, socketPath: socketPath)
                 }
-                let readTask = Task { @MainActor [weak self] in
-                    try? await api.markThreadRead(threadID: thread.id)
-                    guard let self, !Task.isCancelled, self.activeThreadSelectionGeneration == selectionGen else { return }
-                    try? await self.loadNativeThreads(socketPath: socketPath)
-                }
                 do {
                     try await self.loadNativeMessages(threadID: thread.id, socketPath: socketPath)
                 } catch is CancellationError {
                     typingTask.cancel()
-                    readTask.cancel()
                     return
                 } catch {
                     if self.activeThreadSelectionGeneration == selectionGen {
@@ -1242,7 +1282,14 @@ public final class MessengerStore {
                     }
                 }
                 await typingTask.value
-                await readTask.value
+                guard !Task.isCancelled, self.activeThreadSelectionGeneration == selectionGen else { return }
+                // Mark read only after the local cache reflects the newest
+                // messages, so the upstream watermark is never stale. When no
+                // messages are cached yet the backend answers "noop" instead
+                // of sending a zero watermark upstream.
+                try? await api.markThreadRead(threadID: thread.id)
+                guard !Task.isCancelled, self.activeThreadSelectionGeneration == selectionGen else { return }
+                try? await self.loadNativeThreads(socketPath: socketPath)
             }
             return
         }
@@ -1424,7 +1471,8 @@ public final class MessengerStore {
                         reactions: row.reactions.map { MessageReaction(emoji: $0.emoji, count: $0.count, actorIDs: $0.actorIDs ?? []) },
                         replyTo: row.replyTo,
                         deliveryStatus: row.deliveryStatus,
-                        readReceipts: row.readReceipts ?? []
+                        readReceipts: row.readReceipts ?? [],
+                        poll: row.poll
                     )
                 }
                 // Cursor order is already authoritative. Keep mapping and the O(n)
@@ -1738,6 +1786,57 @@ public final class MessengerStore {
     public func sendCurrentDraft() {
         let text = currentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        if let editingID = editingMessageID,
+           let tid = selectedThreadID ?? activeHeader?.threadId,
+           let socketPath = nativeBackendSocketPath {
+            editingMessageID = nil
+            currentDraft = ""
+            Task { [weak self] in
+                do {
+                    let api = BackendAPIClient(socketPath: socketPath)
+                    try await api.editMessage(threadID: tid, messageID: editingID, text: text)
+                    await MainActor.run {
+                        // The edit was applied: bring back whatever draft the
+                        // user had before entering edit mode (instead of blank).
+                        self?.restoreDraftBeforeEditing()
+                        guard var list = self?.messagesByThread[tid] else { return }
+                        if let idx = list.firstIndex(where: { $0.id == editingID }) {
+                            list[idx] = ChatMessage(
+                                id: list[idx].id, senderName: list[idx].senderName,
+                                senderID: list[idx].senderID, senderAvatarURL: list[idx].senderAvatarURL,
+                                isOutgoing: list[idx].isOutgoing, text: text,
+                                timestampText: list[idx].timestampText, timestampMs: list[idx].timestampMs,
+                                offlineThreadingID: list[idx].offlineThreadingID, sectionTimestamp: list[idx].sectionTimestamp,
+                                attachments: list[idx].attachments, reactions: list[idx].reactions,
+                                replyTo: list[idx].replyTo, deliveryStatus: list[idx].deliveryStatus,
+                                seenByAvatars: list[idx].seenByAvatars, readReceipts: list[idx].readReceipts,
+                                dataSource: list[idx].dataSource, isOptimistic: false, isEdited: true,
+                            poll: list[idx].poll)
+                            self?.setMessages(list, for: tid)
+                        }
+                    }
+                } catch {
+                    await MainActor.run {
+                        guard let self else { return }
+                        self.fileSendErrorMessage = error.localizedDescription
+                        // Keep the user's text on transient failure (backend
+                        // may report failed or uncertain): re-enter edit mode
+                        // only if we are still on the same thread and the
+                        // composer draft is still empty.
+                        if self.editingMessageID == nil,
+                           (self.selectedThreadID ?? self.activeHeader?.threadId) == tid,
+                           (self.draftsByThread[self.draftKey(accountID: BackendProcess.shared.activeAccountID, threadID: tid)] ?? "").isEmpty {
+                            self.editingMessageID = editingID
+                            self.suppressDraftTypingDispatch = true
+                            self.currentDraft = text
+                            self.suppressDraftTypingDispatch = false
+                        }
+                    }
+                }
+            }
+            return
+        }
+        editingMessageID = nil
         sendTextMessage(text, clearDraft: true)
     }
 
@@ -1826,6 +1925,332 @@ public final class MessengerStore {
         guard var list = messagesByThread[tid] else { return }
         list.removeAll { $0.id == message.id }
         setMessages(list, for: tid)
+    }
+
+    public func startEditingMessage(_ message: ChatMessage) {
+        // Pre-fill the composer with the message text for editing.
+        guard let tid = selectedThreadID ?? activeHeader?.threadId else { return }
+        draftBeforeEditing = (threadID: tid, text: currentDraft)
+        editingMessageID = message.id
+        suppressDraftTypingDispatch = true
+        currentDraft = message.text
+        suppressDraftTypingDispatch = false
+    }
+
+    public func cancelEditing() {
+        editingMessageID = nil
+        restoreDraftBeforeEditing()
+    }
+
+    /// Writes the pre-edit draft back into its thread's store (directly, since
+    /// the composer may already be showing another thread) and persists it.
+    private func restoreDraftBeforeEditing() {
+        guard let saved = draftBeforeEditing else { return }
+        draftBeforeEditing = nil
+        let accountID = BackendProcess.shared.activeAccountID
+        let key = draftKey(accountID: accountID, threadID: saved.threadID)
+        guard draftsByThread[key] != saved.text else { return }
+        draftsByThread[key] = saved.text
+        scheduleDraftSave(accountID: accountID, threadID: saved.threadID, key: key, body: saved.text)
+    }
+
+    public func unsendMessage(_ message: ChatMessage) {
+        guard let tid = selectedThreadID ?? activeHeader?.threadId,
+              let socketPath = nativeBackendSocketPath else { return }
+        Task { [weak self] in
+            do {
+                let api = BackendAPIClient(socketPath: socketPath)
+                try await api.unsendMessage(threadID: tid, messageID: message.id, scope: "everyone")
+                await MainActor.run {
+                    guard var list = self?.messagesByThread[tid] else { return }
+                    list.removeAll { $0.id == message.id }
+                    self?.setMessages(list, for: tid)
+                }
+            } catch {
+                self?.fileSendErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    // MARK: - Group participants (locally synced member list)
+
+    public private(set) var threadParticipants: [ThreadParticipant] = []
+    public private(set) var participantSearchResults: [RemoteSearchResult] = []
+    public var participantSearchQuery = ""
+    public private(set) var isThreadParticipantsLoading = false
+    public var participantActionErrorMessage: String?
+
+    /// Loads the member list from the local sync store. Best-effort: errors are
+    /// not surfaced here (the list is informational); mutations report errors
+    /// through `participantActionErrorMessage`.
+    public func loadThreadParticipants() {
+        guard activeThreadIsGroup,
+              let tid = selectedThreadID ?? activeHeader?.threadId,
+              let socketPath = nativeBackendSocketPath else {
+            threadParticipants = []
+            return
+        }
+        isThreadParticipantsLoading = true
+        Task { [weak self] in
+            defer { Task { @MainActor in self?.isThreadParticipantsLoading = false } }
+            do {
+                let rows = try await BackendAPIClient(socketPath: socketPath).listParticipants(threadID: tid)
+                await MainActor.run {
+                    guard let self, (self.selectedThreadID ?? self.activeHeader?.threadId) == tid else { return }
+                    self.threadParticipants = rows
+                }
+            } catch {
+                // Best-effort load; keep any previously shown list.
+            }
+        }
+    }
+
+    public func searchThreadParticipantsToAdd(_ query: String) {
+        participantSearchQuery = query
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard activeThreadIsGroup, trimmed.count >= 2, let socketPath = nativeBackendSocketPath else {
+            participantSearchResults = []
+            return
+        }
+        Task { [weak self] in
+            do {
+                let rows = try await BackendAPIClient(socketPath: socketPath).searchUsers(trimmed)
+                await MainActor.run {
+                    guard let self, self.participantSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
+                    self.participantSearchResults = rows.enumerated().map { index, row in
+                        RemoteSearchResult(index: index, title: row.title, avatarURL: row.avatarURL, nativeUserID: row.userID)
+                    }
+                }
+            } catch {
+                await MainActor.run { self?.participantSearchResults = [] }
+            }
+        }
+    }
+
+    public func addThreadParticipant(_ contactID: String) {
+        guard activeThreadIsGroup,
+              let tid = selectedThreadID ?? activeHeader?.threadId,
+              let socketPath = nativeBackendSocketPath,
+              let numericID = Int64(contactID),
+              !isThreadActionRunning else { return }
+        isThreadActionRunning = true
+        participantActionErrorMessage = nil
+        Task { [weak self] in
+            defer { Task { @MainActor in self?.isThreadActionRunning = false } }
+            do {
+                try await BackendAPIClient(socketPath: socketPath).addParticipants(threadID: tid, contactIDs: [numericID])
+                await MainActor.run {
+                    self?.participantSearchQuery = ""
+                    self?.participantSearchResults = []
+                    // Membership becomes authoritative through sync events
+                    // (LSAddParticipantIdToGroupThread); reload in case the
+                    // task response already carried the delta.
+                    self?.loadThreadParticipants()
+                }
+            } catch {
+                await MainActor.run { self?.participantActionErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    public func removeThreadParticipant(_ contactID: String) {
+        guard activeThreadIsGroup,
+              let tid = selectedThreadID ?? activeHeader?.threadId,
+              let socketPath = nativeBackendSocketPath,
+              let numericID = Int64(contactID),
+              !isThreadActionRunning else { return }
+        isThreadActionRunning = true
+        participantActionErrorMessage = nil
+        let removedLocally = threadParticipants.filter { $0.contactID != contactID }
+        Task { [weak self] in
+            defer { Task { @MainActor in self?.isThreadActionRunning = false } }
+            do {
+                try await BackendAPIClient(socketPath: socketPath).removeParticipant(threadID: tid, contactID: numericID)
+                await MainActor.run {
+                    guard let self else { return }
+                    // Optimistic removal; the LSRemoveParticipantFromThread sync
+                    // event is the authoritative correction (persisted since §16).
+                    if (self.selectedThreadID ?? self.activeHeader?.threadId) == tid {
+                        self.threadParticipants = removedLocally
+                    }
+                }
+            } catch {
+                await MainActor.run { self?.participantActionErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    public func updateThreadParticipantAdmin(_ contactID: String, isAdmin: Bool) {
+        guard activeThreadIsGroup,
+              let tid = selectedThreadID ?? activeHeader?.threadId,
+              let socketPath = nativeBackendSocketPath,
+              let numericID = Int64(contactID),
+              !isThreadActionRunning else { return }
+        isThreadActionRunning = true
+        participantActionErrorMessage = nil
+        Task { [weak self] in
+            defer { Task { @MainActor in self?.isThreadActionRunning = false } }
+            do {
+                try await BackendAPIClient(socketPath: socketPath).updateParticipantAdmin(threadID: tid, contactID: numericID, isAdmin: isAdmin)
+                await MainActor.run {
+                    guard let self else { return }
+                    // Optimistic flag; LSUpdateThreadParticipantAdminStatus sync
+                    // events correct the local state authoritatively.
+                    if (self.selectedThreadID ?? self.activeHeader?.threadId) == tid {
+                        self.threadParticipants = self.threadParticipants.map { participant in
+                            guard participant.contactID == contactID else { return participant }
+                            return ThreadParticipant(contactID: participant.contactID, name: participant.name, nickname: participant.nickname, avatarURL: participant.avatarURL, isAdmin: isAdmin, isSelf: participant.isSelf)
+                        }
+                    }
+                }
+            } catch {
+                await MainActor.run { self?.participantActionErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    public var activeThreadIsGroup: Bool {
+        guard let tid = selectedThreadID ?? activeHeader?.threadId else { return false }
+        return threadIsGroupByID[tid] ?? activeHeader?.isGroup ?? false
+    }
+
+    public var threadActionErrorMessage: String?
+    public private(set) var isThreadActionRunning = false
+
+    public func renameActiveThread(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let tid = selectedThreadID ?? activeHeader?.threadId,
+              let socketPath = nativeBackendSocketPath,
+              !isThreadActionRunning else { return }
+        isThreadActionRunning = true
+        threadActionErrorMessage = nil
+        Task { [weak self] in
+            defer { Task { @MainActor in self?.isThreadActionRunning = false } }
+            do {
+                try await BackendAPIClient(socketPath: socketPath).renameThread(threadID: tid, name: trimmed)
+                try? await self?.loadNativeThreads(socketPath: socketPath)
+            } catch {
+                await MainActor.run { self?.threadActionErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    public func archiveActiveThread() {
+        guard let tid = selectedThreadID ?? activeHeader?.threadId,
+              let socketPath = nativeBackendSocketPath,
+              !isThreadActionRunning else { return }
+        isThreadActionRunning = true
+        threadActionErrorMessage = nil
+        Task { [weak self] in
+            defer { Task { @MainActor in self?.isThreadActionRunning = false } }
+            do {
+                try await BackendAPIClient(socketPath: socketPath).archiveThread(threadID: tid, removeType: 1)
+                try? await self?.loadNativeThreads(socketPath: socketPath)
+            } catch {
+                await MainActor.run { self?.threadActionErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    public func acceptActiveMessageRequest() {
+        guard let tid = selectedThreadID ?? activeHeader?.threadId,
+              let socketPath = nativeBackendSocketPath,
+              !isThreadActionRunning else { return }
+        isThreadActionRunning = true
+        threadActionErrorMessage = nil
+        Task { [weak self] in
+            defer { Task { @MainActor in self?.isThreadActionRunning = false } }
+            do {
+                try await BackendAPIClient(socketPath: socketPath).acceptMessageRequest(threadID: tid)
+                try? await self?.loadNativeThreads(socketPath: socketPath)
+            } catch {
+                await MainActor.run { self?.threadActionErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    /// Messenger polls are group-only (pinned mautrix-meta ROADMAP.md);
+    /// the composer poll button is gated on this.
+    public var canCreatePollInActiveThread: Bool {
+        guard let tid = selectedThreadID ?? activeHeader?.threadId else { return false }
+        return threadIsGroupByID[tid] ?? activeHeader?.isGroup ?? false
+    }
+
+    public var isPollSending = false
+    public var pollSendErrorMessage: String?
+
+    public func submitPoll(question: String, options: [String]) {
+        let trimmedQuestion = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedOptions = options.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard !trimmedQuestion.isEmpty, trimmedOptions.count >= 2,
+              trimmedOptions.allSatisfy({ !$0.isEmpty }),
+              let tid = selectedThreadID ?? activeHeader?.threadId,
+              let socketPath = nativeBackendSocketPath else { return }
+        guard !isPollSending else { return }
+        isPollSending = true
+        pollSendErrorMessage = nil
+        let accountID = BackendProcess.shared.activeAccountID
+        Task { [weak self] in
+            defer { Task { @MainActor in self?.isPollSending = false } }
+            do {
+                let api = BackendAPIClient(socketPath: socketPath)
+                try await api.createPoll(threadID: tid, question: trimmedQuestion, options: trimmedOptions)
+                guard BackendProcess.shared.activeAccountID == accountID else { return }
+                // The poll itself arrives through sync events; reload the
+                // thread once so the UI picks it up if sync is already ahead.
+                if self?.selectedThreadID == tid {
+                    try? await self?.loadNativeMessages(threadID: tid, socketPath: socketPath)
+                }
+            } catch {
+                guard BackendProcess.shared.activeAccountID == accountID else { return }
+                await MainActor.run { self?.pollSendErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    public func voteOnPoll(_ message: ChatMessage, option: PollOptionContent) {
+        guard let tid = selectedThreadID ?? activeHeader?.threadId,
+              let poll = message.poll,
+              let socketPath = nativeBackendSocketPath else { return }
+        // Messenger sends the full selection set; tapping an option votes
+        // for exactly it (UpdatePollTask.SelectedOptions replaces the prior).
+        let selections: [Int64] = [option.optionID]
+        let api = BackendAPIClient(socketPath: socketPath)
+        Task { [weak self] in
+            do {
+                try await api.votePoll(pollID: poll.pollID, optionIDs: selections)
+                await MainActor.run {
+                    guard var list = self?.messagesByThread[tid] else { return }
+                    if let idx = list.firstIndex(where: { $0.id == message.id }),
+                       let existing = list[idx].poll {
+                        let updatedOptions = existing.options.map { opt -> PollOptionContent in
+                            if opt.optionID == option.optionID {
+                                return PollOptionContent(optionID: opt.optionID, text: opt.text,
+                                                         voteCount: opt.voteCount + (opt.voted ? -1 : 1), voted: true)
+                            }
+                            return PollOptionContent(optionID: opt.optionID, text: opt.text,
+                                                     voteCount: max(0, opt.voteCount - (opt.voted ? 1 : 0)), voted: false)
+                        }
+                        list[idx] = ChatMessage(
+                            id: list[idx].id, senderName: list[idx].senderName,
+                            senderID: list[idx].senderID, senderAvatarURL: list[idx].senderAvatarURL,
+                            isOutgoing: list[idx].isOutgoing, text: list[idx].text,
+                            timestampText: list[idx].timestampText, timestampMs: list[idx].timestampMs,
+                            offlineThreadingID: list[idx].offlineThreadingID, sectionTimestamp: list[idx].sectionTimestamp,
+                            attachments: list[idx].attachments, reactions: list[idx].reactions,
+                            replyTo: list[idx].replyTo, deliveryStatus: list[idx].deliveryStatus,
+                            seenByAvatars: list[idx].seenByAvatars, readReceipts: list[idx].readReceipts,
+                            dataSource: list[idx].dataSource, isOptimistic: list[idx].isOptimistic,
+                            isEdited: list[idx].isEdited,
+                            poll: PollContent(pollID: existing.pollID, question: existing.question, options: updatedOptions))
+                        self?.setMessages(list, for: tid)
+                    }
+                }
+            } catch {
+                await MainActor.run { self?.pollSendErrorMessage = error.localizedDescription }
+            }
+        }
     }
 
     public func toggleMuteActiveThread() {
@@ -1991,11 +2416,15 @@ public final class MessengerStore {
         stickerCatalogRequest = nil
         gifCatalogRequest = nil
         replyingToMessage = nil
+        editingMessageID = nil
+        draftBeforeEditing = nil
+        suppressDraftTypingDispatch = false
         inspectingReactionsForMessage = nil
         reactionDetails = []
         isLoadingReactionDetails = false
         threadLoadState = .idle
         isOtherTyping = false
+        outgoingTyping.reset()
         isLoadingThreads = false
         isSearchingRemote = false
         threads = []
@@ -2400,12 +2829,20 @@ public final class MessengerStore {
         guard !message.isOptimistic,
               let threadID = selectedThreadID ?? activeHeader?.threadId else { return }
         if let socketPath = nativeBackendSocketPath {
+            // Tapping the reaction you already placed removes it (empty emoji
+            // payload, supported by the backend on both Lightspeed and E2EE
+            // threads); any other tap (re)sends the emoji. See ReactionToggle.
+            let payloadEmoji = ReactionToggle.sendEmoji(
+                tapped: emoji,
+                on: message,
+                selfID: BackendProcess.shared.activeAccountID
+            )
             Task {
                 do {
                     try await BackendAPIClient(socketPath: socketPath).react(
                         threadID: threadID,
                         messageID: message.id,
-                        emoji: emoji
+                        emoji: payloadEmoji
                     )
                     try await loadNativeMessages(threadID: threadID, socketPath: socketPath)
                 } catch {
@@ -2540,6 +2977,9 @@ public final class MessengerStore {
         newChatSearchQuery = ""
         newChatSearchResults = []
         newChatSearchHasCompleted = false
+        newChatGroupMode = false
+        groupDraftSelections = []
+        groupCreateErrorMessage = nil
         showNewChatSheet = true
         if nativeBackendSocketPath == nil {
             newChatSearchHasCompleted = true
@@ -2581,6 +3021,67 @@ public final class MessengerStore {
         fileSendErrorMessage = "The local Messenger backend is not connected."
     }
 
+    // MARK: - Group creation (CreateGroupTask via POST /v1/groups)
+
+    public var newChatGroupMode = false
+    public private(set) var groupDraftSelections: [RemoteSearchResult] = []
+    public var isCreatingGroup = false
+    public var groupCreateErrorMessage: String?
+
+    public func clearGroupDraftSelections() {
+        groupDraftSelections = []
+        groupCreateErrorMessage = nil
+    }
+
+    public func toggleNewChatGroupSelection(_ result: RemoteSearchResult) {
+        if let idx = groupDraftSelections.firstIndex(where: { $0.nativeUserID == result.nativeUserID }) {
+            groupDraftSelections.remove(at: idx)
+        } else {
+            groupDraftSelections.append(result)
+        }
+    }
+
+    public func isGroupSelected(_ result: RemoteSearchResult) -> Bool {
+        groupDraftSelections.contains { $0.nativeUserID == result.nativeUserID }
+    }
+
+    public func createGroupFromDraft() {
+        guard !isCreatingGroup, let socketPath = nativeBackendSocketPath else { return }
+        let ids: [Int64] = groupDraftSelections.compactMap { result in
+            guard let raw = result.nativeUserID else { return nil }
+            return Int64(raw)
+        }
+        guard !ids.isEmpty, ids.count == groupDraftSelections.count else {
+            groupCreateErrorMessage = "One or more selected people have no native user ID."
+            return
+        }
+        isCreatingGroup = true
+        groupCreateErrorMessage = nil
+        let accountID = BackendProcess.shared.activeAccountID
+        Task { [weak self] in
+            defer { Task { @MainActor in self?.isCreatingGroup = false } }
+            do {
+                let api = BackendAPIClient(socketPath: socketPath)
+                let threadID = try await api.createGroup(participantIDs: ids)
+                guard BackendProcess.shared.activeAccountID == accountID else { return }
+                try? await self?.loadNativeThreads(socketPath: socketPath)
+                await MainActor.run {
+                    guard let self else { return }
+                    if let thread = self.threads.first(where: { $0.id == threadID }) {
+                        self.selectThread(thread)
+                        self.closeNewChat()
+                    } else {
+                        // Group may still be syncing; it will appear via events.
+                        self.closeNewChat()
+                    }
+                }
+            } catch {
+                guard BackendProcess.shared.activeAccountID == accountID else { return }
+                await MainActor.run { self?.groupCreateErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+
     public func selectNewChatRecipient(_ result: RemoteSearchResult) {
         if let socketPath = nativeBackendSocketPath, let userID = result.nativeUserID {
             Task { [weak self] in
@@ -2620,6 +3121,9 @@ public final class MessengerStore {
         newChatSearchQuery = ""
         newChatSearchResults = []
         newChatSearchHasCompleted = false
+        newChatGroupMode = false
+        groupDraftSelections = []
+        groupCreateErrorMessage = nil
         if nativeBackendSocketPath != nil { triggerRemoteSearch() }
     }
 }

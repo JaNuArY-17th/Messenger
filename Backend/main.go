@@ -82,6 +82,34 @@ type backendState struct {
 	waClient                   *whatsmeow.Client
 	waClientUserID             int64
 	events                     *eventNotifier
+	// typingTaskExecutor/typingPresenceSender override the live clients for
+	// the typing-send route in tests; nil means use state.client/state.waClient.
+	typingTaskExecutor   statelessTaskExecutor
+	typingPresenceSender chatPresenceSender
+	// readTaskExecutor overrides the live client for the mark-as-read route in
+	// tests; nil means use state.client.
+	readTaskExecutor readTaskExecutor
+	// editTaskExecutor overrides the live client for the edit-message route in
+	// tests; nil means use state.client.
+	editTaskExecutor editTaskExecutor
+	// unsendTaskExecutor overrides the live client for the unsend routes in
+	// tests; nil means use state.client.
+	unsendTaskExecutor unsendTaskExecutor
+	// threadMgmtTaskExecutor overrides the live client for thread management routes in
+	// tests; nil means use state.client.
+	threadMgmtTaskExecutor threadMgmtTaskExecutor
+	// pollTaskExecutor overrides the live client for poll routes in tests;
+	// nil means use state.client.
+	pollTaskExecutor pollTaskExecutor
+	// groupTaskExecutor overrides the live client for group management routes
+	// in tests; nil means use state.client.
+	groupTaskExecutor groupTaskExecutor
+	// e2eeActionSenderOverride overrides the live whatsmeow client for the E2EE
+	// edit/unsend/reaction routes in tests; nil means use state.waClient.
+	e2eeActionSenderOverride e2eeActionSender
+	// reactionTaskExecutor overrides the live client for the Lightspeed
+	// reaction routes in tests; nil means use state.client.
+	reactionTaskExecutor unsendTaskExecutor
 }
 
 type syncEventResponse struct {
@@ -152,7 +180,7 @@ func main() {
 	if err := checkDatabaseSchemaVersion(db); err != nil {
 		log.Fatalf("check local database schema compatibility: %v", err)
 	}
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS backend_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, title TEXT NOT NULL, snippet TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 0, folder TEXT NOT NULL DEFAULT 'inbox', last_read_at INTEGER NOT NULL DEFAULT 0, is_group INTEGER NOT NULL DEFAULT 0, is_e2ee INTEGER NOT NULL DEFAULT 0); CREATE INDEX IF NOT EXISTS threads_folder_updated_id ON threads(folder, updated_at DESC, id DESC); CREATE INDEX IF NOT EXISTS threads_unread_folder_updated_id ON threads(unread, folder, updated_at DESC, id DESC); CREATE TABLE IF NOT EXISTS thread_mutes (thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE, muted INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS contacts (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', avatar_url TEXT NOT NULL DEFAULT ''); CREATE TABLE IF NOT EXISTS thread_participants (thread_id TEXT NOT NULL, contact_id TEXT NOT NULL, nickname TEXT NOT NULL DEFAULT '', PRIMARY KEY(thread_id, contact_id)); CREATE INDEX IF NOT EXISTS thread_participants_thread ON thread_participants(thread_id); CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, sender_id TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', timestamp INTEGER NOT NULL, outgoing INTEGER NOT NULL DEFAULT 0); CREATE INDEX IF NOT EXISTS messages_thread_timestamp ON messages(thread_id, timestamp DESC); CREATE TABLE IF NOT EXISTS thread_message_ranges (thread_id TEXT PRIMARY KEY, has_more_before INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS message_attachments (attachment_id TEXT PRIMARY KEY, message_id TEXT NOT NULL, filename TEXT NOT NULL DEFAULT '', mime_type TEXT NOT NULL DEFAULT '', playable_url TEXT NOT NULL DEFAULT '', preview_url TEXT NOT NULL DEFAULT '', preview_width INTEGER NOT NULL DEFAULT 0, preview_height INTEGER NOT NULL DEFAULT 0); CREATE INDEX IF NOT EXISTS attachments_message ON message_attachments(message_id); CREATE TABLE IF NOT EXISTS reactions (message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE, actor_id TEXT NOT NULL, emoji TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(message_id, actor_id)); CREATE INDEX IF NOT EXISTS reactions_message ON reactions(message_id); CREATE TABLE IF NOT EXISTS outbox (request_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', created_at INTEGER NOT NULL, payload_hash TEXT NOT NULL DEFAULT ''); CREATE INDEX IF NOT EXISTS outbox_state_created ON outbox(state, created_at); CREATE TABLE IF NOT EXISTS sync_events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL); CREATE INDEX IF NOT EXISTS sync_events_thread_sequence ON sync_events(thread_id, sequence);`); err != nil {
+	if err := ensureBaseSchema(db); err != nil {
 		log.Fatalf("initialize database: %v", err)
 	}
 	if err := migrateDatabaseSchema(context.Background(), db); err != nil {
@@ -204,6 +232,7 @@ func main() {
 	registerThreadBackfillRoutes(mux, state)
 	registerDiagnosticsRoute(mux, state)
 	registerTypingRoute(mux, db)
+	registerTypingSendRoute(mux, state)
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, _ *http.Request) {
 		state.mu.RLock()
 		status := state.status
@@ -293,6 +322,11 @@ func main() {
 	registerOutboxRoutes(mux, state)
 	registerStickerRoutes(mux, state)
 	registerDraftRoutes(mux, state)
+	registerMessageEditRoute(mux, state)
+	registerMessageUnsendRoute(mux, state)
+	registerThreadManagementRoutes(mux, state)
+	registerPollRoutes(mux, state)
+	registerGroupManagementRoutes(mux, state)
 	registerHistoryRoutes(mux, state)
 	registerNativeLoginCancelRoute(mux, state)
 	mux.HandleFunc("POST /v1/login/native/steps", func(w http.ResponseWriter, r *http.Request) {
@@ -610,145 +644,8 @@ func main() {
 		}
 		writeJSON(w, map[string]string{"threadID": strconv.FormatInt(threadID, 10)})
 	})
-	mux.HandleFunc("GET /v1/threads/{threadID}/messages", func(w http.ResponseWriter, r *http.Request) {
-		limit := 50
-		if value := r.URL.Query().Get("limit"); value != "" {
-			parsed, err := strconv.Atoi(value)
-			if err != nil || parsed < 1 || parsed > 100 {
-				http.Error(w, "limit must be between 1 and 100", http.StatusBadRequest)
-				return
-			}
-			limit = parsed
-		}
-		before := int64(^uint64(0) >> 1)
-		beforeID := r.URL.Query().Get("beforeID")
-		if value := r.URL.Query().Get("before"); value != "" {
-			parsed, err := strconv.ParseInt(value, 10, 64)
-			if err != nil {
-				http.Error(w, "before must be a timestamp in milliseconds", http.StatusBadRequest)
-				return
-			}
-			before = parsed
-		}
-		if beforeID != "" && r.URL.Query().Get("before") == "" {
-			http.Error(w, "before timestamp is required with beforeID", http.StatusBadRequest)
-			return
-		}
-		rows, err := queryMessagePage(r.Context(), db, r.PathValue("threadID"), before, beforeID, limit+1)
-		if err != nil {
-			http.Error(w, "database unavailable", http.StatusInternalServerError)
-			return
-		}
-		type messageRow struct {
-			id, threadID, senderID, senderName, senderAvatarURL, body string
-			timestamp, sendStatus                                     int64
-			outgoing                                                  bool
-			replyToID, replyToSenderName, replyToSnippet              string
-		}
-		baseMessages := make([]messageRow, 0, limit)
-		hasMoreCached := false
-		for rows.Next() {
-			var message messageRow
-			if err := rows.Scan(&message.id, &message.threadID, &message.senderID, &message.senderName, &message.senderAvatarURL, &message.body, &message.timestamp, &message.outgoing, &message.sendStatus, &message.replyToID, &message.replyToSenderName, &message.replyToSnippet); err != nil {
-				rows.Close()
-				http.Error(w, "database read failed", http.StatusInternalServerError)
-				return
-			}
-			baseMessages = append(baseMessages, message)
-			if len(baseMessages) > limit {
-				hasMoreCached = true
-				baseMessages = baseMessages[:limit]
-				break
-			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			http.Error(w, "database read failed", http.StatusInternalServerError)
-			return
-		}
-		if err := rows.Close(); err != nil {
-			http.Error(w, "database read failed", http.StatusInternalServerError)
-			return
-		}
-		messageIDs := make([]string, len(baseMessages))
-		for i, message := range baseMessages {
-			messageIDs[i] = message.id
-		}
-		metadata, err := loadMessageMetadata(r.Context(), db, messageIDs)
-		if err != nil {
-			http.Error(w, "message metadata read failed", http.StatusInternalServerError)
-			return
-		}
-		messageRefs := make([]pageMessageRef, len(baseMessages))
-		for i, message := range baseMessages {
-			messageRefs[i] = pageMessageRef{id: message.id, timestamp: message.timestamp}
-		}
-		readReceiptsByMessage := loadReadReceiptsForPage(r.Context(), db, r.PathValue("threadID"), messageRefs)
-		messages := make([]map[string]any, 0, len(baseMessages))
-		for _, message := range baseMessages {
-			item := metadata[message.id]
-			entry := map[string]any{
-				"id":          message.id,
-				"threadID":    message.threadID,
-				"senderID":    message.senderID,
-				"senderName":  message.senderName,
-				"body":        message.body,
-				"timestamp":   message.timestamp,
-				"outgoing":    message.outgoing,
-				"reactions":   item.Reactions,
-				"attachments": item.Attachments,
-			}
-			if message.senderAvatarURL != "" {
-				entry["senderAvatarURL"] = message.senderAvatarURL
-			}
-			if len(item.ReactionDetails) > 0 {
-				entry["reactionDetails"] = item.ReactionDetails
-			}
-			if message.replyToID != "" || message.replyToSnippet != "" {
-				reply := map[string]any{
-					"senderName": message.replyToSenderName,
-					"snippet":    message.replyToSnippet,
-				}
-				if message.replyToID != "" {
-					reply["targetID"] = message.replyToID
-				}
-				entry["replyTo"] = reply
-			}
-			if message.outgoing && message.sendStatus > 0 {
-				switch message.sendStatus {
-				case 1:
-					entry["deliveryStatus"] = "sending"
-				case 2:
-					entry["deliveryStatus"] = "sent"
-				default:
-					entry["deliveryStatus"] = "delivered"
-				}
-			}
-			if receipts := readReceiptsByMessage[message.id]; len(receipts) > 0 {
-				entry["readReceipts"] = receipts
-			}
-			messages = append(messages, entry)
-		}
-		state.mu.RLock()
-		connectionStatus := state.status
-		state.mu.RUnlock()
-		if connectionStatus == "" {
-			connectionStatus = "disconnected"
-		}
-		availability, err := readMessageHistoryAvailability(r.Context(), db, r.PathValue("threadID"))
-		if err != nil {
-			http.Error(w, "message history status unavailable", http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, map[string]any{
-			"theme":            readThemeResponse(r.Context(), db, r.PathValue("threadID")),
-			"messages":         messages,
-			"hasMoreCached":    hasMoreCached,
-			"historyState":     availability.State,
-			"hasMoreBefore":    availability.HasMoreBefore,
-			"connectionStatus": connectionStatus,
-		})
-	})
+	registerThreadMessagesRoute(mux, state)
+	registerThreadParticipantsRoute(mux, state)
 	mux.HandleFunc("GET /v1/media/{attachmentID}", func(w http.ResponseWriter, r *http.Request) {
 		attID := r.PathValue("attachmentID")
 		var messageID, playableURL, previewURL, mimeType, directPath, mediaType, objectID, serverMediaType string
@@ -1026,41 +923,7 @@ func main() {
 		}
 		writeJSON(w, map[string]any{"state": "loaded", "historyState": availability.State, "hasMoreBefore": availability.HasMoreBefore, "messagesFetched": messageCount})
 	})
-	mux.HandleFunc("POST /v1/threads/{threadID}/read", func(w http.ResponseWriter, r *http.Request) {
-		state.mu.RLock()
-		client, status := state.client, state.status
-		state.mu.RUnlock()
-		if client == nil || status != "connected" {
-			http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
-			return
-		}
-		threadID, err := strconv.ParseInt(r.PathValue("threadID"), 10, 64)
-		if err != nil || threadID <= 0 {
-			http.Error(w, "invalid thread ID", http.StatusBadRequest)
-			return
-		}
-		var watermark int64
-		if err := db.QueryRowContext(r.Context(), `SELECT COALESCE(MAX(timestamp), 0) FROM messages WHERE thread_id=?`, r.PathValue("threadID")).Scan(&watermark); err != nil {
-			http.Error(w, "database unavailable", http.StatusInternalServerError)
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-		defer cancel()
-		response, err := client.ExecuteTasks(ctx, &socket.ThreadMarkReadTask{ThreadId: threadID, LastReadWatermarkTs: watermark, SyncGroup: 1})
-		if err != nil {
-			http.Error(w, "Messenger read receipt failed", http.StatusBadGateway)
-			return
-		}
-		if err := persistTable(ctx, db, response, state.events); err != nil {
-			http.Error(w, "read receipt sent but local state update failed", http.StatusInternalServerError)
-			return
-		}
-		if err := persistLocalReadState(ctx, db, state.events, r.PathValue("threadID"), watermark); err != nil {
-			http.Error(w, "read receipt was sent but local read state could not be saved", http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, map[string]string{"state": "read"})
-	})
+	registerThreadReadRoute(mux, state)
 	mux.HandleFunc("POST /v1/threads/{threadID}/mute", func(w http.ResponseWriter, r *http.Request) {
 		var command struct {
 			Muted bool `json:"muted"`
@@ -1374,89 +1237,7 @@ func main() {
 			"attachmentID":       fbIDStr,
 		})
 	})
-	mux.HandleFunc("POST /v1/reactions", func(w http.ResponseWriter, r *http.Request) {
-		var command struct {
-			ThreadID  string `json:"threadID"`
-			MessageID string `json:"messageID"`
-			Emoji     string `json:"emoji"`
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
-		if err := json.NewDecoder(r.Body).Decode(&command); err != nil || command.ThreadID == "" || command.MessageID == "" {
-			http.Error(w, "threadID and messageID are required", http.StatusBadRequest)
-			return
-		}
-		state.mu.RLock()
-		client, status, actorID := state.client, state.status, state.userID
-		state.mu.RUnlock()
-		if client == nil || status != "connected" {
-			http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
-			return
-		}
-		var storedThreadID string
-		var timestamp int64
-		if err := db.QueryRowContext(r.Context(), `SELECT thread_id, timestamp FROM messages WHERE id=?`, command.MessageID).Scan(&storedThreadID, &timestamp); err != nil || storedThreadID != command.ThreadID {
-			http.Error(w, "reaction target is unavailable in this conversation", http.StatusNotFound)
-			return
-		}
-		threadKey, err := strconv.ParseInt(command.ThreadID, 10, 64)
-		if err != nil {
-			http.Error(w, "invalid thread ID", http.StatusBadRequest)
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-		response, err := client.ExecuteTasks(ctx, &socket.SendReactionTask{
-			ThreadKey:       threadKey,
-			TimestampMs:     timestamp,
-			MessageID:       command.MessageID,
-			ActorID:         actorID,
-			Reaction:        command.Emoji,
-			SyncGroup:       1,
-			SendAttribution: table.MESSENGER_INBOX_IN_THREAD,
-		})
-		if err != nil {
-			http.Error(w, "Messenger reaction failed", http.StatusBadGateway)
-			return
-		}
-		if err := persistTable(ctx, db, response, state.events); err != nil {
-			http.Error(w, "reaction sent but local state update failed", http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, map[string]string{"state": "sent"})
-	})
-	mux.HandleFunc("POST /v1/threads/{threadID}/quick-reaction", func(w http.ResponseWriter, r *http.Request) {
-		state.mu.RLock()
-		client, status, actorID := state.client, state.status, state.userID
-		state.mu.RUnlock()
-		if client == nil || status != "connected" {
-			http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
-			return
-		}
-		threadID := r.PathValue("threadID")
-		threadKey, err := strconv.ParseInt(threadID, 10, 64)
-		if err != nil || threadKey <= 0 {
-			http.Error(w, "invalid thread ID", http.StatusBadRequest)
-			return
-		}
-		var messageID string
-		var timestamp int64
-		if err := db.QueryRowContext(r.Context(), `SELECT id, timestamp FROM messages WHERE thread_id=? ORDER BY timestamp DESC, id DESC LIMIT 1`, threadID).Scan(&messageID, &timestamp); err != nil {
-			http.Error(w, "conversation has no recent message", http.StatusNotFound)
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-		defer cancel()
-		response, err := client.ExecuteTasks(ctx, &socket.SendReactionTask{ThreadKey: threadKey, TimestampMs: timestamp, MessageID: messageID, ActorID: actorID, Reaction: "👍", SyncGroup: 1, SendAttribution: table.MESSENGER_INBOX_IN_THREAD})
-		if err != nil {
-			http.Error(w, "Messenger quick reaction failed", http.StatusBadGateway)
-			return
-		}
-		if err := persistTable(ctx, db, response, state.events); err != nil {
-			http.Error(w, "reaction sent but local state could not be updated", http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, map[string]string{"state": "sent"})
-	})
+	registerReactionRoutes(mux, state)
 	server := &http.Server{
 		Handler:           errorEnvelopeHandler(accountScopeHandler(mux, state)),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -1586,7 +1367,7 @@ func queryMessagePage(ctx context.Context, db *sql.DB, threadID string, before i
 	baseQuery := `SELECT m.id, m.thread_id, m.sender_id,
 		COALESCE(NULLIF(tp.nickname, ''), NULLIF(c.name, ''), m.sender_id),
 		COALESCE(c.avatar_url, ''),
-		m.body, m.timestamp, m.outgoing, m.send_status,
+		m.body, m.timestamp, m.outgoing, m.send_status, m.is_edited,
 		m.reply_to_id,
 		COALESCE(NULLIF(rtp.nickname, ''), NULLIF(rc.name, ''), m.reply_to_sender_id),
 		m.reply_to_snippet
@@ -1596,9 +1377,9 @@ func queryMessagePage(ctx context.Context, db *sql.DB, threadID string, before i
 		LEFT JOIN contacts rc ON rc.id = m.reply_to_sender_id
 		LEFT JOIN thread_participants rtp ON rtp.thread_id = m.thread_id AND rtp.contact_id = m.reply_to_sender_id`
 	if beforeID != "" {
-		return db.QueryContext(ctx, baseQuery+` WHERE m.thread_id = ? AND (m.timestamp < ? OR (m.timestamp = ? AND m.id < ?)) ORDER BY m.timestamp DESC, m.id DESC LIMIT ?`, threadID, before, before, beforeID, limit)
+		return db.QueryContext(ctx, baseQuery+` WHERE m.thread_id = ? AND m.unsent = 0 AND (m.timestamp < ? OR (m.timestamp = ? AND m.id < ?)) ORDER BY m.timestamp DESC, m.id DESC LIMIT ?`, threadID, before, before, beforeID, limit)
 	}
-	return db.QueryContext(ctx, baseQuery+` WHERE m.thread_id = ? AND m.timestamp < ? ORDER BY m.timestamp DESC, m.id DESC LIMIT ?`, threadID, before, limit)
+	return db.QueryContext(ctx, baseQuery+` WHERE m.thread_id = ? AND m.unsent = 0 AND m.timestamp < ? ORDER BY m.timestamp DESC, m.id DESC LIMIT ?`, threadID, before, limit)
 }
 
 func waMediaTypeFromString(mediaType string) whatsmeow.MediaType {

@@ -65,18 +65,7 @@ struct NavigationRailView: View {
             HStack(spacing: 12) {
                 SolarIcon(name: folder.icon, size: 18)
                     .frame(width: 28, height: 28)
-                    .mask {
-                        Rectangle()
-                            .overlay(alignment: .topTrailing) {
-                                if showsBadge {
-                                    Circle().frame(width: badgeSize, height: badgeSize)
-                                        .offset(x: 4, y: -4)
-                                        .blendMode(.destinationOut)
-                                }
-                            }
-                            .compositingGroup()
-                    }
-                    .overlay(alignment: .topTrailing) {
+                    .overlay {
                         if showsBadge {
                             ZStack {
                                 Circle().fill(accent)
@@ -86,7 +75,7 @@ struct NavigationRailView: View {
                                     .fixedSize()
                             }
                                 .frame(width: badgeSize, height: badgeSize)
-                                .offset(x: 4, y: -4)
+                                .offset(x: 6, y: -6)
                                 .allowsHitTesting(false)
                                 .accessibilityHidden(true)
                         }

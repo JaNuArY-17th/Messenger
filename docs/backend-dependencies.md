@@ -4,7 +4,7 @@ The helper builds directly against `messagix`; it does not start a Matrix homese
 
 | Component | Pinned version | Source of pin |
 | --- | --- | --- |
-| `go.mau.fi/mautrix-meta` (`messagix`) | `v0.2611.0` (v26.11) | `Backend/go.mod`, `Backend/go.sum` |
+| `go.mau.fi/mautrix-meta` (`messagix`) | `v0.2611.1-0.20261204034619-0896a5760af3` (pseudo-version từ main 2026-12-04, commit `0896a5760af3`) | `Backend/go.mod`, `Backend/go.sum` |
 | `maunium.net/go/mautrix` (`bridgev2.LoginStep`) | `v0.33.0` | `Backend/go.mod`, `Backend/go.sum` |
 | `go.mau.fi/whatsmeow` | `v0.0.0-20261116172437-19d61352436f` | `Backend/go.mod`, `Backend/go.sum` |
 | Go toolchain | `go1.26.2` | `Backend/go.mod` toolchain directive |

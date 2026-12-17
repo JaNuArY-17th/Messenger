@@ -12,6 +12,34 @@ public struct MessageGroupInfo: Equatable, Sendable {
     public let position: BubbleGroupPosition
     public let samePrev: Bool
     public let sameNext: Bool
+    public let isThreadFinal: Bool
+}
+
+enum DeliveryStatusPresentation {
+    /// Localized delivery status text. "sending" shows on every outgoing message,
+    /// while "sent"/"delivered" only surface on the thread-final outgoing message
+    /// and are suppressed once read receipts (viewer avatars) exist.
+    static func text(
+        raw: String?,
+        isOptimistic: Bool,
+        isOutgoing: Bool,
+        isThreadFinal: Bool,
+        hasReadReceipts: Bool,
+        l10n: L10n
+    ) -> String? {
+        if isOptimistic { return l10n.sendingStatus }
+        guard let raw, !raw.isEmpty else { return nil }
+        switch raw.lowercased() {
+        case "sending": return l10n.sendingStatus
+        case "sent":
+            guard isOutgoing, isThreadFinal, !hasReadReceipts else { return nil }
+            return l10n.sentStatus
+        case "delivered":
+            guard isOutgoing, isThreadFinal, !hasReadReceipts else { return nil }
+            return l10n.deliveredStatus
+        default: return raw
+        }
+    }
 }
 
 public enum MessageGrouping {
@@ -66,7 +94,12 @@ public enum MessageGrouping {
             case (true, true): .middle
             case (true, false): .bottom
             }
-            return MessageGroupInfo(position: pos, samePrev: samePrev, sameNext: sameNext)
+            return MessageGroupInfo(
+                position: pos,
+                samePrev: samePrev,
+                sameNext: sameNext,
+                isThreadFinal: idx == messages.count - 1
+            )
         }
     }
 
@@ -97,7 +130,8 @@ public enum MessageGrouping {
         updates[existing[0].id] = MessageGroupInfo(
             position: position(samePrev: updatedExistingFirst.samePrev, sameNext: existingFirstGrouping.sameNext),
             samePrev: updatedExistingFirst.samePrev,
-            sameNext: existingFirstGrouping.sameNext
+            sameNext: existingFirstGrouping.sameNext,
+            isThreadFinal: false
         )
         return updates
     }
@@ -123,7 +157,9 @@ public enum MessageGrouping {
         guard firstSender == secondSender else { return false }
         guard first.seenByAvatars.isEmpty && first.readReceipts.isEmpty else { return false }
         guard first.reactions.isEmpty && second.reactions.isEmpty else { return false }
-        guard (first.deliveryStatus ?? "").isEmpty else { return false }
+        if let status = first.deliveryStatus, !status.isEmpty {
+            guard first.isOutgoing && status.lowercased() == "sent" else { return false }
+        }
         guard second.replyTo == nil else { return false }
         guard !first.isStandaloneBigEmoji && !second.isStandaloneBigEmoji else { return false }
         return true
@@ -133,6 +169,7 @@ public enum MessageGrouping {
 struct MessageBubbleView: View, @MainActor Equatable {
     let message: ChatMessage
     let groupPosition: BubbleGroupPosition
+    var isThreadFinal: Bool = false
     let showSenderLabel: Bool
     var topSpacing: CGFloat = 2
     var maxBubbleWidth: CGFloat = 420
@@ -155,10 +192,14 @@ struct MessageBubbleView: View, @MainActor Equatable {
     var onRetry: (() -> Void)? = nil
     var onDelete: (() -> Void)? = nil
     var onShowReactionDetails: (() -> Void)? = nil
+    var onEdit: (() -> Void)? = nil
+    var onUnsend: (() -> Void)? = nil
+    var onVotePoll: ((PollOptionContent) -> Void)? = nil
 
     static func == (lhs: MessageBubbleView, rhs: MessageBubbleView) -> Bool {
         lhs.message == rhs.message &&
         lhs.groupPosition == rhs.groupPosition &&
+        lhs.isThreadFinal == rhs.isThreadFinal &&
         lhs.showSenderLabel == rhs.showSenderLabel &&
         lhs.topSpacing == rhs.topSpacing &&
         lhs.maxBubbleWidth == rhs.maxBubbleWidth &&
@@ -229,7 +270,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
     @Environment(\.chatMoving) private var chatMoving
     private var showHoverToolbar: Bool {
         !chatMoving &&
-        !message.isOptimistic && !message.id.hasPrefix("failed_") && (isHovering || isHoveringToolbar || showReactionPicker)
+        !message.isOptimistic && !message.id.hasPrefix("failed_") && (isHovering || isHoveringToolbar || showReactionPicker || showFullEmojiPicker)
     }
 
     var body: some View {
@@ -308,6 +349,22 @@ struct MessageBubbleView: View, @MainActor Equatable {
                                         Button(emoji) { onReact(emoji) }
                                     }
                                 }
+                                if message.isOutgoing {
+                                    if let onEdit, !message.attachments.isEmpty == false {
+                                        Button {
+                                            onEdit()
+                                        } label: {
+                                            Label { Text(l10n.editMessage) } icon: { SolarIcon(name: .penNewSquare, size: 14) }
+                                        }
+                                    }
+                                    if let onUnsend {
+                                        Button(role: .destructive) {
+                                            onUnsend()
+                                        } label: {
+                                            Label { Text(l10n.unsend) } icon: { SolarIcon(name: .close, size: 14) }
+                                        }
+                                    }
+                                }
                             }
 
                         if !message.isOutgoing {
@@ -340,11 +397,20 @@ struct MessageBubbleView: View, @MainActor Equatable {
                             }
                         }
                         .padding(.top, 2)
-                    } else if let status = localizedDeliveryStatus, !status.isEmpty {
-                        Text(status)
-                            .font(.googleSans(size: 10.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.top, 1)
+                    } else if message.isEdited || (localizedDeliveryStatus?.isEmpty == false) {
+                        HStack(spacing: 4) {
+                            if message.isEdited {
+                                Text(l10n.editedLabel)
+                                    .font(.googleSans(size: 10, weight: .regular))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            if let status = localizedDeliveryStatus, !status.isEmpty {
+                                Text(status)
+                                    .font(.googleSans(size: 10.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.top, 1)
                     }
                 }
 
@@ -382,14 +448,14 @@ struct MessageBubbleView: View, @MainActor Equatable {
     }
 
     private var localizedDeliveryStatus: String? {
-        if message.isOptimistic { return l10n.sendingStatus }
-        guard let raw = message.deliveryStatus, !raw.isEmpty else { return nil }
-        switch raw.lowercased() {
-        case "sending": return l10n.sendingStatus
-        case "sent": return l10n.sentStatus
-        case "delivered": return l10n.deliveredStatus
-        default: return raw
-        }
+        DeliveryStatusPresentation.text(
+            raw: message.deliveryStatus,
+            isOptimistic: message.isOptimistic,
+            isOutgoing: message.isOutgoing,
+            isThreadFinal: isThreadFinal,
+            hasReadReceipts: !effectiveReadReceipts.isEmpty,
+            l10n: l10n
+        )
     }
 
     private var effectiveReadReceipts: [MessageReadReceipt] {
@@ -448,6 +514,12 @@ struct MessageBubbleView: View, @MainActor Equatable {
 
     private var hoverToolbarSlot: some View {
         hoverActions
+            .popover(isPresented: $showFullEmojiPicker, arrowEdge: .top) {
+                EmojiPickerView { emoji in
+                    onReact(emoji)
+                    showFullEmojiPicker = false
+                }
+            }
             .opacity(showHoverToolbar ? 1 : 0)
             .allowsHitTesting(showHoverToolbar)
             .onHover { hovering in
@@ -612,6 +684,72 @@ struct MessageBubbleView: View, @MainActor Equatable {
         }
     }
 
+    private func pollCard(_ poll: PollContent) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                SolarIcon(name: .chatRoundDots, size: 13)
+                Text(poll.question.isEmpty ? message.text : poll.question)
+                    .font(.googleSans(size: 13, weight: .semibold))
+                    .multilineTextAlignment(.leading)
+            }
+            ForEach(poll.options) { option in
+                Button {
+                    onVotePoll?(option)
+                } label: {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 4) {
+                                Text(option.text)
+                                    .font(.googleSans(size: 12.5, weight: option.voted ? .semibold : .regular))
+                                    .multilineTextAlignment(.leading)
+                                if option.voted {
+                                    Text("\u{2713}")
+                                        .font(.googleSans(size: 11, weight: .bold))
+                                        .foregroundStyle(accentColor)
+                                }
+                            }
+                            GeometryReader { geo in
+                                let total = poll.options.reduce(0) { $0 + $1.voteCount }
+                                let fraction = total > 0 ? CGFloat(option.voteCount) / CGFloat(total) : 0
+                                ZStack(alignment: .leading) {
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .foregroundStyle(Color.primary.opacity(0.08))
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .foregroundStyle(option.voted ? accentColor.opacity(0.55) : Color.primary.opacity(0.25))
+                                        .frame(width: geo.size.width * fraction)
+                                }
+                            }
+                            .frame(height: 5)
+                        }
+                        if option.voteCount > 0 {
+                            Text("\(option.voteCount)")
+                                .font(.googleSans(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(
+                        option.voted
+                            ? accentColor.opacity(colorScheme == .dark ? 0.22 : 0.12)
+                            : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: min(300, maxBubbleWidth), alignment: .leading)
+        .background(
+            liquidGlassEnabled
+                ? Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.06)
+                : Color(nsColor: .controlBackgroundColor),
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
+        .opacity(message.isOptimistic ? 0.7 : 1.0)
+    }
+
     private var messageBodyContent: some View {
         let grouped = partitionAttachments(message.attachments)
         return VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 3) {
@@ -636,7 +774,11 @@ struct MessageBubbleView: View, @MainActor Equatable {
                 ) {}
             }
 
-            if !message.text.isEmpty {
+            if let poll = message.poll {
+                pollCard(poll)
+            }
+
+            if !message.text.isEmpty && message.poll == nil {
                 if message.isStandaloneBigEmoji {
                     Text(message.text)
                         .font(.googleSans(size: 38, weight: .regular))
@@ -788,15 +930,9 @@ struct MessageBubbleView: View, @MainActor Equatable {
 
     private var hoverActions: some View {
         HStack(spacing: 5) {
-            if message.isOutgoing {
-                moreActionButton
-                replyActionButton
-                reactActionButton
-            } else {
-                reactActionButton
-                replyActionButton
-                moreActionButton
-            }
+            reactActionButton
+            replyActionButton
+            moreActionButton
         }
         .fixedSize(horizontal: true, vertical: false)
         .frame(height: actionButtonSize)
@@ -907,7 +1043,9 @@ struct MessageBubbleView: View, @MainActor Equatable {
 
             Button {
                 showReactionPicker = false
-                showFullEmojiPicker = true
+                DispatchQueue.main.async {
+                    showFullEmojiPicker = true
+                }
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 15, weight: .semibold))
@@ -918,7 +1056,8 @@ struct MessageBubbleView: View, @MainActor Equatable {
             }
             .buttonStyle(.plain)
             .padding(.leading, 4)
-            .help(l10n.react)
+            .help(l10n.insertEmoji)
+            .accessibilityLabel(l10n.insertEmoji)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
@@ -998,12 +1137,6 @@ struct MessageBubbleView: View, @MainActor Equatable {
             }
         }
         .animation(.spring(response: 0.22, dampingFraction: 0.8), value: showReactionPicker)
-        .popover(isPresented: $showFullEmojiPicker, arrowEdge: .top) {
-            EmojiPickerView { emoji in
-                onReact(emoji)
-                showFullEmojiPicker = false
-            }
-        }
         .onChange(of: showReactionPicker) { _, presented in
             if presented {
                 installReactionDismissMonitor()

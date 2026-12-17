@@ -122,6 +122,31 @@ public struct L10n: Sendable {
     public var copyText: String { text("Sao chép văn bản", "Copy Text") }
     public var reply: String { text("Trả lời", "Reply") }
     public var react: String { text("Bày tỏ cảm xúc", "React") }
+    public var editMessage: String { text("Chỉnh sửa", "Edit") }
+    public var createPoll: String { text("Tạo bình chọn", "Create poll") }
+    public var pollQuestionPlaceholder: String { text("Câu hỏi bình chọn", "Poll question") }
+    public var pollOptionPlaceholder: String { text("Lựa chọn", "Option") }
+    public var addPollOption: String { text("Thêm lựa chọn", "Add option") }
+    public var sendPoll: String { text("Gửi bình chọn", "Send poll") }
+    public var pollOptionCountHint: String { text("Cần ít nhất 2 lựa chọn", "At least 2 options required") }
+    public var editingBanner: String { text("Đang chỉnh sửa tin nhắn", "Editing message") }
+    public var membersSection: String { text("Thành viên", "Members") }
+    public var addMemberPlaceholder: String { text("Thêm thành viên…", "Add member…") }
+    public var removeMemberLabel: String { text("Xóa khỏi nhóm", "Remove from group") }
+    public var removeMemberConfirmTitle: String { text("Xóa thành viên?", "Remove member?") }
+    public var removeMemberConfirmMessage: String { text("%1$@ sẽ bị xóa khỏi nhóm này.", "%1$@ will be removed from this group.") }
+    public var adminBadgeLabel: String { text("Quản trị viên", "Admin") }
+    public var selfBadgeLabel: String { text("Bạn", "You") }
+    public var promoteAdminLabel: String { text("Đặt làm quản trị", "Make admin") }
+    public var demoteAdminLabel: String { text("Bỏ quản trị", "Remove admin") }
+    public var noMembersLabel: String { text("Chưa có thành viên nào được đồng bộ.", "No members synced yet.") }
+    public var manageSection: String { text("Quản lý", "Manage") }
+    public var renameThreadLabel: String { text("Đổi tên cuộc trò chuyện", "Rename conversation") }
+    public var archiveThreadLabel: String { text("Lưu trữ cuộc trò chuyện", "Archive conversation") }
+    public var acceptRequestLabel: String { text("Chấp nhận lời mời", "Accept request") }
+    public var saveLabel: String { text("Lưu", "Save") }
+    public var unsend: String { text("Thu hồi", "Unsend") }
+    public var editedLabel: String { text("Đã chỉnh sửa", "Edited") }
     public var more: String { text("Thêm", "More") }
     public var sendingStatus: String { text("Đang gửi", "Sending") }
     public var sentStatus: String { text("Đã gửi", "Sent") }

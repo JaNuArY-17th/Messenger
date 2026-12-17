@@ -27,13 +27,13 @@ type threadBackfillConfig struct {
 }
 
 type threadBackfillStateSnapshot struct {
-	BatchCount        int    `json:"batchCount"`
-	BatchDelayMS      int    `json:"batchDelayMs"`
-	Status            string `json:"status"` // "idle" | "running" | "complete" | "disabled"
-	RegularCompleted  bool   `json:"regularCompleted"`
-	E2EECompleted     bool   `json:"e2eeCompleted"`
-	RegularPagesLoaded int   `json:"regularPagesLoaded"`
-	E2EEPagesLoaded   int    `json:"e2eePagesLoaded"`
+	BatchCount         int    `json:"batchCount"`
+	BatchDelayMS       int    `json:"batchDelayMs"`
+	Status             string `json:"status"` // "idle" | "running" | "complete" | "disabled"
+	RegularCompleted   bool   `json:"regularCompleted"`
+	E2EECompleted      bool   `json:"e2eeCompleted"`
+	RegularPagesLoaded int    `json:"regularPagesLoaded"`
+	E2EEPagesLoaded    int    `json:"e2eePagesLoaded"`
 }
 
 func defaultThreadBackfillSettings() threadBackfillConfig {

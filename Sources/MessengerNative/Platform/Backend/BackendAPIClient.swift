@@ -76,6 +76,39 @@ struct BackendUserSearchResult: Decodable, Sendable {
     let avatarURL: String?
 }
 
+/// A locally synced group member. `isAdmin == nil` means Messenger has not
+/// reported the admin role for this member yet — the UI must not guess.
+public struct ThreadParticipant: Decodable, Identifiable, Sendable {
+    public let contactID: String
+    public let name: String
+    public let nickname: String
+    public let avatarURL: String
+    public let isAdmin: Bool?
+    public let isSelf: Bool
+
+    public init(contactID: String, name: String, nickname: String, avatarURL: String, isAdmin: Bool?, isSelf: Bool) {
+        self.contactID = contactID
+        self.name = name
+        self.nickname = nickname
+        self.avatarURL = avatarURL
+        self.isAdmin = isAdmin
+        self.isSelf = isSelf
+    }
+
+    public var id: String { contactID }
+
+    public var displayName: String {
+        if !nickname.isEmpty { return nickname }
+        if !name.isEmpty { return name }
+        return contactID
+    }
+}
+
+struct ThreadParticipantList: Decodable, Sendable {
+    let threadID: String
+    let participants: [ThreadParticipant]
+}
+
 struct BackendMessage: Decodable, Identifiable, Sendable {
     let id: String
     let threadID: String
@@ -91,6 +124,7 @@ struct BackendMessage: Decodable, Identifiable, Sendable {
     let reactions: [BackendReaction]
     let reactionDetails: [MessageReactionDetail]?
     let attachments: [MessageAttachment]
+    let poll: PollContent?
 }
 
 struct BackendMessagesPage: Decodable, Sendable {
@@ -123,6 +157,11 @@ struct BackendHealth: Decodable, Sendable {
 
 struct BackendTypingStatus: Decodable, Sendable {
     let isTyping: Bool
+}
+
+struct BackendTypingAck: Decodable, Sendable {
+    let typing: Bool
+    let encrypted: Bool?
 }
 
 struct BackendHistoryStatus: Decodable, Sendable {
@@ -474,6 +513,17 @@ struct BackendAPIClient: Sendable {
         return try await get("/v1/threads/\(encodedID)/typing")
     }
 
+    func sendTyping(threadID: String, typing: Bool) async throws -> BackendTypingAck {
+        let payload = try JSONEncoder().encode(TypingRequest(typing: typing))
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        let encodedID = threadID.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        return try await request(
+            "POST",
+            path: "/v1/threads/\(encodedID)/typing",
+            body: payload
+        )
+    }
+
     func loadOlderMessages(threadID: String, beforeMessageID: String?) async throws -> BackendHistoryLoadResult {
         let payload = try JSONEncoder().encode(HistoryRequest(beforeMessageID: beforeMessageID ?? ""))
         return try await request(
@@ -625,6 +675,93 @@ struct BackendAPIClient: Sendable {
         let _: BackendMutationResult = try await request("POST", path: "/v1/reactions", body: payload)
     }
 
+
+    func editMessage(threadID: String, messageID: String, text: String) async throws {
+        let payload = try JSONEncoder().encode(EditMessageRequest(
+            threadID: threadID,
+            text: text
+        ))
+        let _: BackendMutationResult = try await request("POST", path: "/v1/messages/\(encodedPathSegment(messageID))/edit", body: payload)
+    }
+
+    func unsendMessage(threadID: String, messageID: String, scope: String = "everyone") async throws {
+        let payload = try JSONEncoder().encode(UnsendMessageRequest(
+            threadID: threadID,
+            scope: scope
+        ))
+        let _: BackendMutationResult = try await request("POST", path: "/v1/messages/\(encodedPathSegment(messageID))/unsend", body: payload)
+    }
+
+    func archiveThread(threadID: String, removeType: Int = 1) async throws {
+        struct RemoveRequest: Encodable, Sendable { let removeType: Int }
+        let payload = try JSONEncoder().encode(RemoveRequest(removeType: removeType))
+        let _: BackendMutationResult = try await request("DELETE", path: "/v1/threads/\(encodedPathSegment(threadID))", body: payload)
+    }
+
+    func renameThread(threadID: String, name: String) async throws {
+        struct RenameRequest: Encodable, Sendable { let name: String }
+        let payload = try JSONEncoder().encode(RenameRequest(name: name))
+        let _: BackendMutationResult = try await request("PUT", path: "/v1/threads/\(encodedPathSegment(threadID))/name", body: payload)
+    }
+
+    func acceptMessageRequest(threadID: String) async throws {
+        let _: BackendMutationResult = try await request("POST", path: "/v1/threads/\(encodedPathSegment(threadID))/accept-request", body: Data("{}".utf8))
+    }
+
+    // MARK: - Polls (group threads only, per pinned mautrix-meta ROADMAP)
+
+    func createPoll(threadID: String, question: String, options: [String]) async throws {
+        struct PollRequest: Encodable, Sendable { let question: String; let options: [String] }
+        let payload = try JSONEncoder().encode(PollRequest(question: question, options: options))
+        let _: BackendMutationResult = try await request("POST", path: "/v1/threads/\(encodedPathSegment(threadID))/polls", body: payload)
+    }
+
+    func votePoll(pollID: Int64, optionIDs: [Int64]) async throws {
+        struct VoteRequest: Encodable, Sendable { let optionIDs: [Int64] }
+        let payload = try JSONEncoder().encode(VoteRequest(optionIDs: optionIDs))
+        let _: BackendMutationResult = try await request("POST", path: "/v1/polls/\(encodedPathSegment(String(pollID)))/vote", body: payload)
+    }
+
+    func refreshPoll(pollID: Int64) async throws {
+        let _: BackendMutationResult = try await request("POST", path: "/v1/polls/\(encodedPathSegment(String(pollID)))/refresh", body: Data("{}".utf8))
+    }
+
+    // MARK: - Groups and participants
+
+    func createGroup(participantIDs: [Int64]) async throws -> String {
+        struct GroupRequest: Encodable, Sendable { let participantIDs: [Int64] }
+        struct GroupResponse: Decodable, Sendable { let threadID: String }
+        let payload = try JSONEncoder().encode(GroupRequest(participantIDs: participantIDs))
+        let response: GroupResponse = try await request("POST", path: "/v1/groups", body: payload)
+        return response.threadID
+    }
+
+    func listParticipants(threadID: String) async throws -> [ThreadParticipant] {
+        let response: ThreadParticipantList = try await get("/v1/threads/\(encodedPathSegment(threadID))/participants")
+        return response.participants
+    }
+
+    func addParticipants(threadID: String, contactIDs: [Int64]) async throws {
+        struct ParticipantsRequest: Encodable, Sendable { let contactIDs: [Int64] }
+        let payload = try JSONEncoder().encode(ParticipantsRequest(contactIDs: contactIDs))
+        let _: BackendMutationResult = try await request("POST", path: "/v1/threads/\(encodedPathSegment(threadID))/participants", body: payload)
+    }
+
+    func removeParticipant(threadID: String, contactID: Int64) async throws {
+        let _: BackendMutationResult = try await request("DELETE", path: "/v1/threads/\(encodedPathSegment(threadID))/participants/\(encodedPathSegment(String(contactID)))", body: Data("{}".utf8))
+    }
+
+    func updateParticipantAdmin(threadID: String, contactID: Int64, isAdmin: Bool) async throws {
+        struct AdminRequest: Encodable, Sendable { let isAdmin: Bool }
+        let payload = try JSONEncoder().encode(AdminRequest(isAdmin: isAdmin))
+        let _: BackendMutationResult = try await request("PUT", path: "/v1/threads/\(encodedPathSegment(threadID))/participants/\(encodedPathSegment(String(contactID)))/admin", body: payload)
+    }
+
+    func setUserBlock(userID: String, block: Bool) async throws {
+        struct BlockRequest: Encodable, Sendable { let block: Bool }
+        let payload = try JSONEncoder().encode(BlockRequest(block: block))
+        let _: BackendMutationResult = try await request("POST", path: "/v1/users/\(encodedPathSegment(userID))/block", body: payload)
+    }
     private func get<Value: Decodable & Sendable>(_ path: String) async throws -> Value {
         try await request("GET", path: path, body: nil)
     }
@@ -659,6 +796,10 @@ private struct SendTextRequest: Encodable, Sendable {
     let replyToMessageID: String?
 }
 
+private struct TypingRequest: Encodable, Sendable {
+    let typing: Bool
+}
+
 private struct DraftRequest: Encodable, Sendable {
     let body: String
 }
@@ -677,6 +818,16 @@ private struct ReactionRequest: Encodable, Sendable {
     let emoji: String
 }
 
+
+private struct EditMessageRequest: Encodable, Sendable {
+    let threadID: String
+    let text: String
+}
+
+private struct UnsendMessageRequest: Encodable, Sendable {
+    let threadID: String
+    let scope: String
+}
 private struct HistoryRequest: Encodable, Sendable {
     let beforeMessageID: String
 }
