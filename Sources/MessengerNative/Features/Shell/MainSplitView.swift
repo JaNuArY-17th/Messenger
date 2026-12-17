@@ -4,7 +4,7 @@ import AppKit
 struct MainSplitView: View {
     private static let panelAnimation: Animation = .spring(response: 0.28, dampingFraction: 0.88)
 
-    @Bindable var store: MessengerStore
+    @Bindable var store: WorkspaceStore
     @Binding var appearanceColorScheme: String
     @Binding var liquidGlassEnabled: Bool
     @AppStorage("messenger.navigationRailExpanded") private var isNavRailExpanded = true
@@ -14,12 +14,13 @@ struct MainSplitView: View {
     @State private var isPanelAnimating = false
     @State private var panelAnimationTask: Task<Void, Never>?
     @State private var isSettingsPresented = false
+    @State private var connectingProvider: MessagingProviderID?
     @State private var actionMenu = AppActionMenuController()
 
     var body: some View {
         ZStack {
-            if store.authState != .ready {
-                NativeAuthView(store: store)
+            if !store.hasConnectedAccount {
+                store.authenticationView()
                     .transition(.opacity)
             } else {
                 ZStack {
@@ -47,7 +48,8 @@ struct MainSplitView: View {
                                 },
                                 onOpenSettings: {
                                     isSettingsPresented = true
-                                }
+                                },
+                                onConnectProvider: { connectingProvider = $0 }
                             )
 
                             Color.clear
@@ -62,12 +64,18 @@ struct MainSplitView: View {
                                         Button { store.dismissE2EEPinChallenge() } label: { Image(systemName: "xmark") }
                                     }.font(.caption).padding(10)
                                 }
+                                if store.route == .unified {
+                                    UnifiedInboxView(store: store, onCollapseChatList: {
+                                        animatePanelChange { isChatListCollapsed = true }
+                                    })
+                                } else {
                                 SidebarView(store: store, onCollapseChatList: {
                                     animatePanelChange {
                                         isChatListCollapsed = true
                                     }
                                 })
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                }
                                 }
 
 
@@ -102,6 +110,7 @@ struct MainSplitView: View {
                                             }
                                         }
                                     )
+                                    .id(store.selectedConversationID)
                                 } else {
                                     emptyDetailState
                                 }
@@ -151,6 +160,17 @@ struct MainSplitView: View {
                 .transition(.opacity)
             }
         }
+        .sheet(item: $connectingProvider) { provider in
+            if let view = store.authenticationView(for: provider) {
+                view.frame(minWidth: 560, minHeight: 440)
+            }
+        }
+        .onChange(of: store.connectedProviders) { _, connected in
+            store.reconcileConnectedProviders()
+            if let connectingProvider, connected.contains(connectingProvider) {
+                self.connectingProvider = nil
+            }
+        }
         .overlay {
             if let inspectingMessage = store.inspectingReactionsForMessage {
                 ReactionDetailsModal(store: store, message: inspectingMessage)
@@ -192,8 +212,14 @@ struct MainSplitView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 HStack(spacing: 6) {
-                    MessengerBubbleLogo(size: 18)
-                    Text(store.authState == .loading ? "Connecting to Messenger" : store.authState == .ready ? "Messenger" : "Messenger Sign-in")
+                    if case .provider(let provider) = store.route {
+                        ProviderMark(provider: provider, size: 18)
+                    } else {
+                        Image(systemName: "tray.full")
+                            .font(.system(size: 16))
+                    }
+                    Text(store.route == .unified
+                         ? store.l10n.text("Inbox chung", "Unified inbox") : store.activeProviderTitle)
                         .font(.googleSans(size: 13.5, weight: .semibold))
                 }
                 .accessibilityElement(children: .combine)
@@ -251,7 +277,7 @@ struct MainSplitView: View {
                             store.showRestoreSheet = false
                         }
 
-                    RestoreMessagesSheet(store: store)
+                    store.restoreView()
                         .fixedSize()
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .shadow(color: .black.opacity(0.32), radius: 22, y: 10)
@@ -261,6 +287,41 @@ struct MainSplitView: View {
             }
         }
         .animation(.easeInOut(duration: 0.16), value: store.showRestoreSheet)
+        .overlay {
+            if let message = store.forwardingMessage {
+                ZStack {
+                    Color.black.opacity(0.42).ignoresSafeArea()
+                    ForwardMessageView(store: store, message: message) { store.forwardingMessage = nil }
+                }
+            }
+        }
+        .overlay {
+            if let message = store.pendingUnsendMessage {
+                ZStack {
+                    Color.black.opacity(0.42).ignoresSafeArea()
+                        .onTapGesture { store.pendingUnsendMessage = nil }
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text(store.l10n.unsendConfirmTitle).font(.googleSans(size: 19, weight: .bold))
+                        Text(store.l10n.unsendConfirmBody).foregroundStyle(.secondary)
+                        HStack {
+                            Spacer()
+                            Button(store.l10n.cancel) { store.pendingUnsendMessage = nil }
+                                .buttonStyle(.plain)
+                                .keyboardShortcut(.cancelAction)
+                            Button(store.l10n.unsend) {
+                                store.pendingUnsendMessage = nil
+                                store.unsendMessage(message)
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.red)
+                        }
+                    }
+                    .padding(20)
+                    .frame(width: 340)
+                    .liquidGlassSurface(cornerRadius: 14)
+                }
+            }
+        }
         .overlay {
             AppActionMenuLayer(controller: actionMenu)
         }

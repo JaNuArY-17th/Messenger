@@ -1,0 +1,25 @@
+package app
+
+import (
+	"bytes"
+	"messenger-native/backend/internal/provider"
+	"testing"
+)
+
+func TestDefaultProvider(t *testing.T) {
+	c, err := ParseConfig([]string{"-socket", "s", "-database", "d"}, &bytes.Buffer{})
+	if err != nil || c.Provider != provider.Messenger {
+		t.Fatalf("%+v %v", c, err)
+	}
+}
+func TestUnsupportedProviderBeforeOpeningDatabase(t *testing.T) {
+	if Run([]string{"-provider", "instagram", "-socket", "/nonexistent/s", "-database", "/nonexistent/d"}) != 2 {
+		t.Fatal("expected unsupported provider")
+	}
+}
+func TestCookieImportConfig(t *testing.T) {
+	c, err := ParseConfig([]string{"cookie-import", "--login"}, &bytes.Buffer{})
+	if err != nil || len(c.CookieImport) != 2 || c.Provider != provider.Messenger {
+		t.Fatalf("%+v %v", c, err)
+	}
+}

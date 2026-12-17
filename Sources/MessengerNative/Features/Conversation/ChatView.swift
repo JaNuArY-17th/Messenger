@@ -1,0 +1,197 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ChatView: View {
+    @Bindable var store: WorkspaceStore
+    var isChatListCollapsed: Bool = false
+    var stabilizedMaxBubbleWidth: CGFloat? = nil
+    var isPanelAnimating: Bool = false
+    var onExpandChatList: (() -> Void)? = nil
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @State private var isDropTargeted = false
+    private var theme: ConversationTheme? {
+        store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader?.theme : nil
+    }
+    private var accent: Color {
+        theme?.color(theme?.controls) ?? theme?.color(theme?.outgoing) ?? store.accentTheme.color
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            chatHeader
+
+            MessageListView(
+                store: store,
+                stabilizedMaxBubbleWidth: stabilizedMaxBubbleWidth,
+                isPanelAnimating: isPanelAnimating
+            )
+
+            ComposerView(store: store)
+        }
+        .background {
+            ZStack {
+                chatBackdrop
+                if let url = theme?.wallpaperURL { ConversationWallpaper(url: url) }
+                else if let color = theme?.color(theme?.background) { color }
+            }
+        }
+        .overlay {
+            if isDropTargeted {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(liquidGlassEnabled ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color(nsColor: .controlBackgroundColor)))
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(accent.opacity(0.10))
+                    if liquidGlassEnabled {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(accent.opacity(0.85), style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                    }
+
+                    VStack(spacing: 10) {
+                        SolarIcon(name: .fileSend, size: 30)
+                            .foregroundStyle(accent)
+                        Text(store.l10n.dropFileToSend)
+                            .font(.googleSans(size: 15, weight: .semibold))
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 18)
+                    .liquidGlassSurface(cornerRadius: 14, tint: accent, shadowRadius: 16, shadowY: 8)
+                }
+                .padding(14)
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.16), value: isDropTargeted)
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            for provider in providers {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url else { return }
+                    Task { @MainActor in
+                        store.sendFile(at: url)
+                    }
+                }
+            }
+            return true
+        }
+    }
+
+    // Chat backgrounds follow the app's system appearance for every conversation.
+    // Note: MainSplitView already applies .frostedSquircleSurface() on the outer container,
+    // so avoid stacking a second .ultraThinMaterial layer here during panel animations.
+    @ViewBuilder
+    private var chatBackdrop: some View {
+        if liquidGlassEnabled {
+            ZStack {
+                Rectangle().fill(Color.primary.opacity(colorScheme == .dark ? 0.04 : 0.02))
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(colorScheme == .dark ? 0.06 : 0.22),
+                        Color.clear
+                    ],
+                    startPoint: .top,
+                    endPoint: .center
+                )
+            }
+        } else {
+            Color(nsColor: .controlBackgroundColor)
+        }
+    }
+
+    // MARK: - Web-Matched Liquid Glass Chat Header
+
+    private var chatHeader: some View {
+        HStack(spacing: 11) {
+            if isChatListCollapsed, let onExpandChatList {
+                Button(action: onExpandChatList) {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(theme?.color(theme?.title) ?? .primary)
+                        .frame(width: 34, height: 34)
+                        .background(
+                            Color.primary.opacity(colorScheme == .dark ? 0.13 : 0.08),
+                            in: Circle()
+                        )
+                        .overlay {
+                            if liquidGlassEnabled {
+                                Circle()
+                                    .fill(.ultraThinMaterial)
+                                    .opacity(0.28)
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .help("Show chat list")
+                .accessibilityLabel("Show chat list")
+                .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+
+            let matchedHeader = store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader : nil
+            if matchedHeader == nil && store.activeThread == nil {
+                SkeletonCircle(size: 34)
+                SkeletonBone(width: 132, height: 14, cornerRadius: 6)
+            } else {
+            let title = matchedHeader?.title ?? store.activeThread?.title ?? store.activeHeader?.title ?? store.activeProviderTitle
+            let avatar = matchedHeader?.avatarURL ?? store.activeThread?.avatarURL ?? store.activeHeader?.avatarURL
+
+            CachedAvatarView(urlString: avatar, title: title, size: 34)
+
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(title)
+                    .font(.googleSans(size: 14.5, weight: .semibold))
+                    .foregroundStyle(theme?.color(theme?.title) ?? .primary)
+                    .lineLimit(1)
+
+                if store.isOtherTyping {
+                    Text(store.l10n.typingIndicator)
+                        .font(.googleSans(size: 11, weight: .semibold))
+                        .foregroundStyle(accent)
+                } else if let subtitle = matchedHeader?.subtitle,
+                          !subtitle.isEmpty,
+                          subtitle != "End-to-end encrypted" {
+                    Text(subtitle)
+                        .font(.googleSans(size: 11))
+                        .foregroundStyle(theme?.color(theme?.subtitle) ?? .secondary)
+                }
+            }
+            }
+
+            Spacer()
+
+            HStack(spacing: 6) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        store.showThreadInfo.toggle()
+                    }
+                } label: {
+                    SolarIcon(name: .infoCircle, size: 16)
+                        .foregroundStyle(store.showThreadInfo ? .primary : accent)
+                        .frame(width: 30, height: 30)
+                        .background {
+                            if store.showThreadInfo {
+                                Circle().fill(Color.primary.opacity(0.14))
+                            }
+                        }
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help(store.l10n.threadInfoHelp)
+                .accessibilityLabel(store.l10n.threadInfoHelp)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background {
+            if let color = theme?.color(theme?.header) { color }
+            else if liquidGlassEnabled { Rectangle().fill(.ultraThinMaterial) }
+        }
+        .overlay(alignment: .bottom) {
+            if liquidGlassEnabled {
+                Rectangle()
+                    .fill(Color.white.opacity(0.08))
+                    .frame(height: 0.5)
+            }
+        }
+    }
+
+}

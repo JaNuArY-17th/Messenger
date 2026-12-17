@@ -253,7 +253,7 @@ final class StoreAndLocalizationTests: XCTestCase {
         XCTAssertEqual([0.5, 2, 4, 10].map { ChatScrollCoordinator.seconds(pages: CGFloat($0)) }, [0.18, 0.24, 0.3, 0.36])
         let scroll = ChatScrollCoordinator()
         scroll.phase = .jumpingToLatest
-        scroll.userScroll(500, 1300, store: MessengerStore())
+        scroll.userScroll(500, 1300, store: WorkspaceStore())
         XCTAssertFalse(scroll.following)
         scroll.reset()
         XCTAssertTrue(scroll.following)

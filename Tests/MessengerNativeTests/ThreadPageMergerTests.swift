@@ -2,6 +2,19 @@ import XCTest
 @testable import MessengerNative
 
 final class ThreadPageMergerTests: XCTestCase {
+    func testSidebarKeepsEarliestPinFirstAndSortsRemainingByActivity() {
+        func item(_ id: String, _ timestamp: Int64) -> ThreadItem {
+            ThreadItem(id: id, href: "/t/\(id)/", title: id, snippet: "", timestampText: "", lastActivityTimestampMs: timestamp)
+        }
+        let threads = [item("new", 30), item("second", 40), item("old", 10), item("first", 20)]
+        XCTAssertEqual(ThreadPageMerger.sidebarOrder(threads, pinnedIDs: ["first", "second"]).map(\.id),
+                       ["first", "second", "new", "old"])
+        XCTAssertEqual(ThreadPageMerger.sidebarOrder(threads, pinnedIDs: ["second"]).map(\.id),
+                       ["second", "new", "first", "old"])
+        XCTAssertEqual(ThreadPageMerger.sidebarOrder(threads, pinnedIDs: ["missing", "first", "first"]).map(\.id),
+                       ["first", "second", "new", "old"])
+    }
+
     func testAppendsOnlyNewIDsAndPreservesPageOrder() {
         let existing = [thread("thread-2", title: "Existing")]
         let page = [

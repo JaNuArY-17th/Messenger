@@ -13,4 +13,5 @@ __pycache__/
 *.py[cod]
 
 key.md
-docs
+docs/*
+!docs/architecture.md

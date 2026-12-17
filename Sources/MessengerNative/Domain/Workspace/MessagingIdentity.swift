@@ -1,0 +1,58 @@
+import Foundation
+
+enum MessagingProviderID: String, CaseIterable, Codable, Sendable, Identifiable {
+    case messenger, instagram, zalo
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .messenger: "Messenger"
+        case .instagram: "Instagram"
+        case .zalo: "Zalo"
+        }
+    }
+}
+
+struct MessagingAccountID: Hashable, Codable, Sendable {
+    let provider: MessagingProviderID
+    let value: String
+}
+
+struct WorkspaceConversationID: Hashable, Codable, Sendable {
+    let account: MessagingAccountID
+    let value: String
+}
+
+struct WorkspaceConversation: Identifiable, Hashable, Sendable {
+    let id: WorkspaceConversationID
+    let conversation: Conversation
+}
+
+enum WorkspaceRoute: Equatable {
+    case unified
+    case provider(MessagingProviderID)
+}
+
+enum SidebarAction {
+    case read, mute(Bool), archive, delete, block(Bool), profile
+}
+
+struct WorkspaceInbox {
+    static func sorted(_ conversations: [WorkspaceConversation], query: String = "", unreadOnly: Bool = false) -> [WorkspaceConversation] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return conversations.filter {
+            (!unreadOnly || $0.conversation.isUnread) &&
+            (query.isEmpty || $0.conversation.title.localizedCaseInsensitiveContains(query) ||
+             $0.conversation.snippet.localizedCaseInsensitiveContains(query))
+        }.sorted {
+            let lhs = $0.conversation.lastActivityTimestampMs ?? 0
+            let rhs = $1.conversation.lastActivityTimestampMs ?? 0
+            if lhs != rhs { return lhs > rhs }
+            if $0.id.account.provider != $1.id.account.provider {
+                return $0.id.account.provider.rawValue < $1.id.account.provider.rawValue
+            }
+            if $0.id.account.value != $1.id.account.value { return $0.id.account.value < $1.id.account.value }
+            return $0.id.value < $1.id.value
+        }
+    }
+}

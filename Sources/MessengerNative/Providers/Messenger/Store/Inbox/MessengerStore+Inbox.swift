@@ -1,0 +1,800 @@
+import AppKit
+import Foundation
+import OSLog
+import SwiftUI
+
+extension MessengerStore {
+    func notifyNewUnread(_ candidates: [Conversation]) {
+        guard notificationsEnabled else { return }
+        for thread in candidates {
+            if thread.id != selectedThreadID || !NSApp.isActive {
+                NotificationManager.shared.notifyIncomingMessage(
+                    threadTitle: thread.title,
+                    body: thread.snippet,
+                    threadId: thread.id,
+                    accountID: BackendProcess.shared.activeAccountID
+                )
+            }
+        }
+    }
+
+    func updateUnreadCount(titleCount: Int?) {
+        let total = titleCount ?? threads.lazy.filter(\.isUnread).count
+        unreadTotalCount = total
+        NotificationManager.shared.updateDockBadge(unreadCount: total)
+    }
+
+    func cacheUnifiedInboxIfNeeded() {
+        guard selectedFolder == .chats, !showUnreadOnly,
+              let account = BackendProcess.shared.activeAccountID else { return }
+        inboxService.unifiedInboxAccountID = account
+        inboxService.unifiedInboxThreads = threads
+    }
+
+    // MARK: - Inbox loading
+
+    func loadNativeThreads(socketPath: String) async throws {
+        let folder = selectedFolder
+        if threads.isEmpty {
+            isLoadingThreads = true
+        }
+        defer { isLoadingThreads = false }
+        let page = try await BackendAPIClient(socketPath: socketPath).threadPage(folder: folder)
+        let pinIDs = pinnedThreadIDs
+        var pinnedRows: [BackendThread] = []
+        let api = BackendAPIClient(socketPath: socketPath)
+        for start in stride(from: 0, to: pinIDs.count, by: 200) {
+            let batch = Array(pinIDs[start..<min(start + 200, pinIDs.count)])
+            if let rows = try? await api.threads(folder: folder, ids: batch) {
+                pinnedRows.append(contentsOf: rows)
+            }
+        }
+        guard selectedFolder == folder, nativeBackendSocketPath == socketPath else { return }
+        let pageIDs = Set(page.threads.map(\.id))
+        let combinedRows = page.threads + pinnedRows.filter { !pageIDs.contains($0.id) }
+        var existing: [Conversation] = []
+        var generation: UInt64 = 0
+        var merge: ThreadPageMergeResult?
+        for _ in 0..<3 {
+            generation = threadGeneration
+            let existingSnapshot = threads
+            existing = existingSnapshot
+            let retainExistingPages = threadPageFolder == folder
+            let candidate = await Task.detached(priority: .userInitiated) {
+                ThreadPageMerger.replacingFirstPage(combinedRows, in: existingSnapshot, retainExistingPages: retainExistingPages)
+            }.value
+            guard selectedFolder == folder, nativeBackendSocketPath == socketPath else { return }
+            if threadGeneration == generation {
+                merge = candidate
+                break
+            }
+        }
+        guard threadGeneration == generation, let merge else { return }
+        if !existing.isEmpty { notifyNewUnread(merge.unreadNotificationCandidates.filter { pageIDs.contains($0.id) }) }
+        for row in combinedRows {
+            if let isGroup = row.isGroup {
+                threadIsGroupByID[row.id] = isGroup
+            }
+        }
+        threads = merge.threads
+        cacheUnifiedInboxIfNeeded()
+        threadGeneration &+= 1
+        threadPageFolder = folder
+        threadPageCursor = page.nextCursor
+        hasMoreThreads = page.hasMore
+        updateUnreadCount(titleCount: page.unreadCount)
+        unreadMessageCount = page.unreadMessageCount
+        syncActiveHeaderFromThreads()
+    }
+
+    func syncActiveHeaderFromThreads() {
+        guard let tid = selectedThreadID ?? activeHeader?.threadId,
+              let thread = threads.first(where: { $0.id == tid }) else { return }
+        let updated = ActiveThreadHeader(
+            threadId: thread.id,
+            href: thread.href,
+            title: thread.title.isEmpty ? (activeHeader?.title ?? "") : thread.title,
+            subtitle: activeHeader?.subtitle ?? "",
+            avatarURL: thread.avatarURL ?? activeHeader?.avatarURL,
+            isGroup: threadIsGroupByID[thread.id] ?? activeHeader?.isGroup,
+            isE2EE: thread.isE2EE,
+            theme: activeHeader?.threadId == thread.id ? activeHeader?.theme : nil
+        )
+        if activeHeader != updated {
+            activeHeader = updated
+        }
+    }
+
+    func loadMoreNativeThreads() {
+        guard !isLoadingMoreThreads,
+              let socketPath = nativeBackendSocketPath else { return }
+        if !hasMoreThreads || threadPageCursor == nil {
+            let folder = selectedFolder
+            let generation = threadGeneration
+            isLoadingMoreThreads = true
+            Task { [weak self] in
+                guard let self else { return }
+                defer { self.isLoadingMoreThreads = false }
+                do {
+                    let result = try await BackendAPIClient(socketPath: socketPath).fetchMoreRemoteThreads()
+                    guard self.nativeBackendSocketPath == socketPath,
+                          self.selectedFolder == folder,
+                          self.threadGeneration == generation else { return }
+                    if result.threadsFetched > 0 {
+                        try await self.loadNativeThreads(socketPath: socketPath)
+                    } else {
+                        self.hasMoreThreads = result.hasMore
+                    }
+                } catch {
+                    self.fileSendErrorMessage = error.localizedDescription
+                }
+            }
+            return
+        }
+        guard let cursor = threadPageCursor else { return }
+        let folder = selectedFolder
+        let generation = threadGeneration
+        isLoadingMoreThreads = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.isLoadingMoreThreads = false }
+            do {
+                let page = try await BackendAPIClient(socketPath: socketPath).threadPage(folder: folder, cursor: cursor)
+                guard self.nativeBackendSocketPath == socketPath,
+                      self.selectedFolder == folder,
+                      self.threadGeneration == generation else { return }
+                let existing = self.threads
+                let appended = await Task.detached(priority: .userInitiated) {
+                    ThreadPageMerger.appending(page.threads, to: existing)
+                }.value
+                guard self.nativeBackendSocketPath == socketPath,
+                      self.selectedFolder == folder,
+                      self.threadGeneration == generation else { return }
+                for row in page.threads {
+                    if let isGroup = row.isGroup {
+                        self.threadIsGroupByID[row.id] = isGroup
+                    }
+                }
+                self.threads.append(contentsOf: appended)
+                self.cacheUnifiedInboxIfNeeded()
+                self.threadGeneration &+= 1
+                self.threadPageCursor = page.nextCursor
+                self.hasMoreThreads = page.hasMore
+                self.updateUnreadCount(titleCount: page.unreadCount)
+                self.unreadMessageCount = page.unreadMessageCount
+                self.syncActiveHeaderFromThreads()
+            } catch {
+                self.fileSendErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    public func selectThreadByIndex(_ index: Int) {
+        let list = filteredThreads
+        guard index >= 0 && index < list.count else { return }
+        selectThread(list[index])
+    }
+
+    public func selectRemoteSearchResult(_ result: RemoteSearchResult) {
+        searchQuery = ""
+        remoteSearchResults = []
+        replyingToMessage = nil
+        composerFocusTrigger += 1
+        if let threadID = result.nativeThreadID,
+           let thread = threads.first(where: { $0.id == threadID }) {
+            selectThread(thread)
+            return
+        }
+        fileSendErrorMessage = "This search result cannot be opened because it has no native thread identifier."
+    }
+
+    public func switchFolder(_ folder: InboxFolder) {
+        selectedFolder = folder
+        threads = []
+        threadGeneration &+= 1
+        threadPageFolder = folder
+        threadPageCursor = nil
+        hasMoreThreads = false
+        pendingThreadSwitchID = nil
+        pendingThreadSwitchAt = nil
+        guard let socketPath = nativeBackendSocketPath else { return }
+        Task { [weak self] in
+            do {
+                try await self?.loadNativeThreads(socketPath: socketPath)
+            } catch {
+                self?.fileSendErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func setUnreadFilter(_ enabled: Bool) {
+        guard showUnreadOnly != enabled else { return }
+        showUnreadOnly = enabled
+        threads = []
+        threadGeneration &+= 1
+        threadPageFolder = selectedFolder
+        threadPageCursor = nil
+        hasMoreThreads = false
+        guard let socketPath = nativeBackendSocketPath else { return }
+        Task { [weak self] in
+            do {
+                try await self?.loadNativeThreads(socketPath: socketPath)
+            } catch {
+                self?.fileSendErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    public func loadThreadParticipants() {
+        guard activeThreadIsGroup,
+              let tid = selectedThreadID ?? activeHeader?.threadId,
+              let socketPath = nativeBackendSocketPath else {
+            threadParticipants = []
+            return
+        }
+        isThreadParticipantsLoading = true
+        Task { [weak self] in
+            defer { Task { @MainActor in self?.isThreadParticipantsLoading = false } }
+            do {
+                let rows = try await BackendAPIClient(socketPath: socketPath).listParticipants(threadID: tid)
+                await MainActor.run {
+                    guard let self, (self.selectedThreadID ?? self.activeHeader?.threadId) == tid else { return }
+                    self.threadParticipants = rows
+                }
+            } catch {
+                // Best-effort load; keep any previously shown list.
+            }
+        }
+    }
+
+    public func searchThreadParticipantsToAdd(_ query: String) {
+        participantSearchQuery = query
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard activeThreadIsGroup, trimmed.count >= 2, let socketPath = nativeBackendSocketPath else {
+            participantSearchResults = []
+            return
+        }
+        Task { [weak self] in
+            do {
+                let rows = try await BackendAPIClient(socketPath: socketPath).searchUsers(trimmed)
+                await MainActor.run {
+                    guard let self, self.participantSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
+                    self.participantSearchResults = rows.enumerated().map { index, row in
+                        RemoteSearchResult(index: index, title: row.title, avatarURL: row.avatarURL, nativeUserID: row.userID)
+                    }
+                }
+            } catch {
+                await MainActor.run { self?.participantSearchResults = [] }
+            }
+        }
+    }
+
+    public func addThreadParticipant(_ contactID: String) {
+        guard activeThreadIsGroup,
+              let tid = selectedThreadID ?? activeHeader?.threadId,
+              let socketPath = nativeBackendSocketPath,
+              let numericID = Int64(contactID),
+              !isThreadActionRunning else { return }
+        isThreadActionRunning = true
+        participantActionErrorMessage = nil
+        Task { [weak self] in
+            defer { Task { @MainActor in self?.isThreadActionRunning = false } }
+            do {
+                try await BackendAPIClient(socketPath: socketPath).addParticipants(threadID: tid, contactIDs: [numericID])
+                await MainActor.run {
+                    self?.participantSearchQuery = ""
+                    self?.participantSearchResults = []
+                    // Membership becomes authoritative through sync events
+                    // (LSAddParticipantIdToGroupThread); reload in case the
+                    // task response already carried the delta.
+                    self?.loadThreadParticipants()
+                }
+            } catch {
+                await MainActor.run { self?.participantActionErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    public func removeThreadParticipant(_ contactID: String) {
+        guard activeThreadIsGroup,
+              let tid = selectedThreadID ?? activeHeader?.threadId,
+              let socketPath = nativeBackendSocketPath,
+              let numericID = Int64(contactID),
+              !isThreadActionRunning else { return }
+        isThreadActionRunning = true
+        participantActionErrorMessage = nil
+        let removedLocally = threadParticipants.filter { $0.contactID != contactID }
+        Task { [weak self] in
+            defer { Task { @MainActor in self?.isThreadActionRunning = false } }
+            do {
+                try await BackendAPIClient(socketPath: socketPath).removeParticipant(threadID: tid, contactID: numericID)
+                await MainActor.run {
+                    guard let self else { return }
+                    // Optimistic removal; the LSRemoveParticipantFromThread sync
+                    // event is the authoritative correction (persisted since §16).
+                    if (self.selectedThreadID ?? self.activeHeader?.threadId) == tid {
+                        self.threadParticipants = removedLocally
+                    }
+                }
+            } catch {
+                await MainActor.run { self?.participantActionErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    public func updateThreadParticipantAdmin(_ contactID: String, isAdmin: Bool) {
+        guard activeThreadIsGroup,
+              let tid = selectedThreadID ?? activeHeader?.threadId,
+              let socketPath = nativeBackendSocketPath,
+              let numericID = Int64(contactID),
+              !isThreadActionRunning else { return }
+        isThreadActionRunning = true
+        participantActionErrorMessage = nil
+        Task { [weak self] in
+            defer { Task { @MainActor in self?.isThreadActionRunning = false } }
+            do {
+                try await BackendAPIClient(socketPath: socketPath).updateParticipantAdmin(threadID: tid, contactID: numericID, isAdmin: isAdmin)
+                await MainActor.run {
+                    guard let self else { return }
+                    // Optimistic flag; LSUpdateThreadParticipantAdminStatus sync
+                    // events correct the local state authoritatively.
+                    if (self.selectedThreadID ?? self.activeHeader?.threadId) == tid {
+                        self.threadParticipants = self.threadParticipants.map { participant in
+                            guard participant.contactID == contactID else { return participant }
+                            return ThreadParticipant(contactID: participant.contactID, name: participant.name, nickname: participant.nickname, avatarURL: participant.avatarURL, isAdmin: isAdmin, isSelf: participant.isSelf)
+                        }
+                    }
+                }
+            } catch {
+                await MainActor.run { self?.participantActionErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    public var activeThreadIsGroup: Bool {
+        guard let tid = selectedThreadID ?? activeHeader?.threadId else { return false }
+        return threadIsGroupByID[tid] ?? activeHeader?.isGroup ?? false
+    }
+
+
+    public func renameActiveThread(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let tid = selectedThreadID ?? activeHeader?.threadId,
+              let socketPath = nativeBackendSocketPath,
+              !isThreadActionRunning else { return }
+        isThreadActionRunning = true
+        threadActionErrorMessage = nil
+        Task { [weak self] in
+            defer { Task { @MainActor in self?.isThreadActionRunning = false } }
+            do {
+                try await BackendAPIClient(socketPath: socketPath).renameThread(threadID: tid, name: trimmed)
+                try? await self?.loadNativeThreads(socketPath: socketPath)
+            } catch {
+                await MainActor.run { self?.threadActionErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    public func archiveActiveThread() {
+        guard let tid = selectedThreadID ?? activeHeader?.threadId,
+              let socketPath = nativeBackendSocketPath,
+              !isThreadActionRunning else { return }
+        isThreadActionRunning = true
+        threadActionErrorMessage = nil
+        Task { [weak self] in
+            defer { Task { @MainActor in self?.isThreadActionRunning = false } }
+            do {
+                try await BackendAPIClient(socketPath: socketPath).archiveThread(threadID: tid, removeType: 1)
+                try? await self?.loadNativeThreads(socketPath: socketPath)
+            } catch {
+                await MainActor.run { self?.threadActionErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    public func acceptActiveMessageRequest() {
+        guard let tid = selectedThreadID ?? activeHeader?.threadId,
+              let socketPath = nativeBackendSocketPath,
+              !isThreadActionRunning else { return }
+        isThreadActionRunning = true
+        threadActionErrorMessage = nil
+        Task { [weak self] in
+            defer { Task { @MainActor in self?.isThreadActionRunning = false } }
+            do {
+                try await BackendAPIClient(socketPath: socketPath).acceptMessageRequest(threadID: tid)
+                try? await self?.loadNativeThreads(socketPath: socketPath)
+            } catch {
+                await MainActor.run { self?.threadActionErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    /// Messenger polls are group-only (pinned mautrix-meta ROADMAP.md);
+    /// the composer poll button is gated on this.
+    public var canCreatePollInActiveThread: Bool {
+        guard let tid = selectedThreadID ?? activeHeader?.threadId else { return false }
+        return threadIsGroupByID[tid] ?? activeHeader?.isGroup ?? false
+    }
+
+
+    public func submitPoll(question: String, options: [String]) {
+        let trimmedQuestion = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedOptions = options.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard !trimmedQuestion.isEmpty, trimmedOptions.count >= 2,
+              trimmedOptions.allSatisfy({ !$0.isEmpty }),
+              let tid = selectedThreadID ?? activeHeader?.threadId,
+              let socketPath = nativeBackendSocketPath else { return }
+        guard !isPollSending else { return }
+        isPollSending = true
+        pollSendErrorMessage = nil
+        let accountID = BackendProcess.shared.activeAccountID
+        Task { [weak self] in
+            defer { Task { @MainActor in self?.isPollSending = false } }
+            do {
+                let api = BackendAPIClient(socketPath: socketPath)
+                try await api.createPoll(threadID: tid, question: trimmedQuestion, options: trimmedOptions)
+                guard BackendProcess.shared.activeAccountID == accountID else { return }
+                // The poll itself arrives through sync events; reload the
+                // thread once so the UI picks it up if sync is already ahead.
+                if self?.selectedThreadID == tid {
+                    try? await self?.loadNativeMessages(threadID: tid, socketPath: socketPath)
+                }
+            } catch {
+                guard BackendProcess.shared.activeAccountID == accountID else { return }
+                await MainActor.run { self?.pollSendErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    public func voteOnPoll(_ message: Message, option: PollOptionContent) {
+        guard let tid = selectedThreadID ?? activeHeader?.threadId,
+              let poll = message.poll,
+              let socketPath = nativeBackendSocketPath else { return }
+        // Messenger sends the full selection set; tapping an option votes
+        // for exactly it (UpdatePollTask.SelectedOptions replaces the prior).
+        let selections: [Int64] = [option.optionID]
+        let api = BackendAPIClient(socketPath: socketPath)
+        Task { [weak self] in
+            do {
+                try await api.votePoll(pollID: poll.pollID, optionIDs: selections)
+                await MainActor.run {
+                    guard var list = self?.messagesByThread[tid] else { return }
+                    if let idx = list.firstIndex(where: { $0.id == message.id }),
+                       let existing = list[idx].poll {
+                        let updatedOptions = existing.options.map { opt -> PollOptionContent in
+                            if opt.optionID == option.optionID {
+                                return PollOptionContent(optionID: opt.optionID, text: opt.text,
+                                                         voteCount: opt.voteCount + (opt.voted ? -1 : 1), voted: true)
+                            }
+                            return PollOptionContent(optionID: opt.optionID, text: opt.text,
+                                                     voteCount: max(0, opt.voteCount - (opt.voted ? 1 : 0)), voted: false)
+                        }
+                        list[idx] = Message(
+                            id: list[idx].id, senderName: list[idx].senderName,
+                            senderID: list[idx].senderID, senderAvatarURL: list[idx].senderAvatarURL,
+                            isOutgoing: list[idx].isOutgoing, text: list[idx].text,
+                            timestampText: list[idx].timestampText, timestampMs: list[idx].timestampMs,
+                            offlineThreadingID: list[idx].offlineThreadingID, sectionTimestamp: list[idx].sectionTimestamp,
+                            attachments: list[idx].attachments, reactions: list[idx].reactions,
+                            replyTo: list[idx].replyTo, deliveryStatus: list[idx].deliveryStatus,
+                            seenByAvatars: list[idx].seenByAvatars, readReceipts: list[idx].readReceipts,
+                            dataSource: list[idx].dataSource, isOptimistic: list[idx].isOptimistic,
+                            isEdited: list[idx].isEdited,
+                            isPinned: list[idx].isPinned, canForward: list[idx].canForward,
+                            poll: PollContent(pollID: existing.pollID, question: existing.question, options: updatedOptions))
+                        self?.setMessages(list, for: tid)
+                    }
+                }
+            } catch {
+                await MainActor.run { self?.pollSendErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    public func toggleMuteActiveThread() {
+        guard let tid = selectedThreadID ?? activeHeader?.threadId else { return }
+        if let socketPath = nativeBackendSocketPath,
+           let thread = threads.first(where: { $0.id == tid }) {
+            Task { [weak self] in
+                do {
+                    let api = BackendAPIClient(socketPath: socketPath)
+                    try await api.setMuted(threadID: tid, muted: !thread.isMuted)
+                    try await self?.loadNativeThreads(socketPath: socketPath)
+                } catch {
+                    self?.fileSendErrorMessage = error.localizedDescription
+                }
+            }
+            return
+        }
+        fileSendErrorMessage = "The local Messenger backend is not connected."
+    }
+
+    public func sendQuickReaction() {
+        guard let threadID = selectedThreadID ?? activeHeader?.threadId else { return }
+        if let socketPath = nativeBackendSocketPath {
+            Task { [weak self] in
+                do {
+                    let api = BackendAPIClient(socketPath: socketPath)
+                    try await api.quickReact(threadID: threadID)
+                    try await self?.loadNativeMessages(threadID: threadID, socketPath: socketPath)
+                } catch {
+                    self?.fileSendErrorMessage = error.localizedDescription
+                }
+            }
+            return
+        }
+        fileSendErrorMessage = "The local Messenger backend is not connected."
+    }
+
+    public func forceSync() {
+        guard let socketPath = nativeBackendSocketPath else {
+            fileSendErrorMessage = "The local Messenger backend is not connected."
+            return
+        }
+        Task { [weak self] in
+            do {
+                try await BackendAPIClient(socketPath: socketPath).forceSync()
+                self?.refreshThreadBackfillSettings()
+                try await self?.loadNativeThreads(socketPath: socketPath)
+                if let threadID = self?.selectedThreadID ?? self?.activeHeader?.threadId {
+                    try await self?.loadNativeMessages(threadID: threadID, socketPath: socketPath)
+                }
+            } catch {
+                self?.fileSendErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    public func refreshThreadBackfillSettings() {
+        guard let socketPath = nativeBackendSocketPath else { return }
+        Task { [weak self] in
+            guard let self,
+                  let snapshot = try? await BackendAPIClient(socketPath: socketPath).threadBackfillSettings() else { return }
+            self.threadBackfillBatchCount = snapshot.batchCount
+            self.threadBackfillDelayMs = snapshot.batchDelayMs
+            self.threadBackfillStatus = snapshot.status
+            self.threadBackfillPagesLoaded = snapshot.regularPagesLoaded + snapshot.e2eePagesLoaded
+        }
+    }
+
+    public func updateThreadBackfillSettings(batchCount: Int, batchDelayMs: Int) {
+        threadBackfillBatchCount = batchCount
+        threadBackfillDelayMs = batchDelayMs
+        guard let socketPath = nativeBackendSocketPath else { return }
+        Task { [weak self] in
+            do {
+                let snapshot = try await BackendAPIClient(socketPath: socketPath).updateThreadBackfillSettings(
+                    batchCount: batchCount,
+                    batchDelayMs: batchDelayMs
+                )
+                self?.threadBackfillBatchCount = snapshot.batchCount
+                self?.threadBackfillDelayMs = snapshot.batchDelayMs
+                self?.threadBackfillStatus = snapshot.status
+                self?.threadBackfillPagesLoaded = snapshot.regularPagesLoaded + snapshot.e2eePagesLoaded
+            } catch {
+                self?.fileSendErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    public func triggerRemoteSearch() {
+        if let socketPath = nativeBackendSocketPath {
+            let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !query.isEmpty else {
+                isSearchingRemote = false
+                remoteSearchResults = []
+                return
+            }
+            isSearchingRemote = true
+            Task { [weak self] in
+                do {
+                    let rows = try await BackendAPIClient(socketPath: socketPath).searchThreads(query)
+                    guard let self, self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == query else { return }
+                    self.isSearchingRemote = false
+                    self.remoteSearchResults = rows.enumerated().map { index, row in
+                        RemoteSearchResult(index: index, title: row.title, avatarURL: row.avatarURL, nativeThreadID: row.threadID)
+                    }
+                } catch {
+                    if let self, self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == query {
+                        self.isSearchingRemote = false
+                        self.remoteSearchResults = []
+                    }
+                }
+            }
+            return
+        }
+        isSearchingRemote = false
+        remoteSearchResults = []
+        fileSendErrorMessage = "The local Messenger backend is not connected."
+    }
+
+    public func openReactionDetails(for message: Message) {
+        guard !message.reactions.isEmpty else { return }
+        inspectingReactionsForMessage = message
+        reactionDetails = reactionDetailsByMessageID[message.id] ?? []
+        isLoadingReactionDetails = false
+    }
+
+    public func closeReactionDetails() {
+        inspectingReactionsForMessage = nil
+        reactionDetails = []
+        isLoadingReactionDetails = false
+    }
+
+    func readHistory() {
+        // Native backend keeps history window in memory; no DOM scrollback lock needed.
+    }
+
+    func jumpToLatest() {
+        latestRevision &+= 1
+    }
+
+    public func retryActiveThreadLoad() {
+        guard let threadID = selectedThreadID ?? activeHeader?.threadId,
+              let socketPath = nativeBackendSocketPath else {
+            forceSync()
+            return
+        }
+        initialHistoryFetchedThreads.remove(threadID)
+        threadLoadState = .recovering(threadID: threadID)
+        Task { [weak self] in
+            do {
+                try await self?.loadNativeMessages(threadID: threadID, socketPath: socketPath)
+            } catch {
+                self?.fileSendErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    public func openNewChat() {
+        isNewChatSearchActive = true
+        newChatSearchQuery = ""
+        newChatSearchResults = []
+        newChatSearchHasCompleted = false
+        newChatGroupMode = false
+        groupDraftSelections = []
+        groupCreateErrorMessage = nil
+        showNewChatSheet = true
+        if nativeBackendSocketPath == nil {
+            newChatSearchHasCompleted = true
+            fileSendErrorMessage = "The local Messenger backend is not connected."
+        }
+    }
+
+    public func searchNewChatRecipients(_ query: String) {
+        newChatSearchQuery = query
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else {
+            newChatSearchResults = []
+            newChatSearchHasCompleted = false
+            if nativeBackendSocketPath == nil {
+                newChatSearchHasCompleted = true
+                fileSendErrorMessage = "The local Messenger backend is not connected."
+            }
+            return
+        }
+        newChatSearchHasCompleted = false
+        if let socketPath = nativeBackendSocketPath {
+            Task { [weak self] in
+                do {
+                    let rows = try await BackendAPIClient(socketPath: socketPath).searchUsers(trimmed)
+                    guard let self, self.newChatSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
+                    self.newChatSearchResults = rows.enumerated().map { index, row in
+                        RemoteSearchResult(index: index, title: row.title, avatarURL: row.avatarURL, nativeUserID: row.userID)
+                    }
+                    self.newChatSearchHasCompleted = true
+                } catch {
+                    self?.newChatSearchResults = []
+                    self?.newChatSearchHasCompleted = true
+                    self?.fileSendErrorMessage = error.localizedDescription
+                }
+            }
+            return
+        }
+        newChatSearchHasCompleted = true
+        fileSendErrorMessage = "The local Messenger backend is not connected."
+    }
+
+    // MARK: - Group creation (CreateGroupTask via POST /v1/groups)
+
+
+    public func clearGroupDraftSelections() {
+        groupDraftSelections = []
+        groupCreateErrorMessage = nil
+    }
+
+    public func toggleNewChatGroupSelection(_ result: RemoteSearchResult) {
+        if let idx = groupDraftSelections.firstIndex(where: { $0.nativeUserID == result.nativeUserID }) {
+            groupDraftSelections.remove(at: idx)
+        } else {
+            groupDraftSelections.append(result)
+        }
+    }
+
+    public func isGroupSelected(_ result: RemoteSearchResult) -> Bool {
+        groupDraftSelections.contains { $0.nativeUserID == result.nativeUserID }
+    }
+
+    public func createGroupFromDraft() {
+        guard !isCreatingGroup, let socketPath = nativeBackendSocketPath else { return }
+        let ids: [Int64] = groupDraftSelections.compactMap { result in
+            guard let raw = result.nativeUserID else { return nil }
+            return Int64(raw)
+        }
+        guard !ids.isEmpty, ids.count == groupDraftSelections.count else {
+            groupCreateErrorMessage = "One or more selected people have no native user ID."
+            return
+        }
+        isCreatingGroup = true
+        groupCreateErrorMessage = nil
+        let accountID = BackendProcess.shared.activeAccountID
+        Task { [weak self] in
+            defer { Task { @MainActor in self?.isCreatingGroup = false } }
+            do {
+                let api = BackendAPIClient(socketPath: socketPath)
+                let threadID = try await api.createGroup(participantIDs: ids)
+                guard BackendProcess.shared.activeAccountID == accountID else { return }
+                try? await self?.loadNativeThreads(socketPath: socketPath)
+                await MainActor.run {
+                    guard let self else { return }
+                    if let thread = self.threads.first(where: { $0.id == threadID }) {
+                        self.selectThread(thread)
+                        self.closeNewChat()
+                    } else {
+                        // Group may still be syncing; it will appear via events.
+                        self.closeNewChat()
+                    }
+                }
+            } catch {
+                guard BackendProcess.shared.activeAccountID == accountID else { return }
+                await MainActor.run { self?.groupCreateErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    public func selectNewChatRecipient(_ result: RemoteSearchResult) {
+        if let socketPath = nativeBackendSocketPath, let userID = result.nativeUserID {
+            Task { [weak self] in
+                do {
+                    let api = BackendAPIClient(socketPath: socketPath)
+                    let threadID = try await api.openChat(userID: userID)
+                    try await self?.loadNativeThreads(socketPath: socketPath)
+                    guard let self, let thread = self.threads.first(where: { $0.id == threadID }) else { return }
+                    self.selectThread(thread)
+                    self.showNewChatSheet = false
+                    self.isNewChatSearchActive = false
+                    self.newChatSearchQuery = ""
+                    self.newChatSearchResults = []
+                    self.newChatSearchHasCompleted = false
+                    self.remoteSearchResults = []
+                } catch {
+                    self?.fileSendErrorMessage = error.localizedDescription
+                }
+            }
+            return
+        }
+        fileSendErrorMessage = "The local Messenger backend cannot open this recipient without a native user ID."
+        showNewChatSheet = false
+        isNewChatSearchActive = false
+        newChatSearchQuery = ""
+        newChatSearchResults = []
+        newChatSearchHasCompleted = false
+        remoteSearchResults = []
+    }
+
+    public func closeNewChat() {
+        showNewChatSheet = false
+    }
+
+    public func finishNewChatSheetDismissal() {
+        isNewChatSearchActive = false
+        newChatSearchQuery = ""
+        newChatSearchResults = []
+        newChatSearchHasCompleted = false
+        newChatGroupMode = false
+        groupDraftSelections = []
+        groupCreateErrorMessage = nil
+        if nativeBackendSocketPath != nil { triggerRemoteSearch() }
+    }
+}

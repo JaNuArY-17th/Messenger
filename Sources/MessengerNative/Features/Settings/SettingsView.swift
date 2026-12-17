@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SettingsView: View {
-    @Bindable var store: MessengerStore
+    @Bindable var store: WorkspaceStore
     @Binding var appearanceColorScheme: String
     @Binding var liquidGlassEnabled: Bool
     var onClose: (() -> Void)? = nil
@@ -13,8 +13,7 @@ struct SettingsView: View {
 
     @State private var selectedSection: SettingsSection = .appearance
     @State private var fontImportError: String?
-    @State private var backendHealth = "Not checked"
-    @State private var isCheckingBackend = false
+    @State private var settingsProvider: MessagingProviderID?
     private let fontManager = AppFontManager.shared
 
     private var accent: Color { store.accentTheme.color }
@@ -127,6 +126,15 @@ struct SettingsView: View {
 
     private var appearanceContent: some View {
         VStack(alignment: .leading, spacing: 18) {
+            settingsCard(title: store.l10n.notificationsSection) {
+                settingsRow(title: store.l10n.enableNotificationsLabel, subtitle: store.l10n.notificationsHint) {
+                    Toggle("", isOn: $store.notificationsEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(accent)
+                }
+            }
+
             settingsCard(title: store.l10n.appearanceTitle) {
                 settingsRow(title: store.l10n.languageLabel) {
                     segmentedPills(
@@ -241,124 +249,23 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Engine Tab
-
     private var engineContent: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            settingsCard(title: store.l10n.notificationsSection) {
-                settingsRow(
-                    title: store.l10n.enableNotificationsLabel,
-                    subtitle: store.l10n.notificationsHint
-                ) {
-                    Toggle("", isOn: $store.notificationsEnabled)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .tint(accent)
+        VStack(alignment: .leading, spacing: 16) {
+            if store.connectedProviders.count > 1 {
+                Picker("Platform", selection: Binding(
+                    get: { settingsProvider ?? store.activeProviderID },
+                    set: { settingsProvider = $0 }
+                )) {
+                    ForEach(store.connectedProviders) { provider in
+                        Text(provider.title).tag(provider)
+                    }
                 }
             }
-
-            settingsCard(title: "Local Backend") {
-                settingsRow(title: "Cached Threads") {
-                    metricBadge("\(store.threads.count)")
-                }
-
-                rowDivider
-
-                settingsRow(title: "Cached Messages") {
-                    metricBadge("\(store.messagesByThread.values.reduce(0) { $0 + $1.count })")
-                }
-
-                rowDivider
-
-                settingsRow(
-                    title: "Thread Backfill Pages",
-                    subtitle: "Status: \(store.threadBackfillStatus)\(store.threadBackfillPagesLoaded > 0 ? " (\(store.threadBackfillPagesLoaded) pages)" : "")"
-                ) {
-                    Picker("", selection: Binding(
-                        get: { store.threadBackfillBatchCount },
-                        set: { store.updateThreadBackfillSettings(batchCount: $0, batchDelayMs: store.threadBackfillDelayMs) }
-                    )) {
-                        Text("Unlimited (-1)").tag(-1)
-                        Text("Off (0)").tag(0)
-                        Text("5 pages").tag(5)
-                        Text("10 pages").tag(10)
-                        Text("25 pages").tag(25)
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(width: 140)
-                }
-
-                rowDivider
-
-                settingsRow(
-                    title: "Backfill Delay",
-                    subtitle: "Pause between pages to avoid Meta rate limits"
-                ) {
-                    Picker("", selection: Binding(
-                        get: { store.threadBackfillDelayMs },
-                        set: { store.updateThreadBackfillSettings(batchCount: store.threadBackfillBatchCount, batchDelayMs: $0) }
-                    )) {
-                        Text("1s").tag(1000)
-                        Text("2s (Default)").tag(2000)
-                        Text("3s").tag(3000)
-                        Text("5s").tag(5000)
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(width: 140)
-                }
-
-                rowDivider
-
-                settingsRow(title: "Connection", subtitle: backendHealth) {
-                    actionPill(isCheckingBackend ? "Checking…" : "Check Backend", emphasized: !isCheckingBackend) {
-                        guard !isCheckingBackend else { return }
-                        isCheckingBackend = true
-                        Task { @MainActor in
-                            backendHealth = await store.backendHealthSummary()
-                            store.refreshThreadBackfillSettings()
-                            isCheckingBackend = false
-                        }
-                    }
-                    .disabled(isCheckingBackend)
-                }
-            }
-            .onAppear {
-                store.refreshThreadBackfillSettings()
-            }
-
-            settingsCard(title: "Session & Maintenance") {
-                settingsRow(title: "Backend Actions") {
-                    HStack(spacing: 8) {
-                        actionPill("Force Sync") { store.forceSync() }
-                        actionPill("Clear Image Cache") { NativeMediaCache.shared.clear() }
-                    }
-                }
-
-                rowDivider
-
-                settingsRow(title: "Encrypted History") {
-                    actionPill("Restore Encrypted Messages", emphasized: true) {
-                        store.openRestoreMessagesSheet()
-                    }
-                }
-
-                rowDivider
-
-                settingsRow(title: "Account Session") {
-                    Button {
-                        store.signOut()
-                    } label: {
-                        Text("Sign Out")
-                            .font(.googleSans(size: 12, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .background(Color.red.opacity(0.88), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
+            if let view = store.providerSettingsView(for: settingsProvider ?? store.activeProviderID) {
+                view
+            } else {
+                Text("No provider settings available")
+                    .foregroundStyle(.secondary)
             }
         }
     }

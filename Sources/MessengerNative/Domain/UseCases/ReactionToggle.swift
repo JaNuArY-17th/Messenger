@@ -14,7 +14,7 @@ import Foundation
 /// (`actorIDs`, which excludes `v2:`-scoped display IDs); without an
 /// ownership proof the tap (re)sends the emoji and never removes.
 enum ReactionToggle {
-    static func sendEmoji(tapped emoji: String, on message: ChatMessage, selfID: String?) -> String {
+    static func sendEmoji(tapped emoji: String, on message: Message, selfID: String?) -> String {
         guard let selfID, !selfID.isEmpty else { return emoji }
         let target = ReactionSummary.normalizeEmoji(emoji)
         let hasOwnReaction = message.reactions.contains { reaction in

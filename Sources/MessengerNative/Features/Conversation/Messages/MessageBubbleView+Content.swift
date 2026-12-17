@@ -1,0 +1,303 @@
+import AppKit
+import SwiftUI
+
+extension MessageBubbleView {
+    func replyPreview(_ reply: ReplyPreview) -> some View {
+        Button {
+            if let targetID = reply.targetID, !targetID.isEmpty {
+                onNavigateToReply?(targetID, reply.snippet == "[Message unsent]")
+            }
+        } label: {
+        VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                SolarIcon(name: .reply, size: 13)
+                Text(reply.senderName == "You" ? l10n.yourself : (reply.senderName.isEmpty ? l10n.messageWord : reply.senderName))
+                    .font(.googleSans(size: 12, weight: .regular))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(.primary)
+
+            Text(replyPreviewText(reply.snippet))
+                .font(.googleSans(size: 13, weight: .regular))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background {
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: 18,
+                        bottomLeadingRadius: message.isOutgoing ? 16 : 0,
+                        bottomTrailingRadius: message.isOutgoing ? 0 : 16,
+                        topTrailingRadius: 18,
+                        style: .continuous
+                    )
+                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.05))
+                    .padding(.bottom, -replyOverlap)
+                }
+        }
+        }
+        .buttonStyle(.plain)
+        .disabled(reply.targetID?.isEmpty != false)
+        .accessibilityHint(l10n.text("Đi đến tin nhắn gốc", "Go to original message"))
+    }
+
+    func replyPreviewText(_ snippet: String) -> String {
+        switch snippet {
+        case "[Photo]": l10n.text("Ảnh", "Photo")
+        case "[Sticker]": l10n.text("Nhãn dán", "Sticker")
+        case "[Video]": l10n.text("Video", "Video")
+        case "[GIF]": "GIF"
+        case "[Audio]": l10n.text("Âm thanh", "Audio")
+        case "[File]": l10n.text("Tệp", "File")
+        case "[Message unsent]": l10n.text("Tin nhắn đã thu hồi", "Message unsent")
+        case "": l10n.text("Không có nội dung trích dẫn", "Quote unavailable")
+        default: snippet
+        }
+    }
+
+
+    func pollCard(_ poll: PollContent) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                SolarIcon(name: .chatRoundDots, size: 13)
+                Text(poll.question.isEmpty ? message.text : poll.question)
+                    .font(.googleSans(size: 13, weight: .semibold))
+                    .multilineTextAlignment(.leading)
+            }
+            ForEach(poll.options) { option in
+                Button {
+                    onVotePoll?(option)
+                } label: {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 4) {
+                                Text(option.text)
+                                    .font(.googleSans(size: 12.5, weight: option.voted ? .semibold : .regular))
+                                    .multilineTextAlignment(.leading)
+                                if option.voted {
+                                    Text("\u{2713}")
+                                        .font(.googleSans(size: 11, weight: .bold))
+                                        .foregroundStyle(accentColor)
+                                }
+                            }
+                            GeometryReader { geo in
+                                let total = poll.options.reduce(0) { $0 + $1.voteCount }
+                                let fraction = total > 0 ? CGFloat(option.voteCount) / CGFloat(total) : 0
+                                ZStack(alignment: .leading) {
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .foregroundStyle(Color.primary.opacity(0.08))
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .foregroundStyle(option.voted ? accentColor.opacity(0.55) : Color.primary.opacity(0.25))
+                                        .frame(width: geo.size.width * fraction)
+                                }
+                            }
+                            .frame(height: 5)
+                        }
+                        if option.voteCount > 0 {
+                            Text("\(option.voteCount)")
+                                .font(.googleSans(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(
+                        option.voted
+                            ? accentColor.opacity(colorScheme == .dark ? 0.22 : 0.12)
+                            : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: min(300, maxBubbleWidth), alignment: .leading)
+        .background(
+            liquidGlassEnabled
+                ? Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.06)
+                : Color(nsColor: .controlBackgroundColor),
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
+        .opacity(message.isOptimistic ? 0.7 : 1.0)
+    }
+
+    var messageBodyContent: some View {
+        let grouped = partitionAttachments(message.attachments)
+        return VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 3) {
+            ForEach(grouped.images) { attachment in
+                CachedPhotoView(
+                    urlString: attachment.url,
+                    maxWidth: min(280, maxBubbleWidth),
+                    ratio: attachment.aspectRatio.map { CGFloat($0) },
+                    cornerRadius: 16
+                ) {
+                    onPreviewImage(attachment.url)
+                }
+                .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+            }
+
+            ForEach(grouped.stickers) { attachment in
+                CachedPhotoView(
+                    urlString: attachment.url,
+                    maxWidth: 96,
+                    ratio: attachment.aspectRatio.map { CGFloat($0) },
+                    cornerRadius: 0
+                ) {}
+            }
+
+            if let poll = message.poll {
+                pollCard(poll)
+            }
+
+            if !message.text.isEmpty && message.poll == nil {
+                if message.isStandaloneBigEmoji {
+                    Text(message.text)
+                        .font(.googleSans(size: 38, weight: .regular))
+                        .padding(.vertical, 2)
+                        .opacity(message.isOptimistic ? 0.7 : 1.0)
+                } else {
+                    textBubble
+                }
+            }
+
+            ForEach(grouped.files) { file in
+                let pillLabel = HStack(spacing: 6) {
+                    SolarIcon(name: file.kind == "video" ? .videoCamera : .fileSend, size: 13)
+                    Text(file.title ?? l10n.attachmentLabel)
+                        .lineLimit(1)
+                }
+                .font(.googleSans(size: 12, weight: .medium))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .background(
+                    liquidGlassEnabled
+                        ? Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.06)
+                        : Color(nsColor: .controlBackgroundColor),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
+                .overlay {
+                    if liquidGlassEnabled {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.42), lineWidth: 0.75)
+                    }
+                }
+
+                if file.url.hasPrefix("messengernative-media://") {
+                    Button { onOpenAttachment(file) } label: {
+                        pillLabel
+                    }
+                    .buttonStyle(.plain)
+                } else if let url = URL(string: file.url) {
+                    Link(destination: url) {
+                        pillLabel
+                    }
+                }
+            }
+
+            ForEach(grouped.links) { link in
+                if let url = URL(string: link.url) {
+                    Link(destination: url) {
+                        HStack(spacing: 6) {
+                            SolarIcon(name: .link, size: 13)
+                            Text(link.title ?? link.url)
+                                .lineLimit(1)
+                        }
+                        .font(.googleSans(size: 12, weight: .medium))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(
+                            liquidGlassEnabled
+                                ? Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.06)
+                                : Color(nsColor: .controlBackgroundColor),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                        .overlay {
+                            if liquidGlassEnabled {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.42), lineWidth: 0.75)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func partitionAttachments(_ attachments: [MessageAttachment]) -> (images: [MessageAttachment], stickers: [MessageAttachment], files: [MessageAttachment], links: [MessageAttachment]) {
+        guard !attachments.isEmpty else { return ([], [], [], []) }
+        var images: [MessageAttachment] = []
+        var stickers: [MessageAttachment] = []
+        var files: [MessageAttachment] = []
+        var links: [MessageAttachment] = []
+        for item in attachments {
+            switch item.kind {
+            case "image": images.append(item)
+            case "sticker": stickers.append(item)
+            case "file", "video", "audio": files.append(item)
+            case "link": links.append(item)
+            default: break
+            }
+        }
+        return (images, stickers, files, links)
+    }
+
+    var incomingBubbleColor: Color {
+        themeIncoming ?? Color(.sRGB, white: colorScheme == .dark ? 0.30 : 0.91, opacity: 1)
+    }
+
+    var textBubble: some View {
+        Text(message.text)
+            .font(.googleSans(size: fontSize, weight: .regular))
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .foregroundStyle(message.isOutgoing ? (themeOutgoingText ?? .white) : (themeIncomingText ?? .primary))
+            .opacity(message.isOptimistic ? 0.68 : 1)
+            .padding(.horizontal, isCompact ? 12 : 14)
+            .padding(.vertical, isCompact ? 7 : 9)
+            .onGeometryChange(for: CGFloat.self) { geometry in
+                message.replyTo != nil && message.attachments.isEmpty ? geometry.size.height / 2 : 0
+            } action: { height in
+                replyOverlap = height
+            }
+            .background {
+                if message.isOutgoing && themeGradient.count >= 2 {
+                    bubbleShape.fill(LinearGradient(colors: themeGradient, startPoint: .leading, endPoint: .trailing))
+                } else {
+                    bubbleShape.fill(message.isOutgoing ? accentColor : incomingBubbleColor)
+                }
+            }
+            .overlay {
+                if liquidGlassEnabled && message.isOutgoing {
+                    bubbleShape.strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.45), Color.white.opacity(0.06)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.8
+                    )
+                } else if liquidGlassEnabled {
+                    bubbleShape.strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(colorScheme == .dark ? 0.24 : 0.60),
+                                Color.white.opacity(colorScheme == .dark ? 0.06 : 0.18)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.8
+                    )
+                }
+            }
+            .shadow(
+                color: liquidGlassEnabled && message.isOutgoing
+                    ? accentColor.opacity(colorScheme == .dark ? 0.24 : 0.18)
+                    : (liquidGlassEnabled ? Color.black.opacity(colorScheme == .dark ? 0.16 : 0.05) : .clear),
+                radius: message.isOutgoing ? 8 : 5,
+                y: 2
+            )
+    }
+}

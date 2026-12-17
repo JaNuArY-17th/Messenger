@@ -1,0 +1,29 @@
+import Foundation
+
+extension WorkspaceStore {
+    var l10n: L10n { L10n(language: appLanguage) }
+    var accentTheme: AccentTheme {
+        get { settingsService.accentTheme }
+        set { settingsService.accentTheme = newValue }
+    }
+    var appLanguage: AppLanguage {
+        get { settingsService.appLanguage }
+        set { settingsService.appLanguage = newValue }
+    }
+    var bubbleCornerRadius: Double {
+        get { settingsService.bubbleCornerRadius }
+        set { settingsService.bubbleCornerRadius = newValue }
+    }
+    var bubbleDensity: BubbleDensity {
+        get { settingsService.bubbleDensity }
+        set { settingsService.bubbleDensity = newValue }
+    }
+    var messageFontSize: Double {
+        get { settingsService.messageFontSize }
+        set { settingsService.messageFontSize = newValue }
+    }
+    var notificationsEnabled: Bool {
+        get { settingsService.notificationsEnabled }
+        set { settingsService.notificationsEnabled = newValue }
+    }
+}

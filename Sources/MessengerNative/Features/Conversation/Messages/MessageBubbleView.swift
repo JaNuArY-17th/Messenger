@@ -1,0 +1,273 @@
+import AppKit
+import SwiftUI
+
+struct MessageBubbleView: View, @MainActor Equatable {
+    let message: Message
+    let groupPosition: BubbleGroupPosition
+    var isThreadFinal: Bool = false
+    let showSenderLabel: Bool
+    var topSpacing: CGFloat = 2
+    var maxBubbleWidth: CGFloat = 420
+    let incomingAvatarURL: String?
+    let incomingTitle: String
+    let accentColor: Color
+    var themeGradient: [Color] = []
+    var themeIncoming: Color? = nil
+    var themeOutgoingText: Color? = nil
+    var themeIncomingText: Color? = nil
+    let fontSize: Double
+    var fontID: String = AppFontManager.defaultFontID
+    let cornerRadius: Double
+    let isCompact: Bool
+    let l10n: L10n
+    var capabilities: MessagingCapabilities = .messenger
+    var isReplyHighlighted: Bool = false
+    var onNavigateToReply: ((String, Bool) -> Void)? = nil
+    let onReply: () -> Void
+    let onReact: (String) -> Void
+    let onPreviewImage: (String) -> Void
+    let onOpenAttachment: (MessageAttachment) -> Void
+    var onRetry: (() -> Void)? = nil
+    var onDelete: (() -> Void)? = nil
+    var onShowReactionDetails: (() -> Void)? = nil
+    var onEdit: (() -> Void)? = nil
+    var onUnsend: (() -> Void)? = nil
+    var onForward: (() -> Void)? = nil
+    var onVotePoll: ((PollOptionContent) -> Void)? = nil
+
+    static func == (lhs: MessageBubbleView, rhs: MessageBubbleView) -> Bool {
+        lhs.capabilities == rhs.capabilities &&
+        lhs.isReplyHighlighted == rhs.isReplyHighlighted &&
+        lhs.message == rhs.message &&
+        lhs.groupPosition == rhs.groupPosition &&
+        lhs.isThreadFinal == rhs.isThreadFinal &&
+        lhs.showSenderLabel == rhs.showSenderLabel &&
+        lhs.topSpacing == rhs.topSpacing &&
+        lhs.maxBubbleWidth == rhs.maxBubbleWidth &&
+        lhs.incomingAvatarURL == rhs.incomingAvatarURL &&
+        lhs.incomingTitle == rhs.incomingTitle &&
+        lhs.accentColor == rhs.accentColor &&
+        lhs.themeGradient == rhs.themeGradient &&
+        lhs.themeIncoming == rhs.themeIncoming &&
+        lhs.themeOutgoingText == rhs.themeOutgoingText &&
+        lhs.themeIncomingText == rhs.themeIncomingText &&
+        lhs.fontSize == rhs.fontSize &&
+        lhs.fontID == rhs.fontID &&
+        lhs.cornerRadius == rhs.cornerRadius &&
+        lhs.isCompact == rhs.isCompact &&
+        lhs.l10n.isVietnamese == rhs.l10n.isVietnamese &&
+        (lhs.onRetry != nil) == (rhs.onRetry != nil) &&
+        (lhs.onDelete != nil) == (rhs.onDelete != nil)
+    }
+
+    @State var replyOverlap: CGFloat = 0
+    @State var isHovering = false
+    @State var isHoveringToolbar = false
+    @State var isHoveringBubble = false
+    @State var showBubbleTimestamp = false
+    @State var bubbleTimestampTask: Task<Void, Never>?
+    @State var showReactionPicker = false
+    @State var showFullEmojiPicker = false
+    @State var hoveredReactionEmoji: String?
+    @State var isHoveringReactionBar = false
+    @State var reactionDismissMonitor: Any?
+    @State var showReactionDetails = false
+    @Environment(\.colorScheme) var colorScheme
+    @Environment(\.liquidGlassEnabled) var liquidGlassEnabled
+    @Environment(AppActionMenuController.self) var actionMenu
+
+    let quickEmojis = ["❤️", "😆", "😮", "😢", "😠", "👍"]
+
+    var actionButtonSize: CGFloat {
+        isCompact ? 30 : 34
+    }
+
+    var bubbleShape: UnevenRoundedRectangle {
+        let full = max(cornerRadius, 18)
+        let tight: CGFloat = 4
+        if message.isOutgoing {
+            switch groupPosition {
+            case .single:
+                return UnevenRoundedRectangle(topLeadingRadius: full, bottomLeadingRadius: full, bottomTrailingRadius: full, topTrailingRadius: full, style: .continuous)
+            case .top:
+                return UnevenRoundedRectangle(topLeadingRadius: full, bottomLeadingRadius: full, bottomTrailingRadius: tight, topTrailingRadius: full, style: .continuous)
+            case .middle:
+                return UnevenRoundedRectangle(topLeadingRadius: full, bottomLeadingRadius: full, bottomTrailingRadius: tight, topTrailingRadius: tight, style: .continuous)
+            case .bottom:
+                return UnevenRoundedRectangle(topLeadingRadius: full, bottomLeadingRadius: full, bottomTrailingRadius: full, topTrailingRadius: tight, style: .continuous)
+            }
+        } else {
+            switch groupPosition {
+            case .single:
+                return UnevenRoundedRectangle(topLeadingRadius: full, bottomLeadingRadius: full, bottomTrailingRadius: full, topTrailingRadius: full, style: .continuous)
+            case .top:
+                return UnevenRoundedRectangle(topLeadingRadius: full, bottomLeadingRadius: tight, bottomTrailingRadius: full, topTrailingRadius: full, style: .continuous)
+            case .middle:
+                return UnevenRoundedRectangle(topLeadingRadius: tight, bottomLeadingRadius: tight, bottomTrailingRadius: full, topTrailingRadius: full, style: .continuous)
+            case .bottom:
+                return UnevenRoundedRectangle(topLeadingRadius: tight, bottomLeadingRadius: full, bottomTrailingRadius: full, topTrailingRadius: full, style: .continuous)
+            }
+        }
+    }
+
+    @Environment(\.chatMoving) var chatMoving
+    var showHoverToolbar: Bool {
+        !chatMoving &&
+        !message.isOptimistic && !message.id.hasPrefix("failed_") &&
+        (isHovering || isHoveringToolbar || showReactionPicker || showFullEmojiPicker ||
+         actionMenu.presentation?.ownerMessageID == message.id)
+    }
+
+    var body: some View {
+        VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 2) {
+            if let sectionTime = message.sectionTimestamp, !sectionTime.isEmpty {
+                Text(sectionTime)
+                    .font(.googleSans(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+            }
+
+            if showSenderLabel && !message.isOutgoing && !message.senderName.isEmpty {
+                Text(message.senderName)
+                    .font(.googleSans(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 34)
+                    .padding(.top, 4)
+            }
+
+            HStack(alignment: .bottom, spacing: 8) {
+                if !message.isOutgoing {
+                    if groupPosition == .single || groupPosition == .bottom {
+                        CachedAvatarView(
+                            urlString: message.senderAvatarURL ?? incomingAvatarURL,
+                            title: message.senderName.isEmpty ? incomingTitle : message.senderName,
+                            size: 26
+                        )
+                    } else {
+                        Color.clear.frame(width: 26, height: 1)
+                    }
+                } else {
+                    Spacer(minLength: 0)
+                }
+
+                VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 3) {
+                    if message.isPinned {
+                        Label(l10n.pinnedMessage, systemImage: "pin.fill")
+                            .font(.googleSans(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    if let reply = message.replyTo {
+                        CappedWidthLayout(maxWidth: maxBubbleWidth) {
+                            replyPreview(reply)
+                        }
+                        .padding(.bottom, -3)
+                    }
+
+                    HStack(alignment: .center, spacing: 8) {
+                        if message.isOutgoing {
+                            hoverToolbarSlot
+                        }
+
+                        CappedWidthLayout(maxWidth: maxBubbleWidth) {
+                            messageBodyContent
+                                .scaleEffect(isReplyHighlighted ? 1.1 : 1, anchor: message.isOutgoing ? .trailing : .leading)
+                        }
+                        .onHover { hovering in
+                            updateBubbleHover(hovering)
+                        }
+                        .overlay(alignment: .bottomTrailing) {
+                            if !message.reactions.isEmpty {
+                                reactionBadgePill
+                                    .offset(x: -2, y: 14)
+                            }
+                        }
+                        .overlay {
+                            AppContextMenuTrigger { point in
+                                actionMenu.show(at: point, actions: contextActions, ownerMessageID: message.id)
+                            }
+                        }
+
+                        if !message.isOutgoing {
+                            hoverToolbarSlot
+                        }
+                    }
+                    .padding(.bottom, message.reactions.isEmpty ? 0 : 15)
+
+                    // Delivery status / Failed retry
+                    if message.id.hasPrefix("failed_") {
+                        HStack(spacing: 8) {
+                            Label {
+                                Text(l10n.failedStatus)
+                            } icon: {
+                                SolarIcon(name: .dangerTriangle, size: 11)
+                            }
+                            .font(.googleSans(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.red)
+
+                            if let onRetry {
+                                Button(l10n.retry, action: onRetry)
+                                    .buttonStyle(.plain)
+                                    .font(.googleSans(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(accentColor)
+                            }
+                            if let onDelete {
+                                Button(l10n.delete, action: onDelete)
+                                    .buttonStyle(.plain)
+                                    .font(.googleSans(size: 10.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.top, 2)
+                    } else if message.isEdited || (localizedDeliveryStatus?.isEmpty == false) {
+                        HStack(spacing: 4) {
+                            if message.isEdited {
+                                Text(l10n.editedLabel)
+                                    .font(.googleSans(size: 10, weight: .regular))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            if let status = localizedDeliveryStatus, !status.isEmpty {
+                                Text(status)
+                                    .font(.googleSans(size: 10.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.top, 1)
+                    }
+                }
+
+                if !message.isOutgoing {
+                    Spacer(minLength: 0)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: message.isOutgoing ? .trailing : .leading)
+
+            // Seen-by receipt avatars (1-on-1 & group, shown on both outgoing and incoming messages)
+            if !effectiveReadReceipts.isEmpty {
+                readReceiptsRow
+            }
+        }
+        .padding(.top, topSpacing)
+        .frame(maxWidth: .infinity)
+        .zIndex(showReactionPicker ? 100 : 0)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .onChange(of: chatMoving) { _, moving in
+            if moving {
+                bubbleTimestampTask?.cancel()
+                bubbleTimestampTask = nil
+                showBubbleTimestamp = false
+            } else if isHoveringBubble {
+                updateBubbleHover(true)
+            }
+        }
+        .onDisappear {
+            bubbleTimestampTask?.cancel()
+            bubbleTimestampTask = nil
+        }
+    }
+
+
+}

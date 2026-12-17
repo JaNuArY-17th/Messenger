@@ -1,0 +1,404 @@
+package auth
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/sha1"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/pbkdf2"
+	_ "modernc.org/sqlite"
+)
+
+type browserCookie struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+type browserProfile struct {
+	name, keychainService, userDataDir, executable string
+}
+
+var chromiumProfiles = []browserProfile{
+	{"Microsoft Edge", "Microsoft Edge Safe Storage", "Library/Application Support/Microsoft Edge", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"},
+	{"Google Chrome", "Chrome Safe Storage", "Library/Application Support/Google/Chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"},
+	{"Brave", "Brave Safe Storage", "Library/Application Support/BraveSoftware/Brave-Browser", "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"},
+	{"Arc", "Arc Safe Storage", "Library/Application Support/Arc/User Data", "/Applications/Arc.app/Contents/MacOS/Arc"},
+}
+
+var cookieNames = []string{"c_user", "xs", "datr", "sb", "fr"}
+
+func RunCookieImport(ctx context.Context, mode string, stdout, stderr io.Writer) error {
+	if runtime.GOOS != "darwin" {
+		return errors.New("browser cookie import is supported on macOS only")
+	}
+	var cookies []browserCookie
+	var err error
+	switch mode {
+	case "--from-browser":
+		cookies, _, err = findExistingBrowserCookies()
+	case "--login":
+		cookies, _, err = loginAndCaptureBrowserCookies(ctx)
+	default:
+		return errors.New("expected --from-browser or --login")
+	}
+	if err != nil {
+		return err
+	}
+	if len(cookies) < 2 || !hasCookie(cookies, "c_user") || !hasCookie(cookies, "xs") {
+		return errors.New("no active Messenger browser session was found")
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetEscapeHTML(false)
+	if err = enc.Encode(cookies); err != nil {
+		return fmt.Errorf("encode browser session: %w", err)
+	}
+	return nil
+}
+
+func findExistingBrowserCookies() ([]browserCookie, string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, "", err
+	}
+	for _, browser := range chromiumProfiles {
+		root := filepath.Join(home, browser.userDataDir)
+		for _, path := range chromiumCookieDBs(root) {
+			cookies, readErr := readChromiumCookies(path, browser.keychainService)
+			if readErr == nil && hasCookie(cookies, "c_user") && hasCookie(cookies, "xs") {
+				return cookies, browser.name, nil
+			}
+		}
+	}
+	cookies, err := readFirefoxCookies(filepath.Join(home, "Library/Application Support/Firefox/Profiles"))
+	if err == nil && hasCookie(cookies, "c_user") && hasCookie(cookies, "xs") {
+		return cookies, "Firefox", nil
+	}
+	return nil, "", nil
+}
+
+func chromiumCookieDBs(root string) []string {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	profiles := []string{filepath.Join(root, "Default")}
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), "Profile ") {
+			profiles = append(profiles, filepath.Join(root, entry.Name()))
+		}
+	}
+	var paths []string
+	for _, profile := range profiles {
+		for _, rel := range []string{filepath.Join("Network", "Cookies"), "Cookies"} {
+			path := filepath.Join(profile, rel)
+			if info, err := os.Stat(path); err == nil && !info.IsDir() {
+				paths = append(paths, path)
+			}
+		}
+	}
+	return paths
+}
+
+func readChromiumCookies(path, keychainService string) ([]browserCookie, error) {
+	dbPath, cleanup, err := copyCookieDB(path)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT host_key, name, value, encrypted_value FROM cookies WHERE name IN (?, ?, ?, ?, ?) AND (host_key LIKE '%messenger.com%' OR host_key LIKE '%facebook.com%')`, cookieNames[0], cookieNames[1], cookieNames[2], cookieNames[3], cookieNames[4])
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var raw []cookieRow
+	for rows.Next() {
+		var row cookieRow
+		if err := rows.Scan(&row.host, &row.name, &row.value, &row.encrypted); err != nil {
+			return nil, err
+		}
+		raw = append(raw, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var key []byte
+	for i := range raw {
+		if raw[i].value == "" && len(raw[i].encrypted) > 0 {
+			if key == nil {
+				key, err = chromiumSafeStorageKey(keychainService)
+				if err != nil {
+					return nil, err
+				}
+			}
+			raw[i].value = decryptChromiumCookie(raw[i].encrypted, key)
+		}
+	}
+	return selectBestCookies(raw), nil
+}
+
+type cookieRow struct {
+	host, name, value string
+	encrypted         []byte
+}
+
+func chromiumSafeStorageKey(service string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	secret, err := exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password", "-wa", service).Output()
+	password := []byte("peanuts")
+	if err == nil && strings.TrimSpace(string(secret)) != "" {
+		password = []byte(strings.TrimSpace(string(secret)))
+	}
+	return deriveChromiumSafeStorageKey(password), nil
+}
+
+func deriveChromiumSafeStorageKey(password []byte) []byte {
+	return pbkdf2.Key(password, []byte("saltysalt"), 1003, 16, sha1.New)
+}
+
+func decryptChromiumCookie(encrypted, key []byte) string {
+	if len(encrypted) == 0 {
+		return ""
+	}
+	if !strings.HasPrefix(string(encrypted), "v10") && !strings.HasPrefix(string(encrypted), "v11") {
+		return string(encrypted)
+	}
+	data := encrypted[3:]
+	block, err := aes.NewCipher(key)
+	if err != nil || len(data) == 0 || len(data)%aes.BlockSize != 0 {
+		return ""
+	}
+	plain := make([]byte, len(data))
+	cipher.NewCBCDecrypter(block, []byte("                ")).CryptBlocks(plain, data)
+	pad := int(plain[len(plain)-1])
+	if pad == 0 || pad > aes.BlockSize || pad > len(plain) {
+		return ""
+	}
+	for _, b := range plain[len(plain)-pad:] {
+		if int(b) != pad {
+			return ""
+		}
+	}
+	plain = plain[:len(plain)-pad]
+	if len(plain) > 32 {
+		plain = plain[32:] // Chromium v24+ prepends a host hash.
+	}
+	return string(plain)
+}
+
+func readFirefoxCookies(profilesDir string) ([]browserCookie, error) {
+	entries, err := os.ReadDir(profilesDir)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		dbPath, cleanup, err := copyCookieDB(filepath.Join(profilesDir, entry.Name(), "cookies.sqlite"))
+		if err != nil {
+			continue
+		}
+		db, err := sql.Open("sqlite", dbPath)
+		if err == nil {
+			rows, queryErr := db.Query(`SELECT host, name, value FROM moz_cookies WHERE name IN (?, ?, ?, ?, ?) AND (host LIKE '%messenger.com%' OR host LIKE '%facebook.com%')`, cookieNames[0], cookieNames[1], cookieNames[2], cookieNames[3], cookieNames[4])
+			if queryErr == nil {
+				var raw []cookieRow
+				for rows.Next() {
+					var row cookieRow
+					if rows.Scan(&row.host, &row.name, &row.value) == nil {
+						raw = append(raw, row)
+					}
+				}
+				_ = rows.Close()
+				_ = db.Close()
+				cleanup()
+				if result := selectBestCookies(raw); len(result) > 0 {
+					return result, nil
+				}
+				continue
+			}
+			_ = db.Close()
+		}
+		cleanup()
+	}
+	return nil, nil
+}
+
+func copyCookieDB(source string) (string, func(), error) {
+	info, err := os.Stat(source)
+	if err != nil || info.IsDir() {
+		return "", func() {}, errors.New("cookie database unavailable")
+	}
+	dir, err := os.MkdirTemp("", "messenger-cookie-import-")
+	if err != nil {
+		return "", func() {}, err
+	}
+	_ = os.Chmod(dir, 0o700)
+	dest := filepath.Join(dir, "cookies.sqlite")
+	copyOne := func(src, dst string) error {
+		in, err := os.Open(src)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(out, in)
+		closeErr := out.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		return closeErr
+	}
+	if err := copyOne(source, dest); err != nil {
+		os.RemoveAll(dir)
+		return "", func() {}, err
+	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		_ = copyOne(source+suffix, dest+suffix)
+	}
+	return dest, func() { _ = os.RemoveAll(dir) }, nil
+}
+
+func selectBestCookies(rows []cookieRow) []browserCookie {
+	best := make(map[string]struct {
+		rank  int
+		value string
+	})
+	for _, row := range rows {
+		if row.value == "" || !contains(cookieNames, row.name) {
+			continue
+		}
+		rank := cookieDomainRank(row.host)
+		prev, ok := best[row.name]
+		if !ok || rank < prev.rank {
+			best[row.name] = struct {
+				rank  int
+				value string
+			}{rank, row.value}
+		}
+	}
+	if _, ok := best["c_user"]; !ok {
+		return nil
+	}
+	if _, ok := best["xs"]; !ok {
+		return nil
+	}
+	out := make([]browserCookie, 0, len(cookieNames))
+	for _, name := range cookieNames {
+		if item, ok := best[name]; ok {
+			out = append(out, browserCookie{Name: name, Value: item.value})
+		}
+	}
+	return out
+}
+
+func cookieDomainRank(host string) int {
+	host = strings.ToLower(host)
+	for i, domain := range []string{".messenger.com", "www.messenger.com", "messenger.com", ".facebook.com", "www.facebook.com", "facebook.com"} {
+		if host == domain {
+			return i
+		}
+	}
+	if strings.Contains(host, "messenger.com") {
+		return 6
+	}
+	if strings.Contains(host, "facebook.com") {
+		return 7
+	}
+	return 8
+}
+
+func contains(values []string, value string) bool {
+	for _, candidate := range values {
+		if value == candidate {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCookie(cookies []browserCookie, name string) bool {
+	for _, cookie := range cookies {
+		if cookie.Name == name && cookie.Value != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func loginAndCaptureBrowserCookies(ctx context.Context) ([]browserCookie, string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, "", err
+	}
+	var browser *browserProfile
+	for i := range chromiumProfiles {
+		if info, err := os.Stat(chromiumProfiles[i].executable); err == nil && !info.IsDir() {
+			browser = &chromiumProfiles[i]
+			break
+		}
+	}
+	if browser == nil {
+		return nil, "", errors.New("install Chrome, Edge, Brave, or Arc to use browser login")
+	}
+	profileDir := filepath.Join(home, "Library/Application Support/MessengerNative/BrowserAuthProfile")
+	if err := os.MkdirAll(profileDir, 0o700); err != nil {
+		return nil, "", err
+	}
+	cmd := exec.CommandContext(ctx, browser.executable,
+		"--user-data-dir="+profileDir,
+		"--app=https://www.messenger.com/",
+		"--no-first-run",
+		"--no-default-browser-check",
+	)
+	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+	if err := cmd.Start(); err != nil {
+		return nil, "", err
+	}
+	defer func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	}()
+	cookieDB := filepath.Join(profileDir, "Default", "Cookies")
+	deadline := time.NewTimer(180 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		if cookies, err := readChromiumCookies(cookieDB, browser.keychainService); err == nil && hasCookie(cookies, "c_user") && hasCookie(cookies, "xs") {
+			return cookies, browser.name, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		case <-deadline.C:
+			return nil, "", errors.New("timed out waiting for Messenger browser sign-in")
+		case <-ticker.C:
+		}
+	}
+}

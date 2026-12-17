@@ -1,0 +1,252 @@
+package messenger
+
+import (
+	"context"
+	"database/sql"
+	"messenger-native/backend/internal/providers/messenger/storage/schema"
+	"strconv"
+	"strings"
+	"time"
+
+	waTypes "go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+)
+
+type e2eeAttachmentRecord struct {
+	ObjectID        string
+	Kind            string // "image" | "video" | "audio" | "file" | "sticker"
+	MediaType       string // "image" | "video" | "audio" | "document"
+	ServerMediaType string // "image" | "video" | "gif" | "audio" | "sticker" | "file"
+	ReceiverFetchID string
+	Filename        string
+	MimeType        string
+	DirectPath      string
+	MediaKey        []byte
+	FileSHA256      []byte
+	FileEncSHA256   []byte
+	Width           int64
+	Height          int64
+	FileSize        int64
+}
+
+func handleRealtimeE2EEMessage(state *messengerRuntime, userID int64, evt *events.FBMessage) {
+	if evt == nil || evt.Info.ID == "" || evt.Info.Chat.User == "" {
+		return
+	}
+	threadID := evt.Info.Chat.User
+	senderID := evt.Info.Sender.User
+	if senderID == "" {
+		senderID = strconv.FormatInt(userID, 10)
+	}
+	timestamp := evt.Info.Timestamp.UnixMilli()
+	if timestamp <= 0 {
+		timestamp = time.Now().UnixMilli()
+	}
+	outgoing := evt.Info.IsFromMe || senderID == strconv.FormatInt(userID, 10)
+	isGroup := evt.Info.Chat.Server == waTypes.GroupServer
+
+	consumer := evt.GetConsumerApplication()
+	if appData := consumer.GetPayload().GetApplicationData(); appData != nil {
+		if revoke := appData.GetRevoke(); revoke != nil {
+			targetID := revoke.GetKey().GetID()
+			if targetID == "" {
+				targetID = evt.Info.ID
+			}
+			applyRealtimeE2EERevoke(state, userID, threadID, targetID)
+			return
+		}
+	}
+	if content := consumer.GetPayload().GetContent(); content != nil {
+		if reaction := content.GetReactionMessage(); reaction != nil {
+			targetID := reaction.GetKey().GetID()
+			if targetID != "" {
+				applyRealtimeE2EEReaction(state, userID, threadID, targetID, senderID, reaction.GetText())
+			}
+			return
+		}
+		if edit := content.GetEditMessage(); edit != nil && edit.GetMessage() != nil {
+			targetID := edit.GetKey().GetID()
+			if targetID != "" {
+				applyRealtimeE2EEEdit(state, userID, threadID, targetID, edit.GetMessage().GetText())
+			}
+			return
+		}
+	}
+
+	body, attachments := extractFBMessageContent(consumer, evt.Message)
+	if body == "" && len(attachments) == 0 {
+		return
+	}
+	snippet := body
+	if snippet == "" && len(attachments) > 0 {
+		snippet = "[Attachment]"
+	}
+
+	replyToID, replyToSenderID, replySnippet := encryptedReplyMetadata(evt)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	tx, err := state.db.BeginTx(ctx, nil)
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	var storedAccountID string
+	if err := tx.QueryRowContext(ctx, `SELECT value FROM backend_meta WHERE key='messenger_user_id'`).Scan(&storedAccountID); err != nil || storedAccountID != strconv.FormatInt(userID, 10) {
+		return
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO threads (id, title, snippet, updated_at, unread, folder, last_read_at, is_group, is_e2ee) VALUES (?, '', ?, ?, ?, 'inbox', 0, ?, 1) ON CONFLICT(id) DO UPDATE SET snippet=CASE WHEN excluded.updated_at >= threads.updated_at OR threads.snippet='' THEN excluded.snippet ELSE threads.snippet END, updated_at=MAX(threads.updated_at, excluded.updated_at), unread=CASE WHEN excluded.unread=1 THEN 1 ELSE threads.unread END`, threadID, snippet, timestamp, !outgoing, isGroup); err != nil {
+		return
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, reply_to_id, reply_to_sender_id, reply_to_snippet) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET sender_id=excluded.sender_id, body=CASE WHEN excluded.body='' THEN messages.body ELSE excluded.body END, timestamp=excluded.timestamp, outgoing=excluded.outgoing, reply_to_id=CASE WHEN excluded.reply_to_id!='' THEN excluded.reply_to_id ELSE messages.reply_to_id END, reply_to_sender_id=CASE WHEN excluded.reply_to_sender_id!='' THEN excluded.reply_to_sender_id ELSE messages.reply_to_sender_id END, reply_to_snippet=CASE WHEN excluded.reply_to_snippet!='' THEN excluded.reply_to_snippet ELSE messages.reply_to_snippet END`, evt.Info.ID, threadID, senderID, body, timestamp, outgoing, replyToID, replyToSenderID, replySnippet); err != nil {
+		return
+	}
+	if senderID != "" && senderID != strconv.FormatInt(userID, 10) && schema.TxTableExists(ctx, tx, "thread_participants") {
+		_, _ = tx.ExecContext(ctx, `INSERT OR IGNORE INTO thread_participants (thread_id, contact_id, nickname) VALUES (?, ?, '')`, threadID, senderID)
+	}
+	for index, att := range attachments {
+		attachmentID := att.ObjectID
+		if attachmentID == "" {
+			attachmentID = evt.Info.ID + ":" + strconv.Itoa(index)
+		}
+		playableURL := ""
+		if att.ReceiverFetchID != "" {
+			playableURL = "receiver-fetch://" + att.ReceiverFetchID
+		}
+		if err := persistE2EEAttachment(ctx, tx, attachmentID, evt.Info.ID, playableURL, att); err != nil {
+			return
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID); err != nil {
+		return
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sync_events WHERE sequence <= COALESCE((SELECT MAX(sequence) - 10000 FROM sync_events), 0)`); err != nil {
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		return
+	}
+	if state.events != nil {
+		state.events.Notify()
+	}
+	go hydrateMissingContactsAsync(state)
+}
+
+func applyRealtimeE2EERevoke(state *messengerRuntime, userID int64, threadID, targetID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = persistLocalThreadMutation(ctx, state.db, state.events, threadID, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM message_attachments WHERE message_id=?`, targetID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE messages SET body='', unsent=1 WHERE id=? AND thread_id=?`, targetID, threadID)
+		return err
+	})
+}
+
+func applyRealtimeE2EEReaction(state *messengerRuntime, userID int64, threadID, targetID, actorID, emoji string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = persistLocalThreadMutation(ctx, state.db, state.events, threadID, func(tx *sql.Tx) error {
+		if strings.TrimSpace(emoji) == "" {
+			_, err := tx.ExecContext(ctx, `DELETE FROM reactions WHERE message_id=? AND actor_id=?`, targetID, actorID)
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO reactions (message_id, actor_id, emoji, count) VALUES (?, ?, ?, 1) ON CONFLICT(message_id, actor_id) DO UPDATE SET emoji=excluded.emoji`, targetID, actorID, emoji)
+		return err
+	})
+}
+
+func applyRealtimeE2EEEdit(state *messengerRuntime, userID int64, threadID, targetID, newText string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = persistLocalThreadMutation(ctx, state.db, state.events, threadID, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE messages SET body=? WHERE id=? AND thread_id=?`, strings.TrimSpace(newText), targetID, threadID)
+		return err
+	})
+}
+
+func handleRealtimeE2EEGroupInfo(state *messengerRuntime, userID int64, evt *events.GroupInfo) {
+	if state == nil || state.db == nil || evt == nil || evt.JID.User == "" {
+		return
+	}
+	threadID := evt.JID.User
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tx, err := state.db.BeginTx(ctx, nil)
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	var storedAccountID string
+	if err := tx.QueryRowContext(ctx, `SELECT value FROM backend_meta WHERE key='messenger_user_id'`).Scan(&storedAccountID); err != nil || storedAccountID != strconv.FormatInt(userID, 10) {
+		return
+	}
+	if evt.Name != nil && strings.TrimSpace(evt.Name.Name) != "" {
+		_, _ = tx.ExecContext(ctx, `UPDATE threads SET title=? WHERE id=?`, strings.TrimSpace(evt.Name.Name), threadID)
+	}
+	for _, member := range evt.Join {
+		if member.User != "" {
+			_, _ = tx.ExecContext(ctx, `INSERT OR IGNORE INTO thread_participants (thread_id, contact_id, nickname) VALUES (?, ?, '')`, threadID, member.User)
+		}
+	}
+	for _, member := range evt.Leave {
+		if member.User != "" {
+			_, _ = tx.ExecContext(ctx, `DELETE FROM thread_participants WHERE thread_id=? AND contact_id=?`, threadID, member.User)
+		}
+	}
+	_, _ = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID)
+	if err := tx.Commit(); err != nil {
+		return
+	}
+	if state.events != nil {
+		state.events.Notify()
+	}
+	go hydrateMissingContactsAsync(state)
+}
+
+func handleRealtimeE2EEChatPresence(state *messengerRuntime, userID int64, evt *events.ChatPresence) {
+	if state == nil || state.db == nil || evt == nil || evt.Chat.User == "" || evt.Sender.User == "" {
+		return
+	}
+	if evt.Sender.User == strconv.FormatInt(userID, 10) {
+		return
+	}
+	threadID := evt.Chat.User
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if evt.State == waTypes.ChatPresencePaused {
+		_, _ = state.db.ExecContext(ctx, `DELETE FROM typing_indicators WHERE thread_id=? AND sender_id=?`, threadID, evt.Sender.User)
+	} else {
+		_, _ = state.db.ExecContext(ctx, `INSERT INTO typing_indicators (thread_id, sender_id, expires_at) VALUES (?, ?, ?) ON CONFLICT(thread_id, sender_id) DO UPDATE SET expires_at=excluded.expires_at`, threadID, evt.Sender.User, time.Now().Add(8*time.Second).UnixMilli())
+	}
+	_, _ = state.db.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, "typing:"+threadID)
+	if state.events != nil {
+		state.events.Notify()
+	}
+}
+
+func handleRealtimeE2EEReceipt(state *messengerRuntime, userID int64, evt *events.Receipt) {
+	if state == nil || state.db == nil || evt == nil || evt.Chat.User == "" {
+		return
+	}
+	if evt.Type != waTypes.ReceiptTypeRead && evt.Type != waTypes.ReceiptTypeReadSelf {
+		return
+	}
+	threadID := evt.Chat.User
+	readAt := evt.Timestamp.UnixMilli()
+	if readAt <= 0 {
+		readAt = time.Now().UnixMilli()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	selfStr := strconv.FormatInt(userID, 10)
+	_ = persistLocalThreadMutation(ctx, state.db, state.events, threadID, func(tx *sql.Tx) error {
+		if evt.Type == waTypes.ReceiptTypeReadSelf || evt.Sender.User == "" || evt.Sender.User == selfStr {
+			_, err := tx.ExecContext(ctx, `UPDATE threads SET unread=0, last_read_at=MAX(last_read_at, ?) WHERE id=?`, readAt, threadID)
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO thread_read_receipts (thread_id, contact_id, read_at) VALUES (?, ?, ?) ON CONFLICT(thread_id, contact_id) DO UPDATE SET read_at=MAX(thread_read_receipts.read_at, excluded.read_at)`, threadID, evt.Sender.User, readAt)
+		return err
+	})
+}

@@ -6,7 +6,7 @@ enum ThreadListReconciler {
     }
 
     /// Merges a newly rendered Messenger window into the existing inbox order.
-    static func merge(existing: [ThreadItem], incoming: [ThreadItem], appendNewItems: Bool) -> [ThreadItem] {
+    static func merge(existing: [Conversation], incoming: [Conversation], appendNewItems: Bool) -> [Conversation] {
         guard !incoming.isEmpty else { return existing }
         guard !existing.isEmpty else { return incoming }
 

@@ -1,0 +1,110 @@
+package messenger
+
+import (
+	"context"
+	"database/sql"
+	eventstore "messenger-native/backend/internal/providers/messenger/storage/events"
+	"sync"
+	"time"
+
+	"go.mau.fi/mautrix-meta/pkg/messagix"
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store/sqlstore"
+	"maunium.net/go/mautrix/bridgev2"
+)
+
+type healthResponse struct {
+	Status           string `json:"status"`
+	ConnectionStatus string `json:"connectionStatus"`
+	Version          int    `json:"protocolVersion"`
+}
+
+type messengerRuntime struct {
+	diagnosticState
+	mediaState
+	threadBackfillState
+	hydrationState
+	historyState
+	stagingRoot         string
+	mu                  sync.RWMutex
+	loginMu             sync.Mutex
+	client              *messagix.Client
+	pendingLogin        *messagix.Client
+	pendingLoginStarted bool
+	pendingLoginStep    *bridgev2.LoginStep
+	pendingLoginCancel  context.CancelCauseFunc
+	status              string
+	userID              int64
+	name                string
+	avatarURL           string
+	db                  *sql.DB
+	backfill            *backfillCoordinator
+	waStore             *sqlstore.Container
+	waClient            *whatsmeow.Client
+	waClientUserID      int64
+	events              *eventstore.Notifier
+	// typingTaskExecutor/typingPresenceSender override the live clients for
+	// the typing-send route in tests; nil means use state.client/state.waClient.
+	typingTaskExecutor   statelessTaskExecutor
+	typingPresenceSender chatPresenceSender
+	// readTaskExecutor overrides the live client for the mark-as-read route in
+	// tests; nil means use state.client.
+	readTaskExecutor readTaskExecutor
+	// editTaskExecutor overrides the live client for the edit-message route in
+	// tests; nil means use state.client.
+	editTaskExecutor editTaskExecutor
+	// unsendTaskExecutor overrides the live client for the unsend routes in
+	// tests; nil means use state.client.
+	unsendTaskExecutor  unsendTaskExecutor
+	forwardTaskExecutor forwardTaskExecutor
+	// threadMgmtTaskExecutor overrides the live client for thread management routes in
+	// tests; nil means use state.client.
+	threadMgmtTaskExecutor threadMgmtTaskExecutor
+	// pollTaskExecutor overrides the live client for poll routes in tests;
+	// nil means use state.client.
+	pollTaskExecutor pollTaskExecutor
+	// groupTaskExecutor overrides the live client for group management routes
+	// in tests; nil means use state.client.
+	groupTaskExecutor groupTaskExecutor
+	// e2eeActionSenderOverride overrides the live whatsmeow client for the E2EE
+	// edit/unsend/reaction routes in tests; nil means use state.waClient.
+	e2eeActionSenderOverride e2eeActionSender
+	// reactionTaskExecutor overrides the live client for the Lightspeed
+	// reaction routes in tests; nil means use state.client.
+	reactionTaskExecutor unsendTaskExecutor
+}
+
+type historyState struct {
+	historyMu        sync.Mutex
+	historyPreviewMu sync.Mutex
+	historyRunMu     sync.Mutex
+}
+
+type hydrationState struct {
+	hydrationMu              sync.Mutex
+	hydratingContacts        bool
+	hydratedContacts         map[int64]time.Time
+	hydratedGroups           map[int64]time.Time
+	bulkContactsSyncedUserID int64
+	joinedGroupsSyncedUserID int64
+}
+
+type threadBackfillState struct {
+	threadListBackfillMu       sync.Mutex
+	threadBackfillCancel       context.CancelFunc
+	threadBackfillRunning      bool
+	threadBackfillRegularPages int
+	threadBackfillE2EEPages    int
+}
+
+type mediaState struct {
+	mediaRefreshMu    sync.Mutex
+	mediaRefreshLocks map[string]*sync.Mutex
+	giphy             giphyCatalog
+	stickerPacks      stickerPackCache
+}
+
+type diagnosticState struct {
+	diagMu       sync.Mutex
+	recentErrors []string
+}

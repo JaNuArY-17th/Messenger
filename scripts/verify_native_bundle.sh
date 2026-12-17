@@ -30,6 +30,20 @@ if find "$APP_BUNDLE" -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.html'
     exit 1
 fi
 
+# SwiftPM's Bundle.module uses the package and target names.
+RESOURCE_BUNDLE="$APP_BUNDLE/Contents/Resources/Messenger_MessengerNative.bundle"
+for resource in \
+    "Contents/Resources/Fonts/GoogleSansText-Regular.ttf" \
+    "Contents/Resources/Fonts/GoogleSansText-Medium.ttf" \
+    "Contents/Resources/Fonts/GoogleSansText-Bold.ttf" \
+    "Contents/Resources/emoji-test.txt"
+do
+    if [[ ! -f "$RESOURCE_BUNDLE/$resource" ]]; then
+        echo "Required Swift resource missing: $RESOURCE_BUNDLE/$resource" >&2
+        exit 1
+    fi
+done
+
 for executable in \
     "$APP_BUNDLE/Contents/MacOS/Messenger" \
     "$APP_BUNDLE/Contents/Helpers/MessengerBackend"

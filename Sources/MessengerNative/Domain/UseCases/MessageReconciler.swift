@@ -9,7 +9,7 @@ enum MessageReconciler {
     }
 
     /// Prepends an older cursor page without re-sorting the already ordered window.
-    static func prependOlderPage(_ older: [ChatMessage], to existing: [ChatMessage]) -> [ChatMessage] {
+    static func prependOlderPage(_ older: [Message], to existing: [Message]) -> [Message] {
         guard !existing.isEmpty else { return older }
         guard !older.isEmpty else { return existing }
         let olderIDs = Set(older.map(\.id))
@@ -17,11 +17,11 @@ enum MessageReconciler {
     }
 
     private static func replacingLocalSendProvenance(
-        of message: ChatMessage,
+        of message: Message,
         createdAt: Date?,
         baselineCount: Int?
-    ) -> ChatMessage {
-        ChatMessage(
+    ) -> Message {
+        Message(
             id: message.id,
             senderName: message.senderName,
             senderID: message.senderID,
@@ -40,13 +40,17 @@ enum MessageReconciler {
             readReceipts: message.readReceipts,
             dataSource: message.dataSource,
             isOptimistic: message.isOptimistic,
+            isEdited: message.isEdited,
+            isPinned: message.isPinned,
+            canForward: message.canForward,
+            poll: message.poll,
             optimisticCreatedAt: createdAt,
             optimisticBaselineCount: baselineCount
         )
     }
 
     /// Reconciles optimistic local sends with messages confirmed by the backend.
-    static func reconcileMessages(existing: [ChatMessage], incoming: [ChatMessage]) -> [ChatMessage] {
+    static func reconcileMessages(existing: [Message], incoming: [Message]) -> [Message] {
         // Native text sends are settled by request ID, never by matching body text.
         let tracked = existing.filter {
             $0.id.hasPrefix("opt_text_") || $0.id.hasPrefix("failed_opt_text_") || $0.id.hasPrefix("uncertain_opt_text_")
@@ -79,7 +83,7 @@ enum MessageReconciler {
         // Historical identical messages remain untouched once the local-send marker expires.
         let recentStartIndex = max(0, incoming.count - 10)
         var acceptedOutgoingCounts: [String: Int] = [:]
-        let reconciledIncoming = incoming.enumerated().compactMap { index, message -> ChatMessage? in
+        let reconciledIncoming = incoming.enumerated().compactMap { index, message -> Message? in
             guard index >= recentStartIndex, message.isOutgoing else { return message }
             let key = normalizeMessageText(message.text)
             guard let expectedCount = expectedOutgoingCounts[key] else { return message }
@@ -141,10 +145,10 @@ enum MessageReconciler {
     /// boundary must still be present in both windows and the snapshot must contain
     /// rows before it, otherwise its temporal relationship cannot be proven.
     static func mergeOlderMessageWindow(
-        existing: [ChatMessage],
-        incoming: [ChatMessage],
+        existing: [Message],
+        incoming: [Message],
         oldestID: String
-    ) -> [ChatMessage]? {
+    ) -> [Message]? {
         guard existing.contains(where: { $0.id == oldestID }),
               let boundaryIndex = incoming.firstIndex(where: { $0.id == oldestID }),
               boundaryIndex > 0 else { return nil }
@@ -152,7 +156,7 @@ enum MessageReconciler {
     }
 
     /// Insert each new run next to a shared message and refresh rows already in the cache.
-    static func mergeMessageWindow(existing: [ChatMessage], incoming: [ChatMessage]) -> [ChatMessage] {
+    static func mergeMessageWindow(existing: [Message], incoming: [Message]) -> [Message] {
         let confirmed = existing.filter { !$0.isOptimistic }
         let updates = Dictionary(incoming.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let existingIDs = Set(confirmed.map(\.id))
@@ -162,9 +166,9 @@ enum MessageReconciler {
         }
         guard incoming.contains(where: { existingIDs.contains($0.id) }) else { return confirmed }
 
-        var insertBefore: [String: [ChatMessage]] = [:]
-        var insertAfter: [String: [ChatMessage]] = [:]
-        var pending: [ChatMessage] = []
+        var insertBefore: [String: [Message]] = [:]
+        var insertAfter: [String: [Message]] = [:]
+        var pending: [Message] = []
         var seen = Set<String>()
         var lastShared: String?
         for message in incoming where seen.insert(message.id).inserted {

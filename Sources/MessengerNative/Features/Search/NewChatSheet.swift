@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct NewChatSheet: View {
-    @Bindable var store: MessengerStore
+    @Bindable var store: WorkspaceStore
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var isSearchFocused: Bool
@@ -34,7 +34,7 @@ struct NewChatSheet: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(store.newChatGroupMode ? "New group" : "New chat")
                             .font(.googleSans(size: 19, weight: .bold))
-                        Text(store.newChatGroupMode ? "Select people, then create the group" : "Choose someone on Messenger")
+                        Text(store.newChatGroupMode ? "Select people, then create the group" : "Choose someone on \(store.activeProviderTitle)")
                             .font(.googleSans(size: 12, weight: .regular))
                             .foregroundStyle(.secondary)
                     }

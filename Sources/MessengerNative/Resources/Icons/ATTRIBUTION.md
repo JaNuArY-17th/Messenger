@@ -17,3 +17,7 @@ The icon assets have been recolored at display time; the Dock app icon uses the 
 
 - Source: https://www.svgrepo.com/svg/460074/send
 - License: CC0
+
+Provider Instagram and Zalo marks are from Simple Icons (CC0-1.0):
+https://github.com/simple-icons/simple-icons
+Brand names and marks remain the property of their respective owners.

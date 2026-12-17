@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 
 @main
-struct MessengerNativeApp: App {
-    @State private var store = MessengerStore()
+struct MessengerApp: App {
+    @State private var store = WorkspaceStore()
     @State private var backendProcess = BackendProcess.shared
     @AppStorage("messenger.appearance.colorScheme") private var appearanceColorScheme = AppearanceColorScheme.system.rawValue
     @AppStorage("messenger.appearance.liquidGlassEnabled") private var liquidGlassEnabled = true
@@ -40,9 +40,7 @@ struct MessengerNativeApp: App {
                 }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
                     // Resume the Messenger connection promptly after macOS wakes.
-                    if store.authState == .ready {
-                        store.forceSync()
-                    }
+                    store.syncConnectedProviders()
                 }
         }
         .windowStyle(.hiddenTitleBar)
@@ -61,7 +59,7 @@ struct MessengerNativeApp: App {
                 .keyboardShortcut("f", modifiers: .command)
 
                 Button("Sync Messages") {
-                    store.forceSync()
+                    store.syncConnectedProviders()
                 }
                 .keyboardShortcut("r", modifiers: .command)
 
@@ -94,9 +92,9 @@ struct MessengerNativeApp: App {
                 .preferredColorScheme(preferredColorScheme)
         } label: {
             HStack(spacing: 3) {
-                SolarIcon(name: store.unreadTotalCount > 0 ? .chatRoundUnread : .chatRound, size: 16)
-                if store.unreadTotalCount > 0 {
-                    Text("\(store.unreadTotalCount)")
+                SolarIcon(name: store.totalUnreadCount > 0 ? .chatRoundUnread : .chatRound, size: 16)
+                if store.totalUnreadCount > 0 {
+                    Text("\(store.totalUnreadCount)")
                         .font(.googleSans(size: 11).monospacedDigit())
                 }
             }

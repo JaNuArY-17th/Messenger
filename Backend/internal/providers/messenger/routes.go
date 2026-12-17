@@ -1,0 +1,50 @@
+package messenger
+
+import (
+	"messenger-native/backend/internal/providers/messenger/inbox"
+	"net/http"
+)
+
+func registerRoutes(mux *http.ServeMux, state *messengerRuntime) {
+	db := state.db
+	inbox.RegisterThreadPageRoute(mux, db)
+	registerThreadBackfillRoutes(mux, state)
+	registerDiagnosticsRoute(mux, state)
+	registerTypingRoute(mux, db)
+	registerTypingSendRoute(mux, state)
+	registerEventRoute(mux, state)
+	registerProfileRoute(mux, state)
+	registerOutboxRoutes(mux, state)
+	registerStickerRoutes(mux, state)
+	registerStickerPackRoutes(mux, state)
+	registerGiphyRoutes(mux, state)
+	registerDraftRoutes(mux, state)
+	registerMessageEditRoute(mux, state)
+	registerMessageForwardRoutes(mux, state)
+	registerMessageUnsendRoute(mux, state)
+	registerThreadManagementRoutes(mux, state)
+	registerThreadPeerRoutes(mux, state)
+	registerPollRoutes(mux, state)
+	registerGroupManagementRoutes(mux, state)
+	registerHistoryRoutes(mux, state)
+	registerNativeLoginCancelRoute(mux, state)
+	registerThreadSearchRoute(mux, db)
+	registerThreadMessagesRoute(mux, state)
+	registerThreadParticipantsRoute(mux, state)
+	registerThreadReadRoute(mux, state)
+	registerReactionRoutes(mux, state)
+	registerHealthRoute(mux, state)
+	registerSessionCredentialsRoute(mux, state)
+	registerLogoutRoute(mux, state, db)
+	registerSyncRoute(mux, state, db)
+	registerNativeLoginRoute(mux, state, db)
+	registerCookieLoginRoute(mux, state, db)
+	registerUserSearchRoute(mux, state)
+	registerOpenChatRoute(mux, state, db)
+	registerMediaDownloadRoute(mux, state, db)
+	registerMediaProxyRoute(mux, state)
+	registerThreadHistoryRoute(mux, state, db)
+	registerThreadMuteRoute(mux, state, db)
+	registerTextSendRoute(mux, state, db)
+	registerMediaSendRoute(mux, state, db)
+}

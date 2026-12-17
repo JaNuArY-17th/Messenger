@@ -1,0 +1,103 @@
+import Foundation
+
+struct BackendThread: Decodable, Identifiable, Sendable {
+    let id: String
+    let title: String
+    let snippet: String
+    let avatarURL: String?
+    let updatedAt: Int64
+    let unread: Bool
+    let muted: Bool
+    let isGroup: Bool?
+    let isE2EE: Bool?
+
+    init(
+        id: String,
+        title: String,
+        snippet: String,
+        avatarURL: String? = nil,
+        updatedAt: Int64,
+        unread: Bool,
+        muted: Bool,
+        isGroup: Bool? = nil,
+        isE2EE: Bool? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.snippet = snippet
+        self.avatarURL = avatarURL
+        self.updatedAt = updatedAt
+        self.unread = unread
+        self.muted = muted
+        self.isGroup = isGroup
+        self.isE2EE = isE2EE
+    }
+}
+
+struct BackendThreadPageCursor: Decodable, Sendable {
+    let updatedAt: Int64
+    let threadID: String
+}
+
+struct BackendThreadPage: Decodable, Sendable {
+    let threads: [BackendThread]
+    let nextCursor: BackendThreadPageCursor?
+    let hasMore: Bool
+    let unreadCount: Int
+    let unreadMessageCount: Int?
+}
+
+struct BackendThreadBackfillSettings: Codable, Sendable, Equatable {
+    let batchCount: Int
+    let batchDelayMs: Int
+    let status: String
+    let regularCompleted: Bool
+    let e2eeCompleted: Bool
+    let regularPagesLoaded: Int
+    let e2eePagesLoaded: Int
+}
+
+struct BackendFetchMoreThreadsResult: Decodable, Sendable {
+    let state: String
+    let threadsFetched: Int
+    let hasMore: Bool
+}
+
+
+
+struct BackendUserSearchResult: Decodable, Sendable {
+    let userID: String
+    let title: String
+    let avatarURL: String?
+}
+
+/// A locally synced group member. `isAdmin == nil` means Messenger has not
+/// reported the admin role for this member yet — the UI must not guess.
+
+
+
+struct ThreadParticipantList: Decodable, Sendable {
+    let threadID: String
+    let participants: [ThreadParticipant]
+}
+
+struct MuteRequest: Encodable, Sendable {
+    let muted: Bool
+}
+
+struct ThreadBackfillUpdateRequest: Encodable, Sendable {
+    let batchCount: Int
+    let batchDelayMs: Int
+}
+
+struct OpenChatRequest: Encodable, Sendable {
+    let userID: String
+}
+
+struct BackendMuteResult: Decodable, Sendable {
+    let muted: Bool
+}
+
+struct OpenChatResult: Decodable, Sendable {
+    let threadID: String
+}

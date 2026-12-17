@@ -1,0 +1,51 @@
+package inbox
+
+import (
+	"context"
+	"database/sql"
+	"testing"
+
+	_ "modernc.org/sqlite"
+)
+
+func TestUnreadMessageTotalReconcilesSnapshotsAndMessages(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`
+        CREATE TABLE threads (id TEXT PRIMARY KEY, unread INTEGER, unread_message_count INTEGER, unread_snapshot_at INTEGER, last_read_at INTEGER);
+        CREATE TABLE messages (id TEXT PRIMARY KEY, thread_id TEXT, outgoing INTEGER, timestamp INTEGER);
+        INSERT INTO threads VALUES ('a',1,2,100,20), ('b',1,1,80,10), ('c',0,0,50,50);
+        INSERT INTO messages VALUES ('old','a',0,90), ('new','a',0,110), ('sent','a',1,120), ('b1','b',0,70);
+    `)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int64) {
+		t.Helper()
+		got, err := unreadMessageTotal(context.Background(), db)
+		if err != nil || got == nil || *got != want {
+			t.Fatalf("count=%v want=%d err=%v", got, want, err)
+		}
+	}
+	check(4)
+	// A refreshed snapshot already includes the newly received message.
+	if _, err = db.Exec(`UPDATE threads SET unread_message_count=3, unread_snapshot_at=110 WHERE id='a'`); err != nil {
+		t.Fatal(err)
+	}
+	check(4)
+	// Reading a thread removes its baseline and does not affect other chats.
+	if _, err = db.Exec(`UPDATE threads SET unread=0, last_read_at=110 WHERE id='a'`); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	if _, err = db.Exec(`UPDATE threads SET unread_message_count=NULL WHERE id='b'`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := unreadMessageTotal(context.Background(), db)
+	if err != nil || got != nil {
+		t.Fatalf("unknown count=%v err=%v", got, err)
+	}
+}

@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "MessengerNative",
+    name: "Messenger",
     platforms: [
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "MessengerNative", targets: ["MessengerNative"])
+        .executable(name: "Messenger", targets: ["MessengerNative"])
     ],
     targets: [
         .executableTarget(

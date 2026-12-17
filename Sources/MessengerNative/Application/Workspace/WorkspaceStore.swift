@@ -1,0 +1,216 @@
+import Foundation
+import Observation
+import SwiftUI
+
+@MainActor
+@Observable
+final class WorkspaceStore {
+    let settingsService: SettingsService
+    private let providers: [MessagingProviderID: any MessagingProvider]
+    private(set) var activeProviderID: MessagingProviderID
+    private(set) var route: WorkspaceRoute = .unified
+    var showQuickSwitcher = false
+    var unifiedSearch = ""
+    var unifiedUnreadOnly = false
+
+    init(providers suppliedProviders: [any MessagingProvider]? = nil) {
+        let settings = SettingsService()
+        let providers = suppliedProviders ?? [MessengerAdapter(store: MessengerStore(settingsService: settings))]
+        self.settingsService = settings
+        precondition(!providers.isEmpty)
+        precondition(Set(providers.map(\.id)).count == providers.count)
+        self.providers = Dictionary(uniqueKeysWithValues: providers.map { ($0.id, $0) })
+        self.activeProviderID = providers[0].id
+        for provider in providers {
+            let id = provider.id
+            provider.setOpenConversationHandler { [weak self] conversationID, accountID in
+                self?.openExternalConversation(provider: id, id: conversationID, accountID: accountID)
+            }
+        }
+    }
+
+    private var activeProvider: any MessagingProvider { providers[activeProviderID]! }
+    var session: any MessagingSession { activeProvider.session }
+    var availableProviders: [MessagingProviderID] {
+        MessagingProviderID.allCases.filter { providers[$0] != nil }
+    }
+    var connectedProviders: [MessagingProviderID] {
+        MessagingProviderID.allCases.filter { providers[$0]?.accountID != nil }
+    }
+    var hasConnectedAccount: Bool { !connectedProviders.isEmpty }
+    var totalUnreadCount: Int {
+        providers.values.reduce(0) { $0 + ($1.accountID == nil ? 0 : $1.session.unreadTotalCount) }
+    }
+    func unreadMessages(for provider: MessagingProviderID) -> Int? {
+        guard let adapter = providers[provider], adapter.accountID != nil else { return nil }
+        return adapter.session.unreadMessageCount
+    }
+    var activeProviderTitle: String { activeProviderID.title }
+    var capabilities: MessagingCapabilities { activeProvider.capabilities }
+    func conversationURL(for href: String) -> URL? { activeProvider.conversationURL(for: href) }
+    func profileURL(for href: String) -> URL? { activeProvider.profileURL(for: href) }
+    func gifPreviewURL(_ item: RemoteGIF) -> String? { activeProvider.gifPreviewURL(item) }
+    func mediaURL(attachmentID: String) -> String? { activeProvider.mediaURL(attachmentID: attachmentID) }
+
+    func openNewChat(for providerID: MessagingProviderID) {
+        guard providers[providerID]?.accountID != nil else { return }
+        activeProviderID = providerID
+        session.openNewChat()
+    }
+    func perform(_ action: SidebarAction, on item: WorkspaceConversation) {
+        guard let provider = providers[item.id.account.provider], provider.accountID == item.id.account else { return }
+        if provider.session.selectedFolder != .chats {
+            provider.session.switchFolder(.chats)
+        }
+        provider.session.performSidebarAction(action, threadID: item.id.value)
+    }
+
+    func isPinned(_ item: WorkspaceConversation) -> Bool {
+        guard let provider = providers[item.id.account.provider], provider.accountID == item.id.account else { return false }
+        return provider.session.pinnedThreadIDs.contains(item.id.value)
+    }
+
+    func setPinned(_ pinned: Bool, on item: WorkspaceConversation) {
+        guard let provider = providers[item.id.account.provider], provider.accountID == item.id.account else { return }
+        if provider.session.selectedFolder != .chats {
+            provider.session.switchFolder(.chats)
+        }
+        provider.session.setThreadsPinned([item.id.value], pinned: pinned)
+    }
+
+    var selectedConversationID: WorkspaceConversationID? {
+        guard let account = activeProvider.accountID, let id = session.selectedThreadID else { return nil }
+        return WorkspaceConversationID(account: account, value: id)
+    }
+    var allConversations: [WorkspaceConversation] {
+        let conversations = connectedProviders.flatMap { id -> [WorkspaceConversation] in
+            guard let provider = providers[id], let account = provider.accountID else { return [] }
+            return provider.inboxConversations.map {
+                WorkspaceConversation(id: WorkspaceConversationID(account: account, value: $0.id), conversation: $0)
+            }
+        }
+        return WorkspaceInbox.sorted(conversations)
+    }
+    var unifiedConversations: [WorkspaceConversation] {
+        WorkspaceInbox.sorted(allConversations, query: unifiedSearch, unreadOnly: unifiedUnreadOnly)
+    }
+
+    func startSession() async {
+        let tasks = MessagingProviderID.allCases.compactMap { id -> Task<Void, Never>? in
+            guard let provider = providers[id] else { return nil }
+            return Task { @MainActor in await provider.start() }
+        }
+        for task in tasks { await task.value }
+        if activeProvider.accountID == nil, let first = connectedProviders.first {
+            activeProviderID = first
+        }
+    }
+
+    func navigate(to route: WorkspaceRoute) {
+        if case .provider(let id) = route {
+            guard providers[id]?.accountID != nil else { return }
+            activeProviderID = id
+        }
+        self.route = route
+        if route == .unified {
+            for provider in providers.values where provider.accountID != nil {
+                if provider.session.showUnreadOnly {
+                    provider.session.setUnreadFilter(false)
+                }
+                if provider.session.selectedFolder != .chats {
+                    provider.session.switchFolder(.chats)
+                }
+            }
+        }
+    }
+
+    func selectConversation(_ item: WorkspaceConversation) {
+        guard let provider = providers[item.id.account.provider],
+              provider.accountID == item.id.account else { return }
+        activeProviderID = item.id.account.provider
+        if case .provider(let id) = route, id != activeProviderID {
+            route = .unified
+        }
+        if provider.session.selectedFolder != .chats {
+            provider.session.switchFolder(.chats)
+        }
+        provider.session.selectThread(item.conversation)
+    }
+
+    private func openExternalConversation(provider id: MessagingProviderID, id conversationID: String, accountID: String?) {
+        guard let provider = providers[id], let account = provider.accountID,
+              accountID == nil || account.value == accountID else { return }
+        activeProviderID = id
+        route = .unified
+        provider.openConversation(id: conversationID)
+    }
+
+    var quickSwitchConversations: [WorkspaceConversation] {
+        guard case .provider(let id) = route,
+              let provider = providers[id], let account = provider.accountID else { return allConversations }
+        return provider.session.threads.map {
+            WorkspaceConversation(id: WorkspaceConversationID(account: account, value: $0.id), conversation: $0)
+        }
+    }
+
+    func selectQuickSwitchConversation(_ item: WorkspaceConversation) {
+        if case .provider(let id) = route, id == item.id.account.provider,
+           let provider = providers[id], provider.accountID == item.id.account {
+            activeProviderID = id
+            provider.session.selectThread(item.conversation)
+        } else {
+            selectConversation(item)
+        }
+    }
+
+    func selectThreadByIndex(_ index: Int) {
+        if route == .unified {
+            let items = unifiedConversations
+            guard items.indices.contains(index) else { return }
+            selectConversation(items[index])
+        } else {
+            let items = session.filteredThreads
+            guard items.indices.contains(index) else { return }
+            session.selectThread(items[index])
+        }
+    }
+
+    func syncConnectedProviders() {
+        for provider in providers.values where provider.accountID != nil {
+            provider.session.forceSync()
+        }
+    }
+
+    func loadMoreUnified() {
+        for provider in providers.values where provider.accountID != nil && provider.session.hasMoreThreads && !provider.session.isLoadingMoreThreads {
+            provider.session.loadMoreNativeThreads()
+        }
+    }
+
+    var hasMoreUnified: Bool {
+        providers.values.contains { $0.accountID != nil && $0.session.hasMoreThreads }
+    }
+
+    func providerSettingsView(for id: MessagingProviderID) -> AnyView? {
+        providers[id]?.settingsView { [weak self] in
+            guard let self, self.providers[id]?.accountID != nil else { return }
+            self.activeProviderID = id
+            self.session.openRestoreMessagesSheet()
+        }
+    }
+
+    func reconcileConnectedProviders() {
+        if activeProvider.accountID == nil, let first = connectedProviders.first {
+            activeProviderID = first
+        }
+        if case .provider(let id) = route, providers[id]?.accountID == nil {
+            route = .unified
+        }
+    }
+
+    func authenticationView(for id: MessagingProviderID) -> AnyView? {
+        providers[id]?.authenticationView()
+    }
+    func authenticationView() -> AnyView { activeProvider.authenticationView() }
+    func restoreView() -> AnyView { activeProvider.restoreView() }
+}

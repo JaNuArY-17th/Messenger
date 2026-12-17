@@ -1,0 +1,297 @@
+import Foundation
+
+public struct MessageAttachment: Identifiable, Codable, Hashable, Sendable {
+    public let id: String
+    public let kind: String // "image" | "link" | "file" | "sticker" | "video" | "audio"
+    public let url: String
+    public var aspectRatio: Double?
+    public let title: String?
+    public let mimeType: String?
+    public let fileSize: Int64?
+    public let durationMs: Int?
+    public let playableURL: String?
+
+    public init(
+        id: String = UUID().uuidString,
+        kind: String,
+        url: String,
+        aspectRatio: Double? = nil,
+        title: String? = nil,
+        mimeType: String? = nil,
+        fileSize: Int64? = nil,
+        durationMs: Int? = nil,
+        playableURL: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.url = url
+        self.aspectRatio = aspectRatio
+        self.title = title
+        self.mimeType = mimeType
+        self.fileSize = fileSize
+        self.durationMs = durationMs
+        self.playableURL = playableURL
+    }
+}
+
+public struct MessageReaction: Identifiable, Codable, Hashable, Sendable {
+    public var id: String { emoji }
+    public let emoji: String
+    public let count: Int
+    public let actorIDs: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case emoji, count, actorIDs
+    }
+
+    public init(emoji: String, count: Int = 1, actorIDs: [String] = []) {
+        self.emoji = emoji
+        self.count = count
+        self.actorIDs = actorIDs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        emoji = try container.decode(String.self, forKey: .emoji)
+        count = try container.decodeIfPresent(Int.self, forKey: .count) ?? 1
+        actorIDs = try container.decodeIfPresent([String].self, forKey: .actorIDs) ?? []
+    }
+}
+
+public struct MessageReadReceipt: Identifiable, Codable, Hashable, Sendable {
+    public var id: String { userID }
+    public let userID: String
+    public let name: String?
+    public let readTimestampMs: Int64?
+    public let avatarURL: String?
+
+    public init(userID: String, name: String? = nil, readTimestampMs: Int64? = nil, avatarURL: String? = nil) {
+        self.userID = userID
+        self.name = name
+        self.readTimestampMs = readTimestampMs
+        self.avatarURL = avatarURL
+    }
+}
+
+public struct MessageReactionDetail: Identifiable, Codable, Hashable, Sendable {
+    public let id: String
+    public let reactorName: String
+    public let avatarURL: String?
+    public let emoji: String
+    public let subtitle: String?
+    public let profileHref: String?
+    public let canRemove: Bool
+
+    public init(
+        id: String = UUID().uuidString,
+        reactorName: String,
+        avatarURL: String? = nil,
+        emoji: String,
+        subtitle: String? = nil,
+        profileHref: String? = nil,
+        canRemove: Bool = false
+    ) {
+        self.id = id
+        self.reactorName = reactorName
+        self.avatarURL = avatarURL
+        self.emoji = emoji
+        self.subtitle = subtitle
+        self.profileHref = profileHref
+        self.canRemove = canRemove
+    }
+}
+
+public struct ReplyPreview: Codable, Hashable, Sendable {
+    public let senderName: String
+    public let targetID: String?
+    public let snippet: String
+
+    public init(senderName: String, snippet: String, targetID: String? = nil) {
+        self.senderName = senderName
+        self.targetID = targetID
+        self.snippet = snippet
+    }
+}
+
+public struct PollOptionContent: Identifiable, Codable, Hashable, Sendable {
+    public var id: Int64 { optionID }
+    public let optionID: Int64
+    public let text: String
+    public let voteCount: Int
+    public let voted: Bool
+
+    public init(optionID: Int64, text: String, voteCount: Int = 0, voted: Bool = false) {
+        self.optionID = optionID
+        self.text = text
+        self.voteCount = voteCount
+        self.voted = voted
+    }
+}
+
+public struct PollContent: Codable, Hashable, Sendable {
+    public let pollID: Int64
+    public let question: String
+    public let options: [PollOptionContent]
+
+    public init(pollID: Int64, question: String, options: [PollOptionContent]) {
+        self.pollID = pollID
+        self.question = question
+        self.options = options
+    }
+}
+
+public struct Message: Identifiable, Codable, Hashable, Sendable {
+    public let id: String
+    public let senderName: String
+    public let senderID: String?
+    public var senderAvatarURL: String?
+    public let isOutgoing: Bool
+    public let text: String
+    public let timestampText: String
+    public let timestampMs: Int64?
+    public let offlineThreadingID: String?
+    public let sectionTimestamp: String?
+    public let attachments: [MessageAttachment]
+    public let reactions: [MessageReaction]
+    public let replyTo: ReplyPreview?
+    public let deliveryStatus: String?
+    public let seenByAvatars: [String]
+    public let readReceipts: [MessageReadReceipt]
+    public let dataSource: String?
+    public let isOptimistic: Bool
+    public let isEdited: Bool
+    public let isPinned: Bool
+    public let canForward: Bool
+    public let poll: PollContent?
+    public let optimisticCreatedAt: Date?
+    public let optimisticBaselineCount: Int?
+
+    /// A compact quote for messages that contain only an attachment.
+    public var replyQuoteSnippet: String {
+        if !text.isEmpty { return text }
+        switch attachments.first?.kind {
+        case "image": return "[Photo]"
+        case "sticker": return "[Sticker]"
+        case "video": return "[Video]"
+        case "gif": return "[GIF]"
+        case "audio": return "[Audio]"
+        default: return "[File]"
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case senderName
+        case senderID, senderAvatarURL
+        case isOutgoing
+        case text
+        case timestampText
+        case timestampMs
+        case offlineThreadingID
+        case sectionTimestamp
+        case attachments
+        case reactions
+        case replyTo
+        case deliveryStatus
+        case seenByAvatars
+        case readReceipts
+        case dataSource
+        case isOptimistic
+        case isEdited
+        case isPinned, canForward
+        case poll
+    }
+
+    public init(
+        id: String,
+        senderName: String,
+        senderID: String? = nil,
+        senderAvatarURL: String? = nil,
+        isOutgoing: Bool,
+        text: String,
+        timestampText: String = "",
+        timestampMs: Int64? = nil,
+        offlineThreadingID: String? = nil,
+        sectionTimestamp: String? = nil,
+        attachments: [MessageAttachment] = [],
+        reactions: [MessageReaction] = [],
+        replyTo: ReplyPreview? = nil,
+        deliveryStatus: String? = nil,
+        seenByAvatars: [String] = [],
+        readReceipts: [MessageReadReceipt] = [],
+        dataSource: String? = nil,
+        isOptimistic: Bool = false,
+        isEdited: Bool = false,
+        isPinned: Bool = false,
+        canForward: Bool = false,
+        poll: PollContent? = nil,
+        optimisticCreatedAt: Date? = nil,
+        optimisticBaselineCount: Int? = nil
+    ) {
+        self.id = id
+        self.senderName = senderName
+        self.senderID = senderID
+        self.senderAvatarURL = senderAvatarURL
+        self.isOutgoing = isOutgoing
+        self.text = text
+        self.timestampText = timestampText
+        self.timestampMs = timestampMs
+        self.offlineThreadingID = offlineThreadingID
+        self.sectionTimestamp = sectionTimestamp
+        self.attachments = attachments
+        self.reactions = reactions
+        self.replyTo = replyTo
+        self.deliveryStatus = deliveryStatus
+        self.seenByAvatars = seenByAvatars
+        self.readReceipts = readReceipts
+        self.dataSource = dataSource
+        self.isOptimistic = isOptimistic
+        self.isEdited = isEdited
+        self.isPinned = isPinned
+        self.canForward = canForward
+        self.poll = poll
+        self.optimisticCreatedAt = optimisticCreatedAt
+        self.optimisticBaselineCount = optimisticBaselineCount
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        senderName = try container.decode(String.self, forKey: .senderName)
+        senderID = try container.decodeIfPresent(String.self, forKey: .senderID)
+        senderAvatarURL = try container.decodeIfPresent(String.self, forKey: .senderAvatarURL)
+        isOutgoing = try container.decode(Bool.self, forKey: .isOutgoing)
+        text = try container.decode(String.self, forKey: .text)
+        timestampText = try container.decodeIfPresent(String.self, forKey: .timestampText) ?? ""
+        timestampMs = try container.decodeIfPresent(Int64.self, forKey: .timestampMs)
+        offlineThreadingID = try container.decodeIfPresent(String.self, forKey: .offlineThreadingID)
+        sectionTimestamp = try container.decodeIfPresent(String.self, forKey: .sectionTimestamp)
+        attachments = try container.decodeIfPresent([MessageAttachment].self, forKey: .attachments) ?? []
+        reactions = try container.decodeIfPresent([MessageReaction].self, forKey: .reactions) ?? []
+        replyTo = try container.decodeIfPresent(ReplyPreview.self, forKey: .replyTo)
+        deliveryStatus = try container.decodeIfPresent(String.self, forKey: .deliveryStatus)
+        seenByAvatars = try container.decodeIfPresent([String].self, forKey: .seenByAvatars) ?? []
+        readReceipts = try container.decodeIfPresent([MessageReadReceipt].self, forKey: .readReceipts) ?? []
+        dataSource = try container.decodeIfPresent(String.self, forKey: .dataSource)
+        isOptimistic = try container.decodeIfPresent(Bool.self, forKey: .isOptimistic) ?? false
+        isEdited = try container.decodeIfPresent(Bool.self, forKey: .isEdited) ?? false
+        isPinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        canForward = try container.decodeIfPresent(Bool.self, forKey: .canForward) ?? false
+        poll = try container.decodeIfPresent(PollContent.self, forKey: .poll)
+        optimisticCreatedAt = nil
+        optimisticBaselineCount = nil
+    }
+
+    public var isStandaloneBigEmoji: Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 3, attachments.isEmpty, replyTo == nil else {
+            return false
+        }
+        return trimmed.allSatisfy { ch in
+            ch.unicodeScalars.contains(where: { $0.properties.isEmojiPresentation || $0.properties.isEmoji })
+                && !ch.isASCII
+        }
+    }
+}
+
+public typealias ChatMessage = Message

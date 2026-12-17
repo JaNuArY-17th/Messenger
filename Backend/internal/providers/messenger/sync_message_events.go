@@ -1,0 +1,94 @@
+package messenger
+
+import (
+	"context"
+	"database/sql"
+	"messenger-native/backend/internal/providers/messenger/storage/schema"
+	syncdata "messenger-native/backend/internal/providers/messenger/syncdata"
+	"strconv"
+
+	"go.mau.fi/mautrix-meta/pkg/messagix/table"
+)
+
+func persistSyncMessages(ctx context.Context, tx *sql.Tx, batch *table.LSTable, selfUserID int64, mapThreadKey func(int64) int64, touchedThreads map[string]struct{}) error {
+	var err error
+	for _, edit := range batch.LSEditMessage {
+		if edit.MessageID == "" {
+			continue
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE messages SET body=?, is_edited=1 WHERE id=?`, edit.Text, edit.MessageID); err != nil {
+			return err
+		}
+		if err := schema.TouchMessageThread(ctx, tx, touchedThreads, edit.MessageID); err != nil {
+			return err
+		}
+	}
+	for _, del := range batch.LSDeleteMessage {
+		if del.MessageId == "" {
+			continue
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE messages SET unsent=1, body='' WHERE id=?`, del.MessageId); err != nil {
+			return err
+		}
+		if err := schema.TouchMessageThread(ctx, tx, touchedThreads, del.MessageId); err != nil {
+			return err
+		}
+	}
+	// Pin events describe the thread's shared Messenger pins.
+	for _, clear := range batch.LSClearPinnedMessages {
+		threadID := strconv.FormatInt(mapThreadKey(clear.ThreadKey), 10)
+		if _, err = tx.ExecContext(ctx, `DELETE FROM pinned_messages WHERE thread_id=?`, threadID); err != nil {
+			return err
+		}
+		touchedThreads[threadID] = struct{}{}
+	}
+	for _, pin := range batch.LSSetPinnedMessage {
+		if pin.ThreadKey == 0 || pin.MessageId == "" {
+			continue
+		}
+		threadID := strconv.FormatInt(mapThreadKey(pin.ThreadKey), 10)
+		if _, err = tx.ExecContext(ctx, `INSERT INTO pinned_messages (thread_id,message_id,pinned_at) VALUES (?,?,?) ON CONFLICT(thread_id,message_id) DO UPDATE SET pinned_at=excluded.pinned_at`, threadID, pin.MessageId, pin.PinnedTimestampMs); err != nil {
+			return err
+		}
+		touchedThreads[threadID] = struct{}{}
+	}
+	for _, message := range batch.LSInsertMessage {
+		threadKey := mapThreadKey(message.ThreadKey)
+		touchedThreads[strconv.FormatInt(threadKey, 10)] = struct{}{}
+		if err = syncdata.PersistMessageWithReply(ctx, tx, message.MessageId, threadKey, message.SenderId, message.Text, message.TimestampMs, message.SendStatus, selfUserID, message.ReplySourceId, message.ReplyToUserId, firstNonEmpty(message.ReplyMessageText, message.ReplySnippet)); err != nil {
+			return err
+		}
+		if err = syncdata.PersistMessageStickerID(ctx, tx, message.MessageId, message.StickerId); err != nil {
+			return err
+		}
+	}
+	for _, message := range batch.LSUpsertMessage {
+		threadKey := mapThreadKey(message.ThreadKey)
+		touchedThreads[strconv.FormatInt(threadKey, 10)] = struct{}{}
+		if err = syncdata.PersistMessageWithReply(ctx, tx, message.MessageId, threadKey, message.SenderId, message.Text, message.TimestampMs, message.SendStatus, selfUserID, message.ReplySourceId, message.ReplyToUserId, firstNonEmpty(message.ReplyMessageText, message.ReplySnippet)); err != nil {
+			return err
+		}
+		if err = syncdata.PersistMessageStickerID(ctx, tx, message.MessageId, message.StickerId); err != nil {
+			return err
+		}
+	}
+	for _, message := range batch.LSDeleteThenInsertMessage {
+		threadKey := mapThreadKey(message.ThreadKey)
+		touchedThreads[strconv.FormatInt(threadKey, 10)] = struct{}{}
+		if err = syncdata.PersistMessageWithReply(ctx, tx, message.MessageId, threadKey, message.SenderId, message.Text, message.TimestampMs, message.SendStatus, selfUserID, message.ReplySourceId, message.ReplyToUserId, firstNonEmpty(message.ReplyMessageText, message.ReplySnippet)); err != nil {
+			return err
+		}
+		if err = syncdata.PersistMessageStickerID(ctx, tx, message.MessageId, message.StickerId); err != nil {
+			return err
+		}
+	}
+	for _, reaction := range batch.LSUpsertReaction {
+		if err := schema.TouchMessageThread(ctx, tx, touchedThreads, reaction.MessageId); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO reactions (message_id, actor_id, emoji, count) VALUES (?, ?, ?, 1) ON CONFLICT(message_id, actor_id) DO UPDATE SET emoji=excluded.emoji`, reaction.MessageId, strconv.FormatInt(reaction.ActorId, 10), reaction.Reaction); err != nil {
+			return err
+		}
+	}
+	return nil
+}

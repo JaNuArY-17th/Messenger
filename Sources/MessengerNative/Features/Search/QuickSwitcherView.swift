@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct QuickSwitcherView: View {
-    @Bindable var store: MessengerStore
+    @Bindable var store: WorkspaceStore
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
     @Environment(\.colorScheme) private var colorScheme
     @State private var query = ""
@@ -12,12 +12,12 @@ struct QuickSwitcherView: View {
         store.accentTheme.color
     }
 
-    private var matches: [ThreadItem] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if q.isEmpty { return Array(store.threads.prefix(8)) }
-        return store.threads.filter {
-            $0.title.lowercased().contains(q) || $0.snippet.lowercased().contains(q)
+    private var matches: [WorkspaceConversation] {
+        let items = WorkspaceInbox.sorted(store.quickSwitchConversations, query: query)
+        if case .provider(let provider) = store.route {
+            return Array(items.filter { $0.id.account.provider == provider }.prefix(query.isEmpty ? 8 : Int.max))
         }
+        return Array(items.prefix(query.isEmpty ? 8 : Int.max))
     }
 
     var body: some View {
@@ -69,7 +69,7 @@ struct QuickSwitcherView: View {
                         let list = matches
                         guard !list.isEmpty else { return }
                         let idx = min(max(0, selectedIndex), list.count - 1)
-                        store.selectThread(list[idx])
+                        store.selectQuickSwitchConversation(list[idx])
                         store.showQuickSwitcher = false
                     }
 
@@ -101,9 +101,9 @@ struct QuickSwitcherView: View {
                             .foregroundStyle(.secondary)
                             .padding(.vertical, 32)
                     } else {
-                        ForEach(Array(matches.enumerated()), id: \.element.id) { idx, thread in
-                            QuickSwitcherRow(thread: thread, isHighlighted: idx == selectedIndex, accent: accent) {
-                                store.selectThread(thread)
+                        ForEach(Array(matches.enumerated()), id: \.element.id) { idx, item in
+                            QuickSwitcherRow(thread: item.conversation, isHighlighted: idx == selectedIndex, accent: accent) {
+                                store.selectQuickSwitchConversation(item)
                                 store.showQuickSwitcher = false
                             }
                         }
@@ -129,7 +129,7 @@ private struct ConditionalGlassPillModifier: ViewModifier {
 }
 
 private struct QuickSwitcherRow: View {
-    let thread: ThreadItem
+    let thread: Conversation
     var isHighlighted: Bool = false
     let accent: Color
     let onSelect: () -> Void

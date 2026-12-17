@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Messenger"
 TARGET_NAME="MessengerNative"
-BUILD_DIR="$ROOT_DIR/build"
+BUILD_DIR="${MESSENGER_BUILD_DIR:-$ROOT_DIR/build}"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 if [[ "${1:-}" == "--injection" ]]; then
     BUILD_DIR="$BUILD_DIR/injection"
@@ -23,12 +23,12 @@ if [[ "${1:-}" == "--injection" ]]; then
         exit 1
     fi
     if pgrep -x "$APP_NAME" >/dev/null; then
-        echo "Quit MessengerNative and Messenger Dev before starting InjectionIII." >&2
+        echo "Quit Messenger and Messenger Dev before starting InjectionIII." >&2
         exit 1
     fi
     # InjectionIII looks up each file's compiler command in the Xcode build log.
     DERIVED_DATA="$HOME/Library/Developer/Xcode/DerivedData/MessengerNativeInjection-$(pwd | cksum | cut -d' ' -f1)"
-    xcodebuild -quiet -scheme "$TARGET_NAME" -destination "platform=macOS,arch=$(uname -m)" \
+    xcodebuild -quiet -scheme "$APP_NAME" -destination "platform=macOS,arch=$(uname -m)" \
         -derivedDataPath "$DERIVED_DATA" -configuration Debug EMIT_FRONTEND_COMMAND_LINES=YES \
         'OTHER_SWIFT_FLAGS=$(inherited) -DINJECTION -Xfrontend -enable-experimental-opaque-type-erasure' \
         'OTHER_LDFLAGS=$(inherited) -Xlinker -interposable' build
@@ -37,8 +37,12 @@ else
     swift build -c release
     BIN_PATH="$(swift build -c release --show-bin-path)"
 fi
-EXECUTABLE="$BIN_PATH/$TARGET_NAME"
-SWIFT_BUNDLE="$BIN_PATH/${TARGET_NAME}_${TARGET_NAME}.bundle"
+EXECUTABLE="$BIN_PATH/$APP_NAME"
+SWIFT_BUNDLE="$BIN_PATH/${APP_NAME}_${TARGET_NAME}.bundle"
+if [[ ! -d "$SWIFT_BUNDLE" ]]; then
+    echo "Required Swift resource bundle missing: $SWIFT_BUNDLE" >&2
+    exit 1
+fi
 
 echo "==> Assembling $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"
@@ -63,9 +67,7 @@ chmod +x "$HELPERS_DIR/MessengerBackend"
 "$ROOT_DIR/scripts/package-corresponding-source.sh" "$RESOURCES_DIR"
 
 # Copy the SwiftPM resource bundle.
-if [ -d "$SWIFT_BUNDLE" ]; then
-    cp -R "$SWIFT_BUNDLE" "$RESOURCES_DIR/"
-fi
+cp -R "$SWIFT_BUNDLE" "$RESOURCES_DIR/"
 
 "$ROOT_DIR/scripts/verify_native_bundle.sh" "$APP_BUNDLE"
 TMPDIR=/tmp "$ROOT_DIR/scripts/smoke_backend_bundle.sh" "$APP_BUNDLE"

@@ -1,28 +1,26 @@
 import SwiftUI
 
 struct NavigationRailView: View {
-    @Bindable var store: MessengerStore
+    @Bindable var store: WorkspaceStore
     @Binding var isExpanded: Bool
     let onToggleExpand: () -> Void
     let onOpenSettings: () -> Void
+    var onConnectProvider: (MessagingProviderID) -> Void = { _ in }
     @State private var isProfileMenuPresented = false
     @State private var profileSkeletonTimedOut = false
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
 
     private var accent: Color { store.accentTheme.color }
-    private var visibleFolders: [InboxFolder] {
-        InboxFolder.allCases.filter { $0 != .marketplace }
-    }
     private var railWidth: CGFloat { isExpanded ? 190 : 50 }
     private var profileName: String {
-        guard let name = store.messengerProfile?.name, !name.isEmpty else { return "Messenger" }
+        guard let name = store.profile?.name, !name.isEmpty else { return "Messenger" }
         return name
     }
     private var secondaryProfileLine: String? {
-        if let nickname = store.messengerProfile?.nickname, !nickname.isEmpty {
+        if let nickname = store.profile?.nickname, !nickname.isEmpty {
             return nickname
         }
-        if let username = store.messengerProfile?.username, !username.isEmpty {
+        if let username = store.profile?.username, !username.isEmpty {
             return username
         }
         return nil
@@ -30,10 +28,24 @@ struct NavigationRailView: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            ForEach(visibleFolders) { folder in
-                folderButton(folder)
+            workspaceButton(title: store.l10n.text("Inbox chung", "Unified inbox"), icon: "tray.full", route: .unified)
+            ForEach(store.connectedProviders) { provider in
+                workspaceButton(title: provider.title, icon: "bubble.left.and.bubble.right", route: .provider(provider))
             }
-
+            ForEach(store.availableProviders.filter { !store.connectedProviders.contains($0) }) { provider in
+                Button {
+                    onConnectProvider(provider)
+                } label: {
+                    if isExpanded {
+                        Label("Connect \(provider.title)", systemImage: "plus.circle")
+                            .lineLimit(1)
+                    } else {
+                        Image(systemName: "plus.circle").frame(width: 46, height: 46)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("Connect \(provider.title)")
+            }
             Spacer(minLength: 12)
 
             footer
@@ -43,9 +55,8 @@ struct NavigationRailView: View {
         .padding(.bottom, 10)
         .frame(width: railWidth)
         .frame(maxHeight: .infinity)
-        .clipped()
-        .task(id: store.authState == .ready && store.messengerProfile == nil) {
-            guard store.authState == .ready && store.messengerProfile == nil else {
+        .task(id: store.authState == .ready && store.profile == nil) {
+            guard store.authState == .ready && store.profile == nil else {
                 profileSkeletonTimedOut = false
                 return
             }
@@ -55,45 +66,27 @@ struct NavigationRailView: View {
         }
     }
 
-    private func folderButton(_ folder: InboxFolder) -> some View {
-        let selected = store.selectedFolder == folder
-        let showsBadge = !isExpanded && folder == .chats && store.unreadTotalCount > 0
-        let badgeSize: CGFloat = store.unreadTotalCount > 99 ? 14 : (store.unreadTotalCount > 9 ? 11 : 9)
+    private func workspaceButton(title: String, icon: String, route: WorkspaceRoute) -> some View {
+        let selected = store.route == route
         return Button {
-            store.switchFolder(folder)
+            store.navigate(to: route)
         } label: {
             HStack(spacing: 12) {
-                SolarIcon(name: folder.icon, size: 18)
-                    .frame(width: 28, height: 28)
-                    .overlay {
-                        if showsBadge {
-                            ZStack {
-                                Circle().fill(accent)
-                                Text(store.unreadTotalCount > 99 ? "99+" : "\(store.unreadTotalCount)")
-                                    .font(.googleSans(size: store.unreadTotalCount > 99 ? 5 : 6, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .fixedSize()
-                            }
-                                .frame(width: badgeSize, height: badgeSize)
-                                .offset(x: 6, y: -6)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        }
+                Group {
+                    if route == .provider(.messenger) {
+                        MessengerBubbleLogo(size: 23.1)
+                    } else if case .provider(let provider) = route {
+                        ProviderMark(provider: provider, size: 28)
+                    } else {
+                        Image(systemName: icon)
                     }
-
+                }
+                .frame(width: 28, height: 28)
                 if isExpanded {
-                    Text(store.l10n.folderTitle(folder))
+                    Text(title)
                         .font(.googleSans(size: 14, weight: selected ? .semibold : .medium))
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    if folder == .chats && store.unreadTotalCount > 0 {
-                        Text(store.unreadTotalCount > 99 ? "99+" : "\(store.unreadTotalCount)")
-                            .font(.googleSans(size: 11, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .frame(minWidth: 22, minHeight: 22)
-                            .background(accent, in: Capsule())
-                    }
                 }
             }
             .foregroundStyle(selected ? (liquidGlassEnabled ? accent : .white) : Color.primary.opacity(0.72))
@@ -109,15 +102,28 @@ struct NavigationRailView: View {
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
-        .help(store.l10n.folderTitle(folder))
-        .accessibilityLabel(store.l10n.folderTitle(folder))
-        .accessibilityValue(folder == .chats && store.unreadTotalCount > 0 ? "\(store.unreadTotalCount)" : "")
+        .overlay(alignment: .topTrailing) {
+            if case .provider(let provider) = route,
+               let count = store.unreadMessages(for: provider), count > 0 {
+                let diameter: CGFloat = count > 99 ? 25 : (count > 9 ? 21 : 18)
+                Text(count > 99 ? "99+" : "\(count)")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: diameter, height: diameter)
+                    .background(Color.red, in: Circle())
+                    .offset(x: 4, y: -5)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .help(title)
+        .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var footer: some View {
         Group {
-            if store.messengerProfile == nil && store.authState == .ready && !profileSkeletonTimedOut {
+            if store.profile == nil && store.authState == .ready && !profileSkeletonTimedOut {
                 if isExpanded {
                     HStack(spacing: 10) {
                         SkeletonCircle(size: 34)
@@ -169,7 +175,7 @@ struct NavigationRailView: View {
             isProfileMenuPresented.toggle()
         } label: {
             Group {
-                if let profile = store.messengerProfile,
+                if let profile = store.profile,
                    !profile.name.isEmpty || profile.avatarURL != nil || profile.username != nil || profile.nickname != nil {
                     CachedAvatarView(urlString: profile.avatarURL, title: profile.name, size: size, onLoadFailure: {
                         store.refreshProfileAvatar()
