@@ -66,7 +66,7 @@ struct MessageListView: View {
         let matchedHeader = store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader : nil
         let headerTitle = matchedHeader?.title ?? store.activeThread?.title ?? store.activeHeader?.title ?? ""
         let tid = store.selectedThreadID ?? matchedHeader?.threadId ?? ""
-        let group = matchedHeader?.isGroup == true || (store.incomingSendersByThread[tid]?.contains { $0 != headerTitle } ?? false)
+        let group = matchedHeader?.isGroup ?? (store.incomingSendersByThread[tid]?.contains { $0 != headerTitle } ?? false)
         let headerAvatar = group ? nil : (matchedHeader?.avatarURL ?? store.activeThread?.avatarURL ?? matchedHeader?.avatarURL)
 
         return GeometryReader { viewportGeo in
@@ -125,7 +125,7 @@ struct MessageListView: View {
                                 message: msg,
                                 groupPosition: item.position,
                                 isThreadFinal: item.isThreadFinal,
-                                showSenderLabel: !item.samePrev,
+                                showSenderLabel: group && !item.samePrev,
                                 topSpacing: idx == 0 ? 0 : (item.samePrev ? 2 : 10),
                                 maxBubbleWidth: maxBubbleWidth,
                                 incomingAvatarURL: headerAvatar,
