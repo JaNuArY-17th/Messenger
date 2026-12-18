@@ -1,6 +1,9 @@
 import Foundation
 
 extension WorkspaceStore {
+    func resolveUncertainSendAsNotSent(_ item: UncertainSend) {
+        session.resolveUncertainSendAsNotSent(item)
+    }
     var canCreatePollInActiveThread: Bool {
         get { session.canCreatePollInActiveThread }
     }

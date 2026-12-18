@@ -4,6 +4,7 @@ import AppKit
 struct NativeAuthView: View {
     @Bindable var store: MessengerStore
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.connectFormUsesSharedBackground) private var usesSharedBackground
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var accountMode = false
@@ -37,8 +38,10 @@ struct NativeAuthView: View {
 
     var body: some View {
         ZStack {
-            LiquidGlassBackground(accent: accent)
-                .ignoresSafeArea(.container, edges: .top)
+            if !usesSharedBackground {
+                LiquidGlassBackground(accent: accent)
+                    .ignoresSafeArea(.container, edges: .top)
+            }
 
             contentForAuthState
                 .frame(width: 440)
@@ -207,22 +210,14 @@ struct NativeAuthView: View {
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 9) {
-                            SolarIcon(name: .userID, size: 13)
-                                .foregroundStyle(.secondary)
+                        ConnectInputRow(icon: .userID, accent: accent, isFocused: accountField == "username") {
                             TextField(tr("Email hoặc số điện thoại", "Email or phone"), text: binding("username"))
-                                .textFieldStyle(.plain)
-                                .font(.googleSans(size: 12))
                                 .textContentType(.username)
                                 .focused($accountField, equals: "username")
                                 .onSubmit { accountField = "password" }
                         }
-                        .padding(.horizontal, 12)
-                        .liquidGlassSingleLineInput(cornerRadius: 14, isFocused: accountField == "username", accent: accent)
 
-                        HStack(spacing: 9) {
-                            SolarIcon(name: .lock, size: 13)
-                                .foregroundStyle(.secondary)
+                        ConnectInputRow(icon: .lock, accent: accent, isFocused: accountField == "password") {
                             Group {
                                 if passwordVisible {
                                     TextField(tr("Mật khẩu", "Password"), text: binding("password"))
@@ -230,8 +225,6 @@ struct NativeAuthView: View {
                                     SecureField(tr("Mật khẩu", "Password"), text: binding("password"))
                                 }
                             }
-                            .textFieldStyle(.plain)
-                                .font(.googleSans(size: 12))
                             .textContentType(.password)
                             .focused($accountField, equals: "password")
                             .onSubmit { submitAccountForm() }
@@ -245,8 +238,6 @@ struct NativeAuthView: View {
                             .buttonStyle(.plain)
                             .accessibilityLabel(passwordVisible ? tr("Ẩn mật khẩu", "Hide password") : tr("Hiện mật khẩu", "Show password"))
                         }
-                        .padding(.horizontal, 12)
-                        .liquidGlassSingleLineInput(cornerRadius: 14, isFocused: accountField == "password", accent: accent)
 
                         Button(tr("Đăng nhập", "Sign in")) { submitAccountForm() }
                             .buttonStyle(LiquidGlassPrimaryButtonStyle(accent: accent))
@@ -314,7 +305,7 @@ struct NativeAuthView: View {
 
             if showAdvanced {
                 advancedImportView
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .transition(.connectDisclosure)
             }
         }
         .frame(maxWidth: .infinity)
@@ -349,62 +340,29 @@ struct NativeAuthView: View {
 
     private var advancedImportView: some View {
         VStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Open messenger.com in your browser and sign in.")
-                Text("Copy c_user, xs, and datr from DevTools → Application → Cookies.")
-            }
-            .font(.googleSans(size: 11.5, weight: .regular))
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 13)
-            .padding(.vertical, 11)
-            .background(liquidGlassEnabled ? AnyShapeStyle(.thinMaterial) : AnyShapeStyle(Color(nsColor: .controlBackgroundColor)), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-            .overlay {
-                if liquidGlassEnabled {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.8)
-                }
-            }
+            ConnectHelpPanel(lines: [
+                "Open messenger.com in your browser and sign in.",
+                "Copy c_user, xs, and datr from DevTools → Application → Cookies."
+            ])
 
             VStack(spacing: 10) {
-                HStack(spacing: 9) {
-                    SolarIcon(name: .userID, size: 13)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18)
+                ConnectInputRow(icon: .userID, accent: messengerBlue, isFocused: focusedField == .cUser) {
                     TextField("c_user", text: $cUserInput)
-                        .textFieldStyle(.plain)
-                        .font(.googleSans(size: 12))
                         .focused($focusedField, equals: .cUser)
                         .onSubmit { focusedField = .xs }
                 }
-                .padding(.horizontal, 12)
-                .liquidGlassSingleLineInput(cornerRadius: 14, isFocused: focusedField == .cUser, accent: messengerBlue)
 
-                HStack(spacing: 9) {
-                    SolarIcon(name: .lock, size: 13)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18)
+                ConnectInputRow(icon: .lock, accent: messengerBlue, isFocused: focusedField == .xs) {
                     SecureField("xs", text: $xsInput)
-                        .textFieldStyle(.plain)
-                        .font(.googleSans(size: 12))
                         .focused($focusedField, equals: .xs)
                         .onSubmit { focusedField = .datr }
                 }
-                .padding(.horizontal, 12)
-                .liquidGlassSingleLineInput(cornerRadius: 14, isFocused: focusedField == .xs, accent: messengerBlue)
 
-                HStack(spacing: 9) {
-                    SolarIcon(name: .lock, size: 13)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18)
+                ConnectInputRow(icon: .lock, accent: messengerBlue, isFocused: focusedField == .datr) {
                     SecureField("datr", text: $datrInput)
-                        .textFieldStyle(.plain)
-                        .font(.googleSans(size: 12))
                         .focused($focusedField, equals: .datr)
                         .onSubmit { submitImportedSession() }
                 }
-                .padding(.horizontal, 12)
-                .liquidGlassSingleLineInput(cornerRadius: 14, isFocused: focusedField == .datr, accent: messengerBlue)
             }
 
             Button {
@@ -481,7 +439,7 @@ struct NativeAuthView: View {
     }
 }
 
-private struct MessengerLoginButtonStyle: ButtonStyle {
+struct MessengerLoginButtonStyle: ButtonStyle {
     let tint: Color
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
 

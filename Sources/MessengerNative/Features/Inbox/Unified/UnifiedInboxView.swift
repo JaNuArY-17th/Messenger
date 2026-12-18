@@ -4,13 +4,17 @@ struct UnifiedInboxView: View {
     @Bindable var store: WorkspaceStore
     var onCollapseChatList: (() -> Void)? = nil
     @FocusState private var searchFocused: Bool
+    @State private var scrollMetrics = ScrollMetricsModel()
     @State private var deletion: WorkspaceConversation?
+    @State private var blocking: WorkspaceConversation?
+    @State private var menuConversationID: WorkspaceConversationID?
+    @Environment(AppActionMenuController.self) private var actionMenu
 
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 10) {
                 HStack(alignment: .center, spacing: 8) {
-                    Text(store.l10n.text("Inbox chung", "Unified inbox"))
+                    Text(store.allInboxTitle)
                         .font(.googleSans(size: 20, weight: .bold))
                     Spacer()
                     UnifiedNewChatButton(store: store)
@@ -62,40 +66,42 @@ struct UnifiedInboxView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                CustomScrollView {
+                CustomScrollView(metrics: scrollMetrics, onUserScrollOffsetChange: { offset, _ in
+                    store.rememberInboxScroll(offset, for: .unified)
+                }) {
                     LazyVStack(spacing: 6) {
                         ForEach(store.unifiedConversations) { item in
-                            Button {
-                                store.selectConversation(item)
-                            } label: {
-                                VStack(alignment: .trailing, spacing: 0) {
+                            ZStack(alignment: .trailing) {
+                                Button {
+                                    store.selectConversation(item)
+                                } label: {
                                     ThreadRowView(
                                         thread: item.conversation,
                                         isSelected: store.selectedConversationID == item.id,
                                         accentColor: store.accentTheme.color,
                                         isCompact: store.bubbleDensity == .compact,
-                                        tapToOpenText: store.l10n.tapToOpen
+                                        tapToOpenText: store.l10n.tapToOpen,
+                                        provider: item.id.account.provider
                                     )
-                                    Text(item.id.account.provider.title)
-                                        .font(.googleSans(size: 10, weight: .medium))
-                                        .foregroundStyle(.secondary)
-                                        .padding(.trailing, 12)
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    ForEach(actions(for: item)) { action in
+                                        if action.startsSection { Divider() }
+                                        Button(role: action.destructive ? .destructive : nil) {
+                                            action.action()
+                                        } label: {
+                                            Text(action.title)
+                                        }
+                                    }
                                 }
                             }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                if item.conversation.isUnread {
-                                    Button(store.l10n.text("Đánh dấu đã đọc", "Mark as read")) { store.perform(.read, on: item) }
-                                }
-                                Button(item.conversation.isMuted ? store.l10n.unmuteButton : store.l10n.muteButton) {
-                                    store.perform(.mute(!item.conversation.isMuted), on: item)
-                                }
-                                Button(store.isPinned(item) ? store.l10n.text("Bỏ ghim", "Unpin") : store.l10n.text("Ghim", "Pin")) {
-                                    store.setPinned(!store.isPinned(item), on: item)
-                                }
-                                Button(store.l10n.archiveThreadLabel) { store.perform(.archive, on: item) }
-                                Button(store.l10n.text("Xóa hội thoại", "Delete conversation"), role: .destructive) { deletion = item }
-                            }
+                            .modifier(UnifiedChatHoverActions(
+                                isSelected: store.selectedConversationID == item.id,
+                                selectionColor: item.id.account.provider.inboxThemeColor,
+                                isMenuOpen: menuConversationID == item.id,
+                                onOpen: { point in showActions(for: item, at: point) }
+                            ))
                         }
                         if store.hasMoreUnified && store.unifiedSearch.isEmpty && !store.unifiedUnreadOnly {
                             Button(store.l10n.text("Tải thêm", "Load more")) { store.loadMoreUnified() }
@@ -107,7 +113,14 @@ struct UnifiedInboxView: View {
                     .padding(.trailing, 17)
                     .padding(.vertical, 8)
                 }
+                .task {
+                    do { try await Task.sleep(for: .milliseconds(35)) } catch { return }
+                    scrollMetrics.scrollTo(offset: store.inboxScrollOffset(for: .unified) ?? 0)
+                }
             }
+        }
+        .onChange(of: actionMenu.presentation != nil) { _, showing in
+            if !showing { menuConversationID = nil }
         }
         .confirmationDialog(
             store.l10n.text("Xóa hội thoại?", "Delete conversation?"),
@@ -116,8 +129,100 @@ struct UnifiedInboxView: View {
         ) { item in
             Button(store.l10n.text("Xóa", "Delete"), role: .destructive) { store.perform(.delete, on: item) }
             Button(store.l10n.cancel, role: .cancel) {}
+        } message: { item in
+            if item.id.account.provider == .instagram {
+                Text("Deleting an Instagram group also leaves the group.")
+            }
+        }
+        .alert(store.l10n.text("Chặn hội thoại?", "Block conversation?"), isPresented: Binding(
+            get: { blocking != nil }, set: { if !$0 { blocking = nil } }
+        )) {
+            if let item = blocking {
+                Button(store.l10n.text("Xác nhận", "Confirm"), role: .destructive) {
+                    store.perform(.block(!store.isThreadBlockedLocally(item)), on: item)
+                    blocking = nil
+                }
+            }
+            Button(store.l10n.cancel, role: .cancel) { blocking = nil }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func showActions(for item: WorkspaceConversation, at point: CGPoint) {
+        menuConversationID = item.id
+        actionMenu.show(at: point, actions: actions(for: item), width: 236)
+    }
+
+    private func actions(for item: WorkspaceConversation) -> [AppMenuAction] {
+        let l = store.l10n
+        let thread = item.conversation
+        let capabilities = store.capabilities(for: item.id.account.provider)
+        let direct = store.isKnownDirectThread(item)
+        var actions: [AppMenuAction] = []
+        if thread.isUnread {
+            actions.append(AppMenuAction(title: l.text("Đánh dấu đã đọc", "Mark as read"), icon: .letter) {
+                store.perform(.read, on: item)
+            })
+        }
+        actions.append(AppMenuAction(title: thread.isMuted ? l.unmuteButton : l.muteButton, icon: thread.isMuted ? .bell : .bellOff) {
+            store.perform(.mute(!thread.isMuted), on: item)
+        })
+        if direct {
+            actions.append(AppMenuAction(title: l.text("Xem trang cá nhân", "View profile"), icon: .userCircle) {
+                store.perform(.profile, on: item)
+            })
+        }
+        if capabilities.contains(.pinning) {
+            let pinned = store.isPinned(item)
+            actions.append(AppMenuAction(title: pinned ? l.text("Bỏ ghim chat", "Unpin chat") : l.text("Ghim chat", "Pin chat"), icon: .pin, startsSection: true) {
+                store.setPinned(!pinned, on: item)
+            })
+        }
+        if capabilities.contains(.conversationManagement) {
+            actions.append(AppMenuAction(title: l.archiveThreadLabel, icon: .inboxArchive, startsSection: !direct) {
+                store.perform(.archive, on: item)
+            })
+        }
+        if capabilities.contains(.blocking), direct {
+            let blocked = store.isThreadBlockedLocally(item)
+            actions.append(AppMenuAction(title: blocked ? l.text("Bỏ chặn", "Unblock") : l.text("Chặn", "Block"), icon: .shield, startsSection: true) {
+                if blocked { store.perform(.block(false), on: item) }
+                else { blocking = item }
+            })
+        }
+        if capabilities.contains(.deletion) {
+            actions.append(AppMenuAction(title: l.text("Xóa đoạn chat", "Delete chat"), icon: .trash, destructive: true) {
+                deletion = item
+            })
+        }
+        return actions
+    }
+
+}
+
+private struct UnifiedChatHoverActions: ViewModifier {
+    let isSelected: Bool
+    let selectionColor: Color
+    let isMenuOpen: Bool
+    let onOpen: (CGPoint) -> Void
+    @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                InboxHoverActionsOverlay(
+                    isVisible: hovering || isMenuOpen,
+                    overlayColor: inboxHoverOverlayColor(
+                        isSelected: isSelected, selectionColor: selectionColor,
+                        liquidGlassEnabled: liquidGlassEnabled, colorScheme: colorScheme
+                    ),
+                    onOpen: onOpen
+                )
+            }
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
     }
 }
 

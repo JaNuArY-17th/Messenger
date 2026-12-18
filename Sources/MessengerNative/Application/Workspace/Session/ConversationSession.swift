@@ -38,6 +38,7 @@ protocol ConversationSession: AnyObject {
     func messageGroupingInfo(for messageID: String) -> MessageGroupInfo
     func openReactionDetails(for message: Message)
     func react(to message: Message, emoji: String)
+    func setReadVisibility(threadID: String?, messageID: String?, timestamp: Int64)
     func readHistory()
     func refreshProfileAvatar()
     func removeThreadParticipant(_ contactID: String)
@@ -48,4 +49,8 @@ protocol ConversationSession: AnyObject {
     func toggleMuteActiveThread()
     func updateThreadParticipantAdmin(_ contactID: String, isAdmin: Bool)
     func voteOnPoll(_ message: Message, option: PollOptionContent)
+}
+
+extension ConversationSession {
+    func setReadVisibility(threadID: String?, messageID: String?, timestamp: Int64) {}
 }

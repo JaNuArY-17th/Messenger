@@ -13,8 +13,18 @@ struct MessagingCapabilities: OptionSet, Sendable {
     static let forwarding = Self(rawValue: 1 << 7)
     static let polls = Self(rawValue: 1 << 8)
 
+    static let groups = Self(rawValue: 1 << 10)
+    static let conversationManagement = Self(rawValue: 1 << 9)
+    static let pinning = Self(rawValue: 1 << 11)
+    static let groupManagement = Self(rawValue: 1 << 12)
+    static let messageRequests = Self(rawValue: 1 << 13)
+    static let deletion = Self(rawValue: 1 << 14)
+    static let blocking = Self(rawValue: 1 << 15)
+    static let outboxResolution = Self(rawValue: 1 << 16)
+    static let instagram: Self = [.attachments, .stickers, .replies, .reactions, .editing, .unsending, .forwarding, .groups, .pinning, .groupManagement, .messageRequests, .deletion, .blocking, .outboxResolution]
+
     static let messenger: Self = [
         .attachments, .stickers, .gifs, .replies, .reactions,
-        .editing, .unsending, .forwarding, .polls
+        .editing, .unsending, .forwarding, .polls, .conversationManagement, .groups, .pinning, .groupManagement, .messageRequests, .deletion, .blocking
     ]
 }

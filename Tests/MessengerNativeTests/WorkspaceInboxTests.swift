@@ -50,6 +50,18 @@ final class WorkspaceInboxTests: XCTestCase {
     }
 
     @MainActor
+    func testAllInboxBadgeAggregatesConnectedProviders() {
+        let messenger = TestMessagingProvider(account: .init(provider: .messenger, value: "m"), conversations: [])
+        let instagram = TestMessagingProvider(account: .init(provider: .instagram, value: "i"), conversations: [])
+        let workspace = WorkspaceStore(providers: [messenger, instagram])
+        messenger.store.unreadMessageCount = 4
+        instagram.store.unreadTotalCount = 1
+        XCTAssertEqual(workspace.allInboxUnreadBadgeCount, 5)
+        instagram.accountID = nil
+        XCTAssertEqual(workspace.allInboxUnreadBadgeCount, 4)
+    }
+
+    @MainActor
     func testProviderNavigationAndUnifiedFiltering() {
         let a = item(.messenger, title: "Alice", timestamp: 1, unread: true)
         let b = item(.zalo, title: "Bob", timestamp: 2)

@@ -1,19 +1,34 @@
 package app
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"messenger-native/backend/internal/provider"
+	"messenger-native/backend/internal/providers/instagram"
 	"messenger-native/backend/internal/providers/messenger"
+	"messenger-native/backend/internal/providers/messenger/auth"
 	"os"
 )
 
 func registeredProviders() map[provider.ID]provider.Runtime {
 	runtime := messenger.Runtime{}
-	return map[provider.ID]provider.Runtime{runtime.ID(): runtime}
+	ig := instagram.Runtime{}
+	return map[provider.ID]provider.Runtime{runtime.ID(): runtime, ig.ID(): ig}
 }
 
 func Run(args []string) int {
+	if len(args) > 0 && args[0] == "instagram-cookie-login" {
+		if len(args) != 1 {
+			fmt.Fprintln(os.Stderr, "instagram-cookie-login takes no arguments")
+			return 2
+		}
+		if err := auth.RunInstagramBrowserLogin(context.Background(), os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
 	config, err := ParseConfig(args, os.Stderr)
 	if err != nil {
 		if err == flag.ErrHelp {

@@ -14,11 +14,13 @@ protocol InboxSession: AnyObject {
     var threads: [Conversation] { get set }
     var unreadTotalCount: Int { get set }
     var unreadMessageCount: Int? { get }
+    var unreadBadgeCount: Int? { get }
     func acceptActiveMessageRequest()
     func archiveActiveThread()
     func hasUncertainSend(threadID: String) -> Bool
     func isKnownDirectThread(_ id: String) -> Bool
     func isThreadBlockedLocally(_ id: String) -> Bool
+    func loadUnreadConversations()
     func loadMoreNativeThreads()
     func performSidebarAction(_ action: SidebarAction, threadID: String)
     func setThreadsPinned(_ ids: [String], pinned: Bool)
@@ -27,5 +29,7 @@ protocol InboxSession: AnyObject {
 }
 
 extension InboxSession {
+    func loadUnreadConversations() {}
     var unreadMessageCount: Int? { nil }
+    var unreadBadgeCount: Int? { unreadMessageCount }
 }

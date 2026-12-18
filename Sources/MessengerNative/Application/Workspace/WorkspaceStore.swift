@@ -7,15 +7,43 @@ import SwiftUI
 final class WorkspaceStore {
     let settingsService: SettingsService
     private let providers: [MessagingProviderID: any MessagingProvider]
-    private(set) var activeProviderID: MessagingProviderID
-    private(set) var route: WorkspaceRoute = .unified
+    private(set) var activeProviderID: MessagingProviderID {
+        didSet {
+            guard activeProviderID != oldValue else { return }
+            let order = MessagingProviderID.allCases
+            providerMovingForward = (order.firstIndex(of: activeProviderID) ?? 0) > (order.firstIndex(of: oldValue) ?? 0)
+        }
+    }
+    private(set) var providerMovingForward = true
+    private(set) var headerMovingForward = true
+    private(set) var route: WorkspaceRoute = .unified {
+        didSet {
+            if route != oldValue {
+                headerMovingForward = route.navigationIndex > oldValue.navigationIndex
+            }
+        }
+    }
+    @ObservationIgnored private var inboxScrollOffsets: [WorkspaceRoute: CGFloat] = [:]
+    func rememberInboxScroll(_ offset: CGFloat, for route: WorkspaceRoute) {
+        inboxScrollOffsets[route] = max(0, offset)
+    }
+    func inboxScrollOffset(for route: WorkspaceRoute) -> CGFloat? { inboxScrollOffsets[route] }
+
     var showQuickSwitcher = false
     var unifiedSearch = ""
-    var unifiedUnreadOnly = false
+    var unifiedUnreadOnly = false {
+        didSet {
+            if unifiedUnreadOnly {
+                for provider in providers.values where provider.accountID != nil {
+                    provider.session.loadUnreadConversations()
+                }
+            }
+        }
+    }
 
     init(providers suppliedProviders: [any MessagingProvider]? = nil) {
         let settings = SettingsService()
-        let providers = suppliedProviders ?? [MessengerAdapter(store: MessengerStore(settingsService: settings))]
+        let providers = suppliedProviders ?? [MessengerAdapter(store: MessengerStore(settingsService: settings)), InstagramAdapter()]
         self.settingsService = settings
         precondition(!providers.isEmpty)
         precondition(Set(providers.map(\.id)).count == providers.count)
@@ -41,12 +69,21 @@ final class WorkspaceStore {
     var totalUnreadCount: Int {
         providers.values.reduce(0) { $0 + ($1.accountID == nil ? 0 : $1.session.unreadTotalCount) }
     }
-    func unreadMessages(for provider: MessagingProviderID) -> Int? {
-        guard let adapter = providers[provider], adapter.accountID != nil else { return nil }
-        return adapter.session.unreadMessageCount
+    var allInboxUnreadBadgeCount: Int {
+        connectedProviders.reduce(0) { total, provider in
+            guard let session = providers[provider]?.session else { return total }
+            return total + (session.unreadBadgeCount ?? session.unreadTotalCount)
+        }
     }
+    func unreadBadgeCount(for provider: MessagingProviderID) -> Int? {
+        guard let adapter = providers[provider], adapter.accountID != nil else { return nil }
+        return adapter.session.unreadBadgeCount
+    }
+    var allInboxTitle: String { l10n.text("Tất cả hộp thư", "All inbox") }
     var activeProviderTitle: String { activeProviderID.title }
     var capabilities: MessagingCapabilities { activeProvider.capabilities }
+    func capabilities(for id: MessagingProviderID) -> MessagingCapabilities { providers[id]?.capabilities ?? [] }
+    func stopProviders() { for provider in providers.values { provider.stop() } }
     func conversationURL(for href: String) -> URL? { activeProvider.conversationURL(for: href) }
     func profileURL(for href: String) -> URL? { activeProvider.profileURL(for: href) }
     func gifPreviewURL(_ item: RemoteGIF) -> String? { activeProvider.gifPreviewURL(item) }
@@ -63,6 +100,16 @@ final class WorkspaceStore {
             provider.session.switchFolder(.chats)
         }
         provider.session.performSidebarAction(action, threadID: item.id.value)
+    }
+
+    func isKnownDirectThread(_ item: WorkspaceConversation) -> Bool {
+        guard let provider = providers[item.id.account.provider], provider.accountID == item.id.account else { return false }
+        return provider.session.isKnownDirectThread(item.id.value)
+    }
+
+    func isThreadBlockedLocally(_ item: WorkspaceConversation) -> Bool {
+        guard let provider = providers[item.id.account.provider], provider.accountID == item.id.account else { return false }
+        return provider.session.isThreadBlockedLocally(item.id.value)
     }
 
     func isPinned(_ item: WorkspaceConversation) -> Bool {

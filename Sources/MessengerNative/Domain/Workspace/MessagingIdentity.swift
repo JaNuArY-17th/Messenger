@@ -28,9 +28,16 @@ struct WorkspaceConversation: Identifiable, Hashable, Sendable {
     let conversation: Conversation
 }
 
-enum WorkspaceRoute: Equatable {
+enum WorkspaceRoute: Hashable, Sendable {
     case unified
     case provider(MessagingProviderID)
+
+    var navigationIndex: Int {
+        switch self {
+        case .unified: 0
+        case .provider(let provider): (MessagingProviderID.allCases.firstIndex(of: provider) ?? 0) + 1
+        }
+    }
 }
 
 enum SidebarAction {

@@ -36,10 +36,12 @@ struct MessageListView: View {
     var stabilizedMaxBubbleWidth: CGFloat? = nil
     var isPanelAnimating: Bool = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.conversationInteractionEnabled) private var conversationInteractionEnabled
     private var theme: ConversationTheme? {
         store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader?.theme : nil
     }
     private var accent: Color { store.accentTheme.color }
+    @State private var windowIsActive = false
     @State private var visibleMessageID: String?
     @State private var scroll = ChatScrollCoordinator()
     private var isNearLatest: Bool { scroll.following }
@@ -48,6 +50,14 @@ struct MessageListView: View {
     @State private var highlightedMessageID: String?
     @State private var replyNotice: String?
     @State private var replyNavigationID = UUID()
+
+    private var readVisibility: MessageReadVisibility? {
+        let message = store.renderedMessages.last
+        return MessageReadVisibility.resolve(windowActive: windowIsActive && conversationInteractionEnabled, followingLatest: scroll.phase == .followingLatest,
+            visibleHeight: scroll.metrics.visibleHeight, distanceFromBottom: scroll.metrics.maxOffset - scroll.metrics.scrollOffset,
+            threadID: store.selectedThreadID, unread: store.activeThread?.isUnread == true,
+            messageID: message?.id, timestamp: message?.timestampMs)
+    }
 
     var body: some View {
         let messages = store.renderedMessages
@@ -239,7 +249,25 @@ struct MessageListView: View {
                         scrollToLatest(using: proxy)
                     }
                 }
-                .onDisappear { latestScrollTask?.cancel(); cancelReplyNavigation(); scroll.stop() }
+                .background {
+                    ReadWindowActivity { windowIsActive = $0 }
+                        .frame(width: 0, height: 0)
+                }
+                .task(id: readVisibility) {
+                    guard let target = readVisibility else {
+                        store.setReadVisibility(threadID: nil, messageID: nil, timestamp: 0)
+                        return
+                    }
+                    store.setReadVisibility(threadID: nil, messageID: nil, timestamp: 0)
+                    // Let scrolling and layout settle before acknowledging the latest message.
+                    do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                    guard !Task.isCancelled, readVisibility == target else { return }
+                    store.setReadVisibility(threadID: target.threadID, messageID: target.messageID, timestamp: target.timestamp)
+                }
+                .onDisappear {
+                    store.setReadVisibility(threadID: nil, messageID: nil, timestamp: 0)
+                    latestScrollTask?.cancel(); cancelReplyNavigation(); scroll.stop()
+                }
                 .onChange(of: store.isOtherTyping) { _, typing in
                     if typing && isNearLatest {
                         scrollToLatest(using: proxy)
@@ -499,5 +527,80 @@ private struct TypingIndicatorBubble: View {
                 }
             }
         }
+    }
+}
+
+
+struct MessageReadVisibility: Equatable {
+    let threadID: String
+    let messageID: String
+    let timestamp: Int64
+
+    static func resolve(windowActive: Bool, followingLatest: Bool, visibleHeight: CGFloat,
+                        distanceFromBottom: CGFloat, threadID: String?, unread: Bool,
+                        messageID: String?, timestamp: Int64?) -> Self? {
+        guard windowActive, followingLatest, visibleHeight > 0, distanceFromBottom <= 48,
+              unread, let threadID, let messageID, let timestamp, timestamp > 0 else { return nil }
+        return Self(threadID: threadID, messageID: messageID, timestamp: timestamp)
+    }
+}
+
+private struct ReadWindowActivity: NSViewRepresentable {
+    var onChange: @MainActor (Bool) -> Void
+
+    func makeNSView(context: Context) -> ReadWindowActivityView {
+        let view = ReadWindowActivityView()
+        view.onChange = onChange
+        return view
+    }
+
+    func updateNSView(_ view: ReadWindowActivityView, context: Context) {
+        view.onChange = onChange
+    }
+
+    static func dismantleNSView(_ view: ReadWindowActivityView, coordinator: ()) {
+        view.onChange = nil
+        NotificationCenter.default.removeObserver(view)
+    }
+}
+
+@MainActor
+private final class ReadWindowActivityView: NSView {
+    var onChange: (@MainActor (Bool) -> Void)?
+    private var lastValue: Bool?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self)
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(activityChanged), name: NSApplication.didBecomeActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(activityChanged), name: NSApplication.didResignActiveNotification, object: nil)
+        if let window {
+            center.addObserver(self, selector: #selector(activityChanged), name: NSWindow.didBecomeKeyNotification, object: window)
+            center.addObserver(self, selector: #selector(activityChanged), name: NSWindow.didResignKeyNotification, object: window)
+        }
+        activityChanged()
+    }
+
+    @objc private func activityChanged() {
+        let value = NSApp.isActive && window?.isKeyWindow == true
+        guard value != lastValue else { return }
+        lastValue = value
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.lastValue == value else { return }
+            self.onChange?(value)
+        }
+    }
+}
+
+
+private struct ConversationInteractionEnabledKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    var conversationInteractionEnabled: Bool {
+        get { self[ConversationInteractionEnabledKey.self] }
+        set { self[ConversationInteractionEnabledKey.self] = newValue }
     }
 }

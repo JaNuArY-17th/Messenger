@@ -1,0 +1,296 @@
+package instagram
+
+import (
+	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+type thread struct {
+	ID        string `json:"id"`
+	URLID     string `json:"urlID"`
+	Title     string `json:"title"`
+	Snippet   string `json:"snippet"`
+	AvatarURL string `json:"avatarURL"`
+	UpdatedAt int64  `json:"updatedAt"`
+	Unread    bool   `json:"unread"`
+	Muted     bool   `json:"muted"`
+	Pinned    bool   `json:"pinned"`
+	IsGroup   bool   `json:"isGroup"`
+	Folder    string `json:"folder"`
+	Blocked   *bool  `json:"blocked,omitempty"`
+}
+type message struct {
+	ID          string       `json:"id"`
+	ThreadID    string       `json:"threadID"`
+	SenderID    string       `json:"senderID"`
+	SenderName  string       `json:"senderName"`
+	Body        string       `json:"body"`
+	Timestamp   int64        `json:"timestamp"`
+	Outgoing    bool         `json:"outgoing"`
+	Attachments []attachment `json:"attachments"`
+	Reactions   []reaction   `json:"reactions"`
+	ReplyTo     *reply       `json:"replyTo,omitempty"`
+	Edited      bool         `json:"edited"`
+	CanForward  bool         `json:"canForward"`
+	Poll        *poll        `json:"poll,omitempty"`
+}
+type poll struct {
+	PollID   int64        `json:"pollID"`
+	Question string       `json:"question"`
+	Options  []pollOption `json:"options"`
+}
+type pollOption struct {
+	OptionID  int64  `json:"optionID"`
+	Text      string `json:"text"`
+	VoteCount int    `json:"voteCount"`
+	Voted     bool   `json:"voted"`
+}
+type reaction struct {
+	Emoji    string   `json:"emoji"`
+	Count    int      `json:"count"`
+	ActorIDs []string `json:"actorIDs"`
+}
+type reply struct {
+	SenderName string `json:"senderName"`
+	Snippet    string `json:"snippet"`
+	TargetID   string `json:"targetID"`
+}
+type attachment struct {
+	ID                 string  `json:"id"`
+	Kind               string  `json:"kind"`
+	URL                string  `json:"url"`
+	AspectRatio        float64 `json:"aspectRatio,omitempty"`
+	Title              string  `json:"title,omitempty"`
+	PreviewURL         string  `json:"previewURL,omitempty"`
+	PreviewDescription string  `json:"previewDescription,omitempty"`
+}
+
+func instagramPreviewURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	for _, allowed := range []string{"cdninstagram.com", "fbcdn.net"} {
+		if host == allowed || strings.HasSuffix(host, "."+allowed) {
+			return u.String()
+		}
+	}
+	return ""
+}
+
+func mapThread(t *slidetypes.ThreadInfo, viewer string) thread {
+	out := thread{ID: t.ID, URLID: t.ThreadID, Title: t.ThreadTitle, AvatarURL: t.ThreadImageURL, UpdatedAt: t.LastActivityTimestampMS.UnixMilli(), Unread: snapshotUnread(t, viewer), IsGroup: t.IsGroup}
+	if t.IsMuted != nil {
+		out.Muted = *t.IsMuted
+	}
+	if t.IsPin != nil {
+		out.Pinned = *t.IsPin
+	}
+	if t.SystemFolder == "PENDING" || t.SystemFolder == "SPAM" {
+		out.Folder = "pending"
+	}
+	for _, u := range t.Users {
+		if u == nil || strconv.FormatInt(u.InteropMessagingUserFBID, 10) == viewer {
+			continue
+		}
+		if !t.IsGroup && len(t.Users) == 1 {
+			out.Blocked = u.FriendshipStatus.Blocking
+		}
+		name := u.FullName
+		if name == "" {
+			name = u.Username
+		}
+		if out.Title == "" {
+			out.Title = name
+		}
+		if out.AvatarURL == "" {
+			out.AvatarURL = u.ProfilePicURL
+		}
+	}
+	if out.Title == "" {
+		out.Title = "Instagram chat"
+	}
+	if t.SlideMessages != nil && len(t.SlideMessages.Edges) > 0 && t.SlideMessages.Edges[0].Node != nil {
+		m := t.SlideMessages.Edges[0].Node
+		out.Snippet = m.TextBody
+		if out.Snippet == "" {
+			out.Snippet = "Media message"
+		}
+	}
+	return out
+}
+
+func mapMessage(m *slidetypes.Message, threadID string, ownFBID int64) message {
+	out := message{ID: m.MessageID, ThreadID: threadID, SenderID: strconv.FormatInt(m.SenderFBID, 10), Body: m.TextBody, Timestamp: m.TimestampMS.UnixMilli(), Outgoing: m.SenderFBID == ownFBID, Attachments: []attachment{}, Reactions: []reaction{}}
+	if m.Sender != nil {
+		out.SenderName = m.Sender.Name
+	}
+	if out.SenderName == "" {
+		out.SenderName = out.SenderID
+	}
+	if out.ID == "" {
+		out.ID = m.ID
+	}
+	add := func(a *slidetypes.Attachment, kind string) {
+		if a == nil || a.AttachmentCDNURL == "" {
+			return
+		}
+		ratio := 0.0
+		if a.PreviewWidth > 0 && a.PreviewHeight > 0 {
+			ratio = float64(a.PreviewWidth) / float64(a.PreviewHeight)
+		}
+		id := a.AttachmentFBID
+		if id == "" {
+			id = a.AttachmentCDNURL
+		}
+		out.Attachments = append(out.Attachments, attachment{ID: id, Kind: kind, URL: a.AttachmentCDNURL, AspectRatio: ratio})
+	}
+	for _, r := range m.Reactions {
+		if r == nil || r.Reaction == "" {
+			continue
+		}
+		found := false
+		for i := range out.Reactions {
+			if out.Reactions[i].Emoji == r.Reaction {
+				out.Reactions[i].Count++
+				out.Reactions[i].ActorIDs = append(out.Reactions[i].ActorIDs, strconv.FormatInt(r.SenderFBID, 10))
+				found = true
+				break
+			}
+		}
+		if !found {
+			out.Reactions = append(out.Reactions, reaction{Emoji: r.Reaction, Count: 1, ActorIDs: []string{strconv.FormatInt(r.SenderFBID, 10)}})
+		}
+	}
+	if m.RepliedToMessage != nil {
+		target := m.RepliedToMessage
+		name := strconv.FormatInt(target.SenderFBID, 10)
+		if target.Sender != nil && target.Sender.Name != "" {
+			name = target.Sender.Name
+		}
+		out.ReplyTo = &reply{SenderName: name, Snippet: target.TextBody, TargetID: target.MessageID}
+	}
+	out.Edited = len(m.SlideEditHistory) > 0
+	switch c := m.Content.Content.(type) {
+	case *slidetypes.MessageContentPoll:
+		p := &poll{PollID: c.PollID, Question: c.Question, Options: []pollOption{}}
+		for _, option := range c.Options {
+			mapped := pollOption{OptionID: option.ID, Text: option.Text, VoteCount: len(option.VoterFBIDs)}
+			for _, voter := range option.VoterFBIDs {
+				if voter == ownFBID {
+					mapped.Voted = true
+				}
+			}
+			p.Options = append(p.Options, mapped)
+		}
+		out.Poll = p
+	case *slidetypes.MessageContentText:
+		if out.Body == "" {
+			out.Body = c.TextBody
+		}
+		out.CanForward = strings.TrimSpace(out.Body) != ""
+	case *slidetypes.MessageContentImage:
+		for _, a := range c.Attachments {
+			add(a, "image")
+		}
+	case *slidetypes.MessageContentVideo:
+		for _, a := range c.Videos {
+			add(a, "video")
+		}
+	case *slidetypes.MessageContentRavenImage:
+		if c.ViewMode == slidetypes.RavenViewModeKeepInChat {
+			add(c.Attachment, "image")
+		} else {
+			out.Body = "Disappearing media"
+		}
+	case *slidetypes.MessageContentRavenVideo:
+		if c.ViewMode == slidetypes.RavenViewModeKeepInChat {
+			add(c.Attachment, "video")
+		} else {
+			out.Body = "Disappearing media"
+		}
+	case *slidetypes.MessageContentAudio:
+		for _, a := range c.AudioAttachments {
+			if a == nil || a.AttachmentCDNURL == "" {
+				continue
+			}
+			id := a.AttachmentFBID
+			if id == "" {
+				id = a.AttachmentCDNURL
+			}
+			out.Attachments = append(out.Attachments, attachment{ID: id, Kind: "audio", URL: a.AttachmentCDNURL})
+		}
+	case *slidetypes.MessageContentMultiMedia:
+		for _, a := range c.Attachments {
+			add(a, "image")
+		}
+	case *slidetypes.MessageContentFile:
+		add(c.Attachment, "file")
+	case *slidetypes.MessageContentSticker:
+		if c.PreviewURL != "" {
+			out.Attachments = append(out.Attachments, attachment{ID: c.PreviewURL, Kind: "sticker", URL: c.PreviewURL})
+		}
+	case *slidetypes.MessageContentAnimatedMedia:
+		for _, a := range c.AnimatedMedia {
+			if a == nil || a.PreviewCDNURL == "" {
+				continue
+			}
+			kind := "image"
+			if a.IsSticker {
+				kind = "sticker"
+			}
+			out.Attachments = append(out.Attachments, attachment{ID: a.PreviewCDNURL, Kind: kind, URL: a.PreviewCDNURL})
+		}
+	case *slidetypes.MessageContentAdminText:
+		if out.Body == "" {
+			for _, f := range c.TextFragments {
+				out.Body += f.Plaintext
+			}
+		}
+	case *slidetypes.MessageContentXMA:
+		if c.XMATextBody != "" && out.Body == "" {
+			out.Body = c.XMATextBody
+		}
+		if c.XMA != nil {
+			target, err := url.Parse(c.XMA.TargetURL)
+			if err == nil && target.Scheme == "https" && target.Host != "" && target.User == nil {
+				title := c.XMA.TitleText
+				if title == "" {
+					title = c.XMA.XMATitle
+				}
+				link := attachment{ID: target.String(), Kind: "link", URL: target.String(), Title: title, PreviewDescription: c.XMA.SubtitleText}
+				preview := c.XMA.PreviewImage
+				if preview == nil {
+					preview = c.XMA.XMAPreviewImage
+				}
+				if preview != nil {
+					link.PreviewURL = instagramPreviewURL(preview.URL)
+					if link.PreviewURL == "" {
+						link.PreviewURL = instagramPreviewURL(preview.FallbackURL)
+					}
+					if preview.Width > 0 && preview.Height > 0 {
+						link.AspectRatio = float64(preview.Width) / float64(preview.Height)
+					}
+				}
+				out.Attachments = append(out.Attachments, link)
+			}
+		}
+	}
+	if !out.CanForward && out.Body == "" && len(out.Attachments) == 1 {
+		a := out.Attachments[0]
+		fbid, err := strconv.ParseInt(a.ID, 10, 64)
+		out.CanForward = err == nil && fbid > 0 && (a.Kind == "image" || a.Kind == "video" || a.Kind == "audio")
+		switch m.Content.Content.(type) {
+		case *slidetypes.MessageContentImage, *slidetypes.MessageContentVideo, *slidetypes.MessageContentAudio, *slidetypes.MessageContentMultiMedia:
+		default:
+			out.CanForward = false
+		}
+	}
+	if out.Body == "" && len(out.Attachments) == 0 && out.Poll == nil && m.Content.Content != nil {
+		out.Body = "Instagram message"
+	}
+	return out
+}

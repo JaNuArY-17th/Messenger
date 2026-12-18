@@ -8,6 +8,7 @@ struct SidebarView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(AppActionMenuController.self) private var actionMenu
     @FocusState private var isSearchFocused: Bool
+    @State private var scrollMetrics = ScrollMetricsModel()
     @State private var searchDebounceTask: Task<Void, Never>?
     @State private var menuThreadID: String?
     @State private var isSelecting = false
@@ -223,7 +224,9 @@ struct SidebarView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
-                CustomScrollView {
+                CustomScrollView(metrics: scrollMetrics, onUserScrollOffsetChange: { offset, _ in
+                    store.rememberInboxScroll(offset, for: store.route)
+                }) {
                     LazyVStack(spacing: 4) {
                         if !store.searchQuery.isEmpty && (!store.remoteSearchResults.isEmpty || store.isSearchingRemote) {
                             HStack {
@@ -254,6 +257,7 @@ struct SidebarView: View {
                                 thread: thread,
                                 isSelected: store.selectedThreadID == thread.id,
                                 accentColor: accent,
+                                selectionColor: store.activeProviderID.inboxThemeColor,
                                 isCompact: store.bubbleDensity == .compact,
                                 tapToOpenText: store.l10n.tapToOpen,
                                 hasUncertainSend: store.hasUncertainSend(threadID: thread.id),
@@ -286,6 +290,12 @@ struct SidebarView: View {
                     .padding(.trailing, 17)
                     .padding(.vertical, 8)
                 }
+                .task(id: store.route) {
+                    let route = store.route
+                    do { try await Task.sleep(for: .milliseconds(35)) } catch { return }
+                    guard store.route == route else { return }
+                    scrollMetrics.scrollTo(offset: store.inboxScrollOffset(for: route) ?? 0)
+                }
             }
         }
         .onChange(of: store.searchFocusTrigger) { _, _ in
@@ -298,7 +308,9 @@ struct SidebarView: View {
         .alert(item: $confirmation) { item in
             Alert(
                 title: Text(item.title),
-                message: Text(store.l10n.text("Bạn có chắc muốn thực hiện thao tác này?", "Are you sure you want to continue?")),
+                message: Text(store.activeProviderID == .instagram && {
+                    if case .delete = item.action { return true }; return false
+                }() ? "Deleting an Instagram group also leaves the group." : store.l10n.text("Bạn có chắc muốn thực hiện thao tác này?", "Are you sure you want to continue?")),
                 primaryButton: .destructive(Text(store.l10n.text("Xác nhận", "Confirm"))) {
                     store.performSidebarAction(item.action, threadID: item.threadID)
                 },
@@ -337,31 +349,37 @@ struct SidebarView: View {
                 store.performSidebarAction(.profile, threadID: thread.id)
             })
         }
-        actions.append(AppMenuAction(title: pinned ? l.text("Bỏ ghim chat", "Unpin chat") : l.text("Ghim chat", "Pin chat"), icon: .pin, startsSection: true) {
-            store.setThreadsPinned([thread.id], pinned: !pinned)
-        })
-        actions.append(AppMenuAction(title: l.text("Chọn đoạn chat", "Select chats"), icon: .checkCircle) {
-            isSelecting = true
-            selectedIDs = [thread.id]
-        })
-        if let url = store.conversationURL(for: thread.href) {
-            actions.append(AppMenuAction(title: l.text("Sao chép liên kết", "Copy link"), icon: .link) {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(url.absoluteString, forType: .string)
+        if store.capabilities.contains(.pinning) {
+            actions.append(AppMenuAction(title: pinned ? l.text("Bỏ ghim chat", "Unpin chat") : l.text("Ghim chat", "Pin chat"), icon: .pin, startsSection: true) {
+                store.setThreadsPinned([thread.id], pinned: !pinned)
             })
         }
-        if store.isKnownDirectThread(thread.id) {
+        if store.capabilities.contains(.conversationManagement) {
+            actions.append(AppMenuAction(title: l.text("Chọn đoạn chat", "Select chats"), icon: .checkCircle) {
+                isSelecting = true
+                selectedIDs = [thread.id]
+            })
+            if let url = store.conversationURL(for: thread.href) {
+                actions.append(AppMenuAction(title: l.text("Sao chép liên kết", "Copy link"), icon: .link) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(url.absoluteString, forType: .string)
+                })
+            }
+            actions.append(AppMenuAction(title: l.archiveThreadLabel, icon: .inboxArchive, startsSection: !store.isKnownDirectThread(thread.id)) {
+                store.performSidebarAction(.archive, threadID: thread.id)
+            })
+        }
+        if store.capabilities.contains(.blocking), store.isKnownDirectThread(thread.id) {
             let blocked = store.isThreadBlockedLocally(thread.id)
             actions.append(AppMenuAction(title: blocked ? l.text("Bỏ chặn", "Unblock") : l.text("Chặn", "Block"), icon: .shield, startsSection: true) {
                 confirmation = SidebarConfirmation(threadID: thread.id, action: .block(!blocked), title: blocked ? l.text("Bỏ chặn", "Unblock") : l.text("Chặn", "Block"))
             })
         }
-        actions.append(AppMenuAction(title: l.archiveThreadLabel, icon: .inboxArchive, startsSection: !store.isKnownDirectThread(thread.id)) {
-            store.performSidebarAction(.archive, threadID: thread.id)
-        })
-        actions.append(AppMenuAction(title: l.text("Xóa đoạn chat", "Delete chat"), icon: .trash, destructive: true) {
-            confirmation = SidebarConfirmation(threadID: thread.id, action: .delete, title: l.text("Xóa đoạn chat", "Delete chat"))
-        })
+        if store.capabilities.contains(.deletion) {
+            actions.append(AppMenuAction(title: l.text("Xóa đoạn chat", "Delete chat"), icon: .trash, destructive: true) {
+                confirmation = SidebarConfirmation(threadID: thread.id, action: .delete, title: l.text("Xóa đoạn chat", "Delete chat"))
+            })
+        }
         menuThreadID = thread.id
         actionMenu.show(at: point, actions: actions, width: 236)
     }
@@ -372,10 +390,10 @@ struct SidebarView: View {
 }
 
 private struct SidebarThreadCell: View {
-    private let menuDiameter: CGFloat = 30
     let thread: Conversation
     let isSelected: Bool
     let accentColor: Color
+    let selectionColor: Color
     let isCompact: Bool
     let tapToOpenText: String
     let hasUncertainSend: Bool
@@ -388,18 +406,13 @@ private struct SidebarThreadCell: View {
     let onMenu: (CGPoint) -> Void
     @State private var hovering = false
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
 
     private var showsMenu: Bool { hovering || isMenuOpen }
 
     private var overlayColor: Color {
-        let base = NSColor.windowBackgroundColor
-        let tint = isSelected ? NSColor(accentColor) : NSColor.labelColor
-        let amount: CGFloat = isSelected
-            ? (liquidGlassEnabled ? (colorScheme == .dark ? 0.22 : 0.14) : (colorScheme == .dark ? 0.18 : 0.12))
-            : (colorScheme == .dark ? 0.07 : 0.045)
-        return Color(nsColor: base.blended(withFraction: amount, of: tint) ?? base)
+        inboxHoverOverlayColor(isSelected: isSelected, selectionColor: selectionColor,
+                               liquidGlassEnabled: liquidGlassEnabled, colorScheme: colorScheme)
     }
 
     var body: some View {
@@ -408,7 +421,7 @@ private struct SidebarThreadCell: View {
                           isCompact: isCompact, tapToOpenText: tapToOpenText,
                           hasUncertainSend: hasUncertainSend, uncertainSendHelp: uncertainSendHelp,
                           isPinned: isPinned, trailingInset: isSelecting ? 38 : 0,
-                          isHoveredExternally: hovering)
+                          isHoveredExternally: hovering, selectionColor: selectionColor)
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onSelect)
             if isSelecting {
@@ -418,68 +431,11 @@ private struct SidebarThreadCell: View {
                     .padding(.trailing, 12)
                     .allowsHitTesting(false)
             } else {
-                GeometryReader { geometry in
-                    ZStack(alignment: .trailing) {
-                        Rectangle().fill(overlayColor)
-                        .frame(width: menuDiameter * 3)
-                        .mask {
-                            LinearGradient(colors: [.clear, .black],
-                                           startPoint: .leading, endPoint: .trailing)
-                        }
-                        .scaleEffect(x: showsMenu ? 1 : 0, y: 1, anchor: .trailing)
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: showsMenu)
-                        .allowsHitTesting(false)
-
-                        Button {
-                            let frame = geometry.frame(in: .global)
-                            onMenu(CGPoint(x: frame.maxX - 244, y: frame.maxY + 4))
-                        } label: {
-                            SolarIcon(name: .menuDots, size: 16)
-                                .foregroundStyle(colorScheme == .dark ? Color(white: 0.15) : Color.white)
-                                .frame(width: menuDiameter, height: menuDiameter)
-                                .background { menuButtonSurface }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Chat actions")
-                        .scaleEffect(showsMenu ? 1 : 0.72)
-                        .opacity(showsMenu ? 1 : 0)
-                        .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.72).delay(showsMenu ? 0.10 : 0), value: showsMenu)
-                        .allowsHitTesting(showsMenu)
-                        .accessibilityHidden(!showsMenu)
-                        .padding(.trailing, 7)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                InboxHoverActionsOverlay(isVisible: showsMenu, overlayColor: overlayColor, onOpen: onMenu)
             }
         }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-    }
-
-    @ViewBuilder
-    private var menuButtonSurface: some View {
-        if liquidGlassEnabled {
-            Circle()
-                .fill(.regularMaterial)
-                .overlay {
-                    Circle().fill(colorScheme == .dark ? Color.white.opacity(0.65) : Color.black.opacity(0.38))
-                }
-                .overlay {
-                    Circle().strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.5 : 0.35), lineWidth: 0.75)
-                }
-                .shadow(color: .black.opacity(0.22), radius: 3, y: 1)
-        } else {
-            Circle()
-                .fill(Color(white: colorScheme == .dark ? 0.72 : 0.58))
-                .overlay {
-                    Circle().strokeBorder(
-                        colorScheme == .dark ? Color.white.opacity(0.5) : Color.black.opacity(0.22),
-                        lineWidth: 0.75
-                    )
-                }
-                .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
-        }
     }
 }
 
@@ -523,6 +479,8 @@ struct ThreadRowView: View, @MainActor Equatable {
     var isPinned: Bool = false
     var trailingInset: CGFloat = 0
     var isHoveredExternally: Bool? = nil
+    var provider: MessagingProviderID? = nil
+    var selectionColor: Color? = nil
 
     static func == (lhs: ThreadRowView, rhs: ThreadRowView) -> Bool {
         lhs.thread == rhs.thread &&
@@ -533,7 +491,8 @@ struct ThreadRowView: View, @MainActor Equatable {
         lhs.hasUncertainSend == rhs.hasUncertainSend &&
         lhs.uncertainSendHelp == rhs.uncertainSendHelp &&
         lhs.isPinned == rhs.isPinned && lhs.trailingInset == rhs.trailingInset &&
-        lhs.isHoveredExternally == rhs.isHoveredExternally
+        lhs.isHoveredExternally == rhs.isHoveredExternally && lhs.provider == rhs.provider &&
+        lhs.selectionColor == rhs.selectionColor
     }
 
     @State private var isHovering = false
@@ -552,17 +511,27 @@ struct ThreadRowView: View, @MainActor Equatable {
         isSelected && colorScheme == .light
     }
 
+    private var avatarSize: CGFloat { isCompact ? 36 : 44 }
+    private var selectionTint: Color { provider?.inboxThemeColor ?? selectionColor ?? accentColor }
+
     var body: some View {
         HStack(spacing: 11) {
             CachedAvatarView(
                 urlString: thread.avatarURL,
                 title: thread.title,
-                size: isCompact ? 36 : 44
+                size: avatarSize
             )
             .overlay {
                 if liquidGlassEnabled && thread.isUnread {
                     Circle()
                         .strokeBorder(accentColor.opacity(0.65), lineWidth: 1.5)
+                }
+            }
+            .overlay {
+                if let provider {
+                    ProviderAvatarMark(provider: provider, size: avatarSize * 0.48)
+                        .offset(x: -avatarSize * 0.30, y: -avatarSize * 0.30)
+                        .allowsHitTesting(false)
                 }
             }
 
@@ -626,13 +595,13 @@ struct ThreadRowView: View, @MainActor Equatable {
         .background {
             if isSelected {
                 rowShape
-                    .fill(liquidGlassEnabled ? accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14) : accentColor.opacity(colorScheme == .dark ? 0.18 : 0.12))
+                    .fill(liquidGlassEnabled ? selectionTint.opacity(colorScheme == .dark ? 0.22 : 0.14) : selectionTint.opacity(colorScheme == .dark ? 0.18 : 0.12))
                     .overlay {
                         if liquidGlassEnabled {
                             rowShape.strokeBorder(
                                 LinearGradient(
                                     colors: [
-                                        accentColor.opacity(0.45),
+                                        selectionTint.opacity(0.45),
                                         Color.white.opacity(colorScheme == .dark ? 0.16 : 0.45)
                                     ],
                                     startPoint: .topLeading,
@@ -647,6 +616,20 @@ struct ThreadRowView: View, @MainActor Equatable {
                     .fill(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.045))
             }
         }
+        .background(alignment: .leading) {
+            if let provider {
+                LinearGradient(stops: [
+                    .init(color: provider.inboxThemeColor.opacity(0.72), location: 0),
+                    .init(color: provider.inboxThemeColor.opacity(0.56), location: 0.25),
+                    .init(color: provider.inboxThemeColor.opacity(0.30), location: 0.52),
+                    .init(color: provider.inboxThemeColor.opacity(0.09), location: 0.78),
+                    .init(color: provider.inboxThemeColor.opacity(0), location: 1)
+                ], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: avatarSize * 3)
+                    .allowsHitTesting(false)
+            }
+        }
+        .clipShape(rowShape)
         .contentShape(rowShape)
         .onHover { isHovering = $0 }
         .animation(.easeOut(duration: 0.14), value: isSelected)

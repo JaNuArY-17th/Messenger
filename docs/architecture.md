@@ -1,6 +1,6 @@
 # Kiến trúc MessengerNative
 
-Ứng dụng macOS dùng SwiftUI trong một Swift target. Workspace hiển thị inbox chung và màn hình riêng cho từng nền tảng. Messenger là adapter hoạt động hiện tại. Instagram và Zalo mới có định danh để mở rộng, chưa có kết nối.
+Ứng dụng macOS dùng SwiftUI trong một Swift target. Workspace hiển thị inbox chung và màn hình riêng cho từng nền tảng. Messenger và Instagram có adapter riêng. Zalo mới có định danh để mở rộng. Xem [tích hợp Instagram](instagram-integration.md).
 
 ## Cấu trúc Swift
 

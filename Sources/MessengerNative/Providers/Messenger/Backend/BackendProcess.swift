@@ -12,6 +12,7 @@ final class BackendProcess {
     private(set) var socketPath: String?
     private(set) var stagingDirectory: URL?
     private(set) var activeAccountID: String?
+    private let provider: MessagingProviderID
     private let helperURLOverride: URL?
     private let supportDirectoryOverride: URL?
     private let databaseKeyProvider: @Sendable () throws -> Data
@@ -24,11 +25,13 @@ final class BackendProcess {
     }
 
     init(
+        provider: MessagingProviderID = .messenger,
         helperURL: URL? = nil,
         supportDirectory: URL? = nil,
         databaseKeyProvider: @escaping @Sendable () throws -> Data = { try BackendDatabaseKeyStore.loadOrCreate() },
         databaseKeyTimeout: Duration = .seconds(15)
     ) {
+        self.provider = provider
         self.helperURLOverride = helperURL
         self.supportDirectoryOverride = supportDirectory
         self.databaseKeyProvider = databaseKeyProvider
@@ -48,8 +51,16 @@ final class BackendProcess {
             supportDirectory = override
         } else {
             // The database key belongs to the bundle identifier, so Dev needs its own database and socket.
-            let directory = Bundle.main.bundleIdentifier == "com.local.messengernative.dev"
-                ? "MessengerNative Dev" : "MessengerNative"
+            let bundleID = Bundle.main.bundleIdentifier ?? ""
+            let base: String
+            if bundleID == "com.local.messengernative.dev" {
+                base = "MessengerNative Dev"
+            } else if bundleID.hasPrefix("com.local.messengernative.dev.") {
+                base = "MessengerNative Dev " + String(bundleID.dropFirst("com.local.messengernative.dev.".count))
+            } else {
+                base = "MessengerNative"
+            }
+            let directory = provider == .instagram ? base + "/Instagram" : base
             supportDirectory = try FileManager.default.url(
                 for: .applicationSupportDirectory,
                 in: .userDomainMask,
@@ -70,7 +81,7 @@ final class BackendProcess {
         try setCloseOnExec(pipe.fileHandleForReading.fileDescriptor)
         try setCloseOnExec(pipe.fileHandleForWriting.fileDescriptor)
         child.executableURL = helperURL
-        child.arguments = ["-socket", socketURL.path, "-database", databaseURL.path]
+        child.arguments = ["-provider", provider.rawValue, "-socket", socketURL.path, "-database", databaseURL.path]
         child.standardInput = pipe.fileHandleForReading
         child.standardOutput = FileHandle.nullDevice
         let logURL = supportDirectory.appendingPathComponent("backend.log")

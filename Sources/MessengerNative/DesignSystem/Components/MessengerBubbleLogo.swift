@@ -3,6 +3,7 @@ import SwiftUI
 /// Solar Bold chat mark used in the window toolbar.
 struct MessengerBubbleLogo: View {
     var size: CGFloat = 18
+    @MainActor private static let logo = NativeResourceLoader.loadImage(named: "messenger-logo", ext: "png")
 
     #if DEBUG && INJECTION
     @ObservedObject var injection = InjectionObserver.shared
@@ -10,7 +11,7 @@ struct MessengerBubbleLogo: View {
 
     var body: some View {
         Group {
-            if let logo = NativeResourceLoader.loadImage(named: "messenger-logo", ext: "png") {
+            if let logo = Self.logo {
                 Image(nsImage: logo)
                     .resizable()
                     .scaledToFit()

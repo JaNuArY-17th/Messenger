@@ -219,10 +219,10 @@ extension MessengerStore {
         }
     }
 
-    nonisolated static func runCookieGrabberProcess(helperURL: URL, mode: String) -> (Int32, String, String) {
+    nonisolated static func runCookieGrabberProcess(helperURL: URL, mode: String, arguments: [String]? = nil) -> (Int32, String, String) {
         let process = Process()
         process.executableURL = helperURL
-        process.arguments = ["cookie-import", mode]
+        process.arguments = arguments ?? ["cookie-import", mode]
 
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()

@@ -10,8 +10,14 @@ if [[ ! -d "$APP_BUNDLE" ]]; then
 fi
 
 FORBIDDEN_SOURCE='WKWebView|WebKit|JavaScriptCore|evaluateJavaScript|document\.|window\.(document|webkit|__MessengerBridge)|Integration/MessengerWeb'
-if rg -n "$FORBIDDEN_SOURCE" "$ROOT_DIR/Sources" "$ROOT_DIR/Resources" "$ROOT_DIR/Package.swift"; then
-    echo "WebKit or DOM integration was found in native app sources." >&2
+if rg -n "$FORBIDDEN_SOURCE" "$ROOT_DIR/Sources" "$ROOT_DIR/Resources" "$ROOT_DIR/Package.swift" \
+    --glob '!**/InstagramAuthenticationView.swift'; then
+    echo "Unexpected WebKit or DOM integration was found in app sources." >&2
+    exit 1
+fi
+if rg -n 'JavaScriptCore|evaluateJavaScript|document\.|window\.(document|webkit|__MessengerBridge)' \
+    "$ROOT_DIR/Sources/MessengerNative/Providers/Instagram/InstagramAuthenticationView.swift"; then
+    echo "Instagram authentication must not inject scripts into WebKit." >&2
     exit 1
 fi
 
@@ -52,10 +58,11 @@ do
         echo "Expected executable missing: $executable" >&2
         exit 1
     fi
-    if otool -L "$executable" | rg -q '/(WebKit|JavaScriptCore)\.framework/'; then
-        echo "WebKit framework is a direct dependency of $executable" >&2
+    if otool -L "$executable" | rg -q '/JavaScriptCore\.framework/' ||
+       { [[ "$executable" == *MessengerBackend ]] && otool -L "$executable" | rg -q '/WebKit\.framework/'; }; then
+        echo "Unexpected web framework dependency of $executable" >&2
         exit 1
     fi
 done
 
-echo "Verified native-only source and app bundle: $APP_BUNDLE"
+echo "Verified native app bundle and isolated Instagram login surface: $APP_BUNDLE"

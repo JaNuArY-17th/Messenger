@@ -129,6 +129,9 @@ extension WorkspaceStore {
     func react(to message: Message, emoji: String) {
         session.react(to: message, emoji: emoji)
     }
+    func setReadVisibility(threadID: String?, messageID: String?, timestamp: Int64) {
+        session.setReadVisibility(threadID: threadID, messageID: messageID, timestamp: timestamp)
+    }
     func readHistory() {
         session.readHistory()
     }

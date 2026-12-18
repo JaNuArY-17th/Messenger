@@ -15,7 +15,7 @@ enum ComposerImageClipboard {
             if !images.isEmpty { return images }
         }
         let items = pasteboard.pasteboardItems ?? []
-        return items.compactMap { item in
+        let images = items.compactMap { item -> PastedChatImage? in
             for (type, mime, ext) in [(NSPasteboard.PasteboardType.png, "image/png", "png"),
                                       (NSPasteboard.PasteboardType("public.jpeg"), "image/jpeg", "jpg")] {
                 if let data = item.data(forType: type), !data.isEmpty {
@@ -27,6 +27,23 @@ enum ComposerImageClipboard {
             }
             return nil
         }
+        if !images.isEmpty { return images }
+
+        // Some apps advertise image data on the pasteboard itself, or use
+        // representations such as HEIC, WebP and bitmap instead of PNG/TIFF.
+        for type in pasteboard.types ?? [] {
+            guard let uniformType = UTType(type.rawValue),
+                  uniformType.conforms(to: .image),
+                  let data = pasteboard.data(forType: type), !data.isEmpty else { continue }
+            if let image = makeImage(data: data, type: uniformType) { return [image] }
+        }
+        if pasteboard.canReadObject(forClasses: [NSImage.self], options: nil),
+           let image = NSImage(pasteboard: pasteboard),
+           let tiff = image.tiffRepresentation,
+           let converted = makeImage(data: tiff, type: .tiff) {
+            return [converted]
+        }
+        return []
     }
 
     private static func makeImage(data: Data, type: UTType) -> PastedChatImage? {

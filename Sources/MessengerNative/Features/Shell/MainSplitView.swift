@@ -3,6 +3,7 @@ import AppKit
 
 struct MainSplitView: View {
     private static let panelAnimation: Animation = .spring(response: 0.28, dampingFraction: 0.88)
+    private static let headerHeight: CGFloat = 28
 
     @Bindable var store: WorkspaceStore
     @Binding var appearanceColorScheme: String
@@ -14,13 +15,17 @@ struct MainSplitView: View {
     @State private var isPanelAnimating = false
     @State private var panelAnimationTask: Task<Void, Never>?
     @State private var isSettingsPresented = false
-    @State private var connectingProvider: MessagingProviderID?
+    @State private var showConnectModal = false
+    @State private var modalProvider: MessagingProviderID = .messenger
+    @State private var modalMovingForward = true
+    @State private var loginProvider: MessagingProviderID = .messenger
+    @State private var loginMovingForward = true
     @State private var actionMenu = AppActionMenuController()
 
     var body: some View {
         ZStack {
             if !store.hasConnectedAccount {
-                store.authenticationView()
+                ProviderConnectCarousel(store: store, selected: $loginProvider, movingForward: $loginMovingForward)
                     .transition(.opacity)
             } else {
                 ZStack {
@@ -49,7 +54,7 @@ struct MainSplitView: View {
                                 onOpenSettings: {
                                     isSettingsPresented = true
                                 },
-                                onConnectProvider: { connectingProvider = $0 }
+                                onAddProvider: { openConnectModal() }
                             )
 
                             Color.clear
@@ -81,6 +86,8 @@ struct MainSplitView: View {
 
                             }
                             .frame(width: sidebarWidth)
+                            .platformSwitchMotion(store.route, forward: store.headerMovingForward)
+                            .clipped()
                             .liquidGlassSurface(cornerRadius: 14)
                             .frame(width: isChatListCollapsed ? 0 : sidebarWidth, alignment: .leading)
                             .clipped()
@@ -111,6 +118,7 @@ struct MainSplitView: View {
                                         }
                                     )
                                     .id(store.selectedConversationID)
+                                    .platformSwitchMotion(store.activeProviderID, forward: store.providerMovingForward)
                                 } else {
                                     emptyDetailState
                                 }
@@ -162,18 +170,60 @@ struct MainSplitView: View {
                         }
                     }
                 }
+                .padding(.top, Self.headerHeight)
                 .transition(.opacity)
             }
         }
-        .sheet(item: $connectingProvider) { provider in
-            if let view = store.authenticationView(for: provider) {
-                view.frame(minWidth: 560, minHeight: 440)
+        .ignoresSafeArea(.container, edges: .top)
+        .environment(\.conversationInteractionEnabled, !showConnectModal)
+        .allowsHitTesting(!showConnectModal)
+        .disabled(showConnectModal)
+        .accessibilityHidden(showConnectModal)
+        .background {
+            ZStack {
+                if !liquidGlassEnabled {
+                    Color(nsColor: .windowBackgroundColor)
+                        .ignoresSafeArea()
+                        .transaction { $0.animation = nil }
+                }
+                ContinuousWindowBackground(isSolid: !liquidGlassEnabled)
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .top) {
+            HStack(spacing: 6) {
+                if let provider = !store.hasConnectedAccount ? loginProvider : nil {
+                    ConnectProviderHeader(provider: provider, movingForward: loginMovingForward)
+                } else {
+                    ConnectProviderHeader(
+                        route: store.route,
+                        title: store.route == .unified
+                            ? store.allInboxTitle : store.activeProviderTitle,
+                        movingForward: store.headerMovingForward
+                    )
+                }
+                if store.recoveryState == .reconnecting || store.recoveryState == .syncing {
+                    HeaderRecoveryIndicator(label: recoveryTitle)
+                }
+            }
+            .frame(height: Self.headerHeight)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .ignoresSafeArea(.container, edges: .top)
+            .allowsHitTesting(false)
+        }
+        .overlay {
+            if showConnectModal {
+                ConnectPlatformModal(store: store, selected: $modalProvider, movingForward: $modalMovingForward) {
+                    withAnimation(.easeInOut(duration: 0.18)) { showConnectModal = false }
+                }
+                .transition(.opacity)
+                .zIndex(30)
             }
         }
         .onChange(of: store.connectedProviders) { _, connected in
             store.reconcileConnectedProviders()
-            if let connectingProvider, connected.contains(connectingProvider) {
-                self.connectingProvider = nil
+            if showConnectModal, connected.contains(modalProvider) {
+                showConnectModal = false
             }
         }
         .overlay {
@@ -214,25 +264,8 @@ struct MainSplitView: View {
             }
         }
         .animation(.easeInOut(duration: 0.18), value: isSettingsPresented)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                HStack(spacing: 6) {
-                    if case .provider(let provider) = store.route {
-                        ProviderMark(provider: provider, size: 18)
-                    } else {
-                        Image(systemName: "tray.full")
-                            .font(.system(size: 16))
-                    }
-                    Text(store.route == .unified
-                         ? store.l10n.text("Inbox chung", "Unified inbox") : store.activeProviderTitle)
-                        .font(.googleSans(size: 13.5, weight: .semibold))
-                    if store.recoveryState == .reconnecting || store.recoveryState == .syncing {
-                        HeaderRecoveryIndicator(label: recoveryTitle)
-                    }
-                }
-                .accessibilityElement(children: .combine)
-            }
-        }
+        .toolbar(.hidden, for: .windowToolbar)
+        .toolbarBackground(.hidden, for: .windowToolbar)
         .animation(.easeInOut(duration: 0.22), value: store.authState == .ready)
         .overlay {
             if store.showQuickSwitcher {
@@ -351,6 +384,13 @@ struct MainSplitView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background(.regularMaterial)
+    }
+
+    private func openConnectModal() {
+        guard let first = store.availableProviders.first(where: { !store.connectedProviders.contains($0) }) else { return }
+        modalProvider = first
+        modalMovingForward = true
+        withAnimation(.easeInOut(duration: 0.18)) { showConnectModal = true }
     }
 
     private var recoveryTitle: String {

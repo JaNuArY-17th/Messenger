@@ -140,7 +140,7 @@ struct ThreadInfoView: View {
 
                 // 4 Collapsible Accordion Sections
                 VStack(spacing: 2) {
-                    ForEach(InfoSection.allCases.filter { $0 != .members || store.activeThreadIsGroup }) { section in
+                    ForEach(InfoSection.allCases.filter { ($0 != .members || store.activeThreadIsGroup) && ($0 != .manage || store.capabilities.contains(.conversationManagement) || isPendingMessageRequest || (store.activeThreadIsGroup && store.capabilities.contains(.groupManagement))) }) { section in
                         accordionSection(section)
                     }
                 }
@@ -320,6 +320,7 @@ struct ThreadInfoView: View {
                     .buttonStyle(.plain)
                     .disabled(store.isThreadActionRunning)
                 }
+                if store.capabilities.contains(.conversationManagement) {
                 Button {
                     store.archiveActiveThread()
                 } label: {
@@ -333,6 +334,7 @@ struct ThreadInfoView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(store.isThreadActionRunning)
+                }
 
                 if let error = store.threadActionErrorMessage {
                     Text(error)
@@ -344,18 +346,20 @@ struct ThreadInfoView: View {
 
         case .privacyAndSupport:
             VStack(alignment: .leading, spacing: 8) {
-                Button {
-                    store.openRestoreMessagesSheet()
-                } label: {
-                    Label {
-                        Text(store.l10n.restoreEncrypted)
-                    } icon: {
-                        SolarIcon(name: .shieldLock, size: 14)
+                if store.activeProviderID == .messenger {
+                    Button {
+                        store.openRestoreMessagesSheet()
+                    } label: {
+                        Label {
+                            Text(store.l10n.restoreEncrypted)
+                        } icon: {
+                            SolarIcon(name: .shieldLock, size: 14)
+                        }
+                            .font(.googleSans(size: 12, weight: .medium))
+                            .foregroundStyle(accent)
                     }
-                        .font(.googleSans(size: 12, weight: .medium))
-                        .foregroundStyle(accent)
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
 
                 Button {
                     store.forceSync()

@@ -50,6 +50,14 @@ struct ComposerView: View {
                     .font(.googleSans(size: 10.5, weight: .semibold))
                     .buttonStyle(.plain)
                     .foregroundStyle(accent)
+                    if store.capabilities.contains(.outboxResolution) {
+                        Button(store.l10n.text("Đã kiểm tra, chưa gửi", "Checked, not sent")) {
+                            store.resolveUncertainSendAsNotSent(uncertainSend)
+                        }
+                        .font(.googleSans(size: 10.5, weight: .semibold))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(accent)
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
@@ -392,7 +400,7 @@ struct ComposerView: View {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        panel.allowedContentTypes = [.image, .pdf, .data]
+        panel.allowedContentTypes = store.activeProviderID == .instagram ? [.image, .movie, .audio] : [.image, .pdf, .data]
         if panel.runModal() == .OK, let url = panel.url {
             store.sendFile(at: url)
         }

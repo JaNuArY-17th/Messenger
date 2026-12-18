@@ -5,12 +5,17 @@ struct NavigationRailView: View {
     @Binding var isExpanded: Bool
     let onToggleExpand: () -> Void
     let onOpenSettings: () -> Void
-    var onConnectProvider: (MessagingProviderID) -> Void = { _ in }
+    var onAddProvider: () -> Void = {}
     @State private var isProfileMenuPresented = false
     @State private var profileSkeletonTimedOut = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.colorScheme) private var colorScheme
 
-    private var accent: Color { store.accentTheme.color }
+    private let selectionBlue = Color(red: 0.00, green: 0.52, blue: 1.00)
+    private let selectionAnimation = Animation.timingCurve(0.22, 0.75, 0.25, 1, duration: 0.34)
+    private var navigationRoutes: [WorkspaceRoute] { [.unified] + store.connectedProviders.map { .provider($0) } }
+    private var selectionPosition: CGFloat { CGFloat(navigationRoutes.firstIndex(of: store.route) ?? 0) }
     private var railWidth: CGFloat { isExpanded ? 190 : 50 }
     private var profileName: String {
         guard let name = store.profile?.name, !name.isEmpty else { return "Messenger" }
@@ -28,23 +33,20 @@ struct NavigationRailView: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            workspaceButton(title: store.l10n.text("Inbox chung", "Unified inbox"), icon: "tray.full", route: .unified)
-            ForEach(store.connectedProviders) { provider in
-                workspaceButton(title: provider.title, icon: "bubble.left.and.bubble.right", route: .provider(provider))
-            }
-            ForEach(store.availableProviders.filter { !store.connectedProviders.contains($0) }) { provider in
-                Button {
-                    onConnectProvider(provider)
-                } label: {
-                    if isExpanded {
-                        Label("Connect \(provider.title)", systemImage: "plus.circle")
-                            .lineLimit(1)
-                    } else {
-                        Image(systemName: "plus.circle").frame(width: 46, height: 46)
-                    }
+            navigationItems
+            if store.availableProviders.contains(where: { !store.connectedProviders.contains($0) }) {
+                Button(action: onAddProvider) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(Color.primary.opacity(0.72))
+                        .frame(width: 46, height: 46)
+                        .background { inactiveItemBackground.clipShape(Circle()) }
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .help("Connect \(provider.title)")
+                .frame(maxWidth: .infinity, alignment: .center)
+                .help(store.l10n.text("Thêm nền tảng", "Add platform"))
+                .accessibilityLabel(store.l10n.text("Thêm nền tảng", "Add platform"))
             }
             Spacer(minLength: 12)
 
@@ -66,7 +68,37 @@ struct NavigationRailView: View {
         }
     }
 
-    private func workspaceButton(title: String, icon: String, route: WorkspaceRoute) -> some View {
+    private var navigationItems: some View {
+        ZStack(alignment: .top) {
+            VStack(spacing: 8) {
+                ForEach(navigationRoutes, id: \.self) { _ in
+                    inactiveItemBackground.frame(height: 46)
+                }
+            }
+            .allowsHitTesting(false)
+
+            RailSelectionShape(position: selectionPosition, movingDown: store.headerMovingForward,
+                               rowCount: navigationRoutes.count)
+                .fill(selectionColor(for: store.route))
+                .animation(reduceMotion ? nil : selectionAnimation, value: store.route)
+                .allowsHitTesting(false)
+
+            VStack(spacing: 8) {
+                workspaceButton(title: store.allInboxTitle, icon: .inboxIn, route: .unified)
+                ForEach(store.connectedProviders) { provider in
+                    workspaceButton(title: provider.title, icon: .chatRound, route: .provider(provider))
+                }
+            }
+        }
+        .frame(height: CGFloat(navigationRoutes.count) * 54 - 8)
+    }
+
+    private func selectionColor(for route: WorkspaceRoute) -> Color {
+        if case .provider(let provider) = route { return provider.inboxThemeColor }
+        return selectionBlue
+    }
+
+    private func workspaceButton(title: String, icon: SolarIconName, route: WorkspaceRoute) -> some View {
         let selected = store.route == route
         return Button {
             store.navigate(to: route)
@@ -78,7 +110,7 @@ struct NavigationRailView: View {
                     } else if case .provider(let provider) = route {
                         ProviderMark(provider: provider, size: 28)
                     } else {
-                        Image(systemName: icon)
+                        SolarIcon(name: icon, size: 20)
                     }
                 }
                 .frame(width: 28, height: 28)
@@ -89,22 +121,16 @@ struct NavigationRailView: View {
                     Spacer(minLength: 4)
                 }
             }
-            .foregroundStyle(selected ? (liquidGlassEnabled ? accent : .white) : Color.primary.opacity(0.72))
+            .foregroundStyle(selected ? .white : Color.primary.opacity(0.72))
             .padding(.horizontal, isExpanded ? 8 : 0)
             .frame(maxWidth: .infinity, minHeight: 46, alignment: isExpanded ? .leading : .center)
             .frame(width: isExpanded ? nil : 46, height: isExpanded ? nil : 46)
-            .background {
-                if selected {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(liquidGlassEnabled ? accent.opacity(0.15) : accent)
-                }
-            }
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
+        .zIndex(selected ? 1 : 0)
         .overlay(alignment: .topTrailing) {
-            if case .provider(let provider) = route,
-               let count = store.unreadMessages(for: provider), count > 0 {
+            if let count = badgeCount(for: route), count > 0 {
                 let diameter: CGFloat = count > 99 ? 25 : (count > 9 ? 21 : 18)
                 Text(count > 99 ? "99+" : "\(count)")
                     .font(.system(size: 9, weight: .bold))
@@ -118,7 +144,29 @@ struct NavigationRailView: View {
         }
         .help(title)
         .accessibilityLabel(title)
+        .accessibilityValue(badgeCount(for: route).map { String($0) } ?? "")
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func badgeCount(for route: WorkspaceRoute) -> Int? {
+        switch route {
+        case .unified: store.allInboxUnreadBadgeCount
+        case .provider(let provider): store.unreadBadgeCount(for: provider)
+        }
+    }
+
+    private var inactiveItemBackground: some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return Group {
+            if liquidGlassEnabled {
+                shape.fill(.thinMaterial)
+                    .overlay { shape.fill(Color.primary.opacity(0.045)) }
+            } else {
+                shape.fill(colorScheme == .dark
+                    ? Color(red: 0.24, green: 0.25, blue: 0.27)
+                    : Color(red: 0.89, green: 0.91, blue: 0.94))
+            }
+        }
     }
 
     private var footer: some View {
@@ -237,5 +285,52 @@ struct NavigationRailView: View {
         .buttonStyle(.plain)
         .help(isExpanded ? "Collapse navigation" : "Expand navigation")
         .accessibilityLabel(isExpanded ? "Collapse navigation" : "Expand navigation")
+    }
+}
+
+
+/// A single path stretches between rows while the selection travels.
+private struct RailSelectionShape: Shape {
+    var position: CGFloat
+    var movingDown: Bool
+    var rowCount: Int
+
+    var animatableData: CGFloat {
+        get { position }
+        set { position = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let p = min(max(0, position), CGFloat(max(0, rowCount - 1)))
+        let fraction = p - floor(p)
+        let stretch = sin(.pi * fraction) * 18
+        let center = 23 + p * 54
+        let top = center - 23 - stretch / 2
+        let bottom = center + 23 + stretch / 2
+        let topInset = movingDown ? stretch * 0.65 : 0
+        let bottomInset = movingDown ? 0 : stretch * 0.65
+        let r: CGFloat = 14
+        let w = rect.width
+        let middle = (top + bottom) / 2
+        var path = Path()
+        path.move(to: CGPoint(x: topInset + r, y: top))
+        path.addLine(to: CGPoint(x: w - topInset - r, y: top))
+        path.addQuadCurve(to: CGPoint(x: w - topInset, y: top + r),
+                          control: CGPoint(x: w - topInset, y: top))
+        path.addCurve(to: CGPoint(x: w - bottomInset, y: bottom - r),
+                      control1: CGPoint(x: w - topInset, y: middle),
+                      control2: CGPoint(x: w - bottomInset, y: middle))
+        path.addQuadCurve(to: CGPoint(x: w - bottomInset - r, y: bottom),
+                          control: CGPoint(x: w - bottomInset, y: bottom))
+        path.addLine(to: CGPoint(x: bottomInset + r, y: bottom))
+        path.addQuadCurve(to: CGPoint(x: bottomInset, y: bottom - r),
+                          control: CGPoint(x: bottomInset, y: bottom))
+        path.addCurve(to: CGPoint(x: topInset, y: top + r),
+                      control1: CGPoint(x: bottomInset, y: middle),
+                      control2: CGPoint(x: topInset, y: middle))
+        path.addQuadCurve(to: CGPoint(x: topInset + r, y: top),
+                          control: CGPoint(x: topInset, y: top))
+        path.closeSubpath()
+        return path
     }
 }

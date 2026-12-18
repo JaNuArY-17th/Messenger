@@ -32,8 +32,8 @@ enum SessionCredentialStore {
         try? loadChecked()
     }
 
-    static func loadChecked() throws -> StoredSessionCredentials? {
-        var query = baseQuery
+    static func loadChecked(provider: MessagingProviderID = .messenger) throws -> StoredSessionCredentials? {
+        var query = baseQuery(provider: provider)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
@@ -54,7 +54,8 @@ enum SessionCredentialStore {
         _ cookies: [String: String],
         platform: String = "messenger",
         nativeSession: StoredNativeSession? = nil,
-        accountID: String? = nil
+        accountID: String? = nil,
+        provider: MessagingProviderID = .messenger
     ) throws {
         let data = try JSONEncoder().encode(StoredSessionCredentials(
             platform: platform,
@@ -63,9 +64,9 @@ enum SessionCredentialStore {
             accountID: accountID
         ))
         let update: [String: Any] = [kSecValueData as String: data]
-        let status = SecItemUpdate(baseQuery as CFDictionary, update as CFDictionary)
+        let status = SecItemUpdate(baseQuery(provider: provider) as CFDictionary, update as CFDictionary)
         if status == errSecItemNotFound {
-            var insert = baseQuery
+            var insert = baseQuery(provider: provider)
             insert[kSecValueData as String] = data
             insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             let addStatus = SecItemAdd(insert as CFDictionary, nil)
@@ -75,15 +76,15 @@ enum SessionCredentialStore {
         }
     }
 
-    static func delete() {
-        SecItemDelete(baseQuery as CFDictionary)
+    static func delete(provider: MessagingProviderID = .messenger) {
+        SecItemDelete(baseQuery(provider: provider) as CFDictionary)
     }
 
-    private static var baseQuery: [String: Any] {
+    private static func baseQuery(provider: MessagingProviderID) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account
+            kSecAttrAccount as String: provider == .messenger ? account : "instagram-session-cookies"
         ]
     }
 }
@@ -118,6 +119,7 @@ enum BackendDatabaseKeyStore {
         insert[kSecValueData as String] = key
         insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let addStatus = SecItemAdd(insert as CFDictionary, nil)
+        if addStatus == errSecDuplicateItem { return try loadOrCreate() }
         guard addStatus == errSecSuccess else { throw KeychainError.operationFailed(addStatus) }
         return key
     }

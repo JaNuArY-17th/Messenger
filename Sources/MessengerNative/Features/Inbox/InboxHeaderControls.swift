@@ -10,12 +10,7 @@ struct ProviderMark: View {
             case .messenger:
                 MessengerBubbleLogo(size: size)
             case .instagram:
-                brandImage("provider-instagram")
-                    .frame(width: size, height: size)
-                    .background(
-                        LinearGradient(colors: [.purple, .pink, .orange], startPoint: .topTrailing, endPoint: .bottomLeading),
-                        in: RoundedRectangle(cornerRadius: size * 0.25)
-                    )
+                InstagramBrandMark(size: size)
             case .zalo:
                 brandImage("provider-zalo")
                     .frame(width: size, height: size)
@@ -45,7 +40,7 @@ struct InboxFolderTitle: View {
 
     var body: some View {
         Button {
-            let actions = InboxFolder.allCases.filter { $0 != .marketplace }.map { folder in
+            let actions = InboxFolder.allCases.filter { $0 != .marketplace && (store.capabilities.contains(.conversationManagement) || $0 == .chats || ($0 == .requests && store.capabilities.contains(.messageRequests))) }.map { folder in
                 AppMenuAction(title: store.l10n.folderTitle(folder), icon: folder.icon,
                               isSelected: store.selectedFolder == folder) {
                     store.switchFolder(folder)
@@ -116,5 +111,23 @@ struct InboxCollapseButton: View {
         .buttonStyle(.plain)
         .help("Hide chat list")
         .accessibilityLabel("Hide chat list")
+    }
+}
+
+struct InstagramBrandMark: View {
+    let size: CGFloat
+    @MainActor private static let glyph = NativeResourceLoader.loadImage(named: "instagram-glyph", ext: "png")
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.25, style: .continuous)
+                .fill(LinearGradient(colors: [Color(red: 0.32, green: 0.22, blue: 0.83), .purple, .pink, .orange, .yellow],
+                                     startPoint: .topTrailing, endPoint: .bottomLeading))
+            if let image = Self.glyph {
+                Image(nsImage: image).resizable().scaledToFit()
+                    .frame(width: size * 0.76, height: size * 0.76)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }

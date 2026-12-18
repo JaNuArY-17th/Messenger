@@ -13,7 +13,7 @@ func TestDefaultProvider(t *testing.T) {
 	}
 }
 func TestUnsupportedProviderBeforeOpeningDatabase(t *testing.T) {
-	if Run([]string{"-provider", "instagram", "-socket", "/nonexistent/s", "-database", "/nonexistent/d"}) != 2 {
+	if Run([]string{"-provider", "zalo", "-socket", "/nonexistent/s", "-database", "/nonexistent/d"}) != 2 {
 		t.Fatal("expected unsupported provider")
 	}
 }

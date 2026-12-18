@@ -1,0 +1,589 @@
+import AppKit
+import Foundation
+import UniformTypeIdentifiers
+
+extension InstagramStore {
+    var api: InstagramAPI? {
+        guard let path = process.socketPath else { return nil }
+        return InstagramAPI(path: path, account: account)
+    }
+
+    func start() async {
+        do {
+            try await process.start()
+            guard let api else { throw BackendAPIError.notReady }
+            var ready = false
+            for _ in 0..<100 {
+                if (try? await api.client.health().status) == "ready" { ready = true; break }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard ready else { throw BackendAPIError.notReady }
+            if let saved = try SessionCredentialStore.loadChecked(provider: .instagram) {
+                do {
+                    try await connect(cookies: saved.cookies, save: false)
+                    return
+                } catch {
+                    authState = .needsAuth(AuthPromptInfo(stage: "instagram", title: "Sign in to Instagram",
+                        message: "Your session could not be restored.", errorMessage: error.localizedDescription))
+                    return
+                }
+            }
+            authState = .needsAuth(AuthPromptInfo(stage: "instagram", title: "Sign in to Instagram", message: ""))
+        } catch {
+            authState = .needsAuth(AuthPromptInfo(stage: "instagram", title: "Instagram unavailable",
+                message: "Check the local backend and try again.", errorMessage: error.localizedDescription))
+        }
+    }
+
+    func connect(cookies: [String: String], save: Bool = true) async throws {
+        await logoutTask?.value
+        logoutTask = nil
+        guard let api else { throw BackendAPIError.notReady }
+        let login = try await api.login(cookies)
+        let id = String(login.userID)
+        guard login.userID > 0 else { throw InstagramError.invalidSession }
+        if save {
+            try SessionCredentialStore.save(cookies, platform: "instagram", accountID: id, provider: .instagram)
+        }
+        account = id
+        savedCookies = cookies
+        generation = UUID()
+        profile = MessagingProfile(name: login.name, avatarURL: login.avatarURL, username: login.username)
+        authState = .ready
+        recoveryState = .online
+        await refreshInbox()
+        await refreshOutbox()
+        startEvents()
+    }
+
+    func refreshOutbox() async {
+        guard let api, let account, let items = try? await api.outbox(), self.account == account else { return }
+        uncertainSends = items
+        for item in items where item.threadID.hasPrefix("new-") && !threads.contains(where: { $0.id == item.threadID }) {
+            draftThreadIDs.insert(item.threadID)
+            threads.append(Conversation(id: item.threadID, href: "", title: "Unconfirmed Instagram chat", snippet: item.body, timestampText: ""))
+        }
+    }
+
+    func refreshInbox() async {
+        guard let api, let account else { return }
+        let folder = selectedFolder
+        inboxRefreshSequence &+= 1
+        let sequence = inboxRefreshSequence
+        refreshUnreadCount()
+        if folder == .requests, let chats = try? await api.inbox() {
+            guard self.account == account, selectedFolder == folder, inboxRefreshSequence == sequence else { return }
+            let fresh = chats.threads.map(\.conversation)
+            let older = chatThreads.filter { item in !fresh.contains { $0.id == item.id } }
+            chatThreads = fresh + (chatHasLoadedMore ? older : [])
+            // The badge counts all inbox conversations, including unloaded pages.
+            if !chatHasLoadedMore { chatCursor = chats.hasMore && !chats.nextCursor.isEmpty ? chats.nextCursor : nil }
+            pinnedThreadIDs = chats.threads.filter(\.pinned).map(\.id)
+        }
+        do {
+            let page = try await api.inbox(requests: folder == .requests)
+            guard self.account == account, selectedFolder == folder, inboxRefreshSequence == sequence else { return }
+            let older = threads.filter { item in !page.threads.contains { $0.id == item.id } }
+            threads = page.threads.map(\.conversation) + (hasLoadedMoreThreads ? older : older.filter { draftThreadIDs.contains($0.id) })
+            groupIDs.formUnion(page.threads.filter(\.isGroup).map(\.id))
+            for thread in page.threads { if let blocked = thread.blocked { blockedThreads[thread.id] = blocked } }
+            let pinned = page.threads.filter(\.pinned).map(\.id)
+            if folder == .chats {
+                pinnedThreadIDs = pinned + (hasLoadedMoreThreads ? pinnedThreadIDs.filter { id in !page.threads.contains { $0.id == id } } : [])
+            }
+            if !hasLoadedMoreThreads {
+                inboxCursor = page.hasMore && !page.nextCursor.isEmpty ? page.nextCursor : nil
+                hasMoreThreads = inboxCursor != nil
+            }
+            if folder == .chats {
+                chatThreads = threads
+                chatCursor = inboxCursor
+                chatHasLoadedMore = hasLoadedMoreThreads
+            }
+            recoveryState = .online
+            if let target = visibleReadTarget {
+                setReadVisibility(threadID: target.threadID, messageID: target.messageID, timestamp: target.timestamp)
+            }
+        } catch {
+            if self.account == account, selectedFolder == folder, inboxRefreshSequence == sequence {
+                recoveryState = .offline
+                if folder == .requests { threadActionErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    func startEvents() {
+        eventTask?.cancel()
+        let current = generation
+        eventTask = Task { [weak self] in
+            var last: Int64?
+            var ticks = 0
+            while !Task.isCancelled {
+                guard let self, self.generation == current, let api = self.api else { return }
+                do {
+                    let status = try await api.status()
+                    if status == "expired" {
+                        self.signOut()
+                        self.recoveryState = .expired
+                        self.authState = .needsAuth(AuthPromptInfo(stage: "instagram", title: "Sign in to Instagram",
+                            message: "Your Instagram session has expired."))
+                        return
+                    }
+                    let revision = try await api.revision()
+                    if ticks >= 30, let account = self.account,
+                       let cookies = try? await api.cookies(), !cookies.isEmpty, cookies != self.savedCookies {
+                        do {
+                            try SessionCredentialStore.save(cookies, platform: "instagram", accountID: account, provider: .instagram)
+                            self.savedCookies = cookies
+                        } catch { /* Retry saving on the next refresh. */ }
+                    }
+                    if let id = self.selectedThreadID, !id.hasPrefix("new-") {
+                        let typing = try? await api.typing(id)
+                        if self.selectedThreadID == id { self.isOtherTyping = typing ?? false }
+                    }
+                    if last != revision || ticks >= 30 {
+                        await self.refreshInbox()
+                        await self.refreshOutbox()
+                        if let id = self.selectedThreadID { await self.loadMessages(id, refresh: true) }
+                        last = revision
+                        ticks = 0
+                    }
+                    self.recoveryState = status == "online" ? .online : .reconnecting
+                } catch { self.recoveryState = .offline }
+                ticks += 1
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            }
+        }
+    }
+
+    func loadMoreNativeThreads() {
+        guard !isLoadingMoreThreads, let cursor = inboxCursor, let api else { return }
+        isLoadingMoreThreads = true
+        let current = generation
+        let folder = selectedFolder
+        Task {
+            defer { isLoadingMoreThreads = false }
+            do {
+                let page = try await api.inbox(cursor: cursor, requests: folder == .requests)
+                guard generation == current, selectedFolder == folder else { return }
+                hasLoadedMoreThreads = true
+                let known = Set(threads.map(\.id))
+                threads += page.threads.filter { !known.contains($0.id) }.map(\.conversation)
+                groupIDs.formUnion(page.threads.filter(\.isGroup).map(\.id))
+                for thread in page.threads { if let blocked = thread.blocked { blockedThreads[thread.id] = blocked } }
+                if folder == .chats {
+                    pinnedThreadIDs += page.threads.filter { $0.pinned && !pinnedThreadIDs.contains($0.id) }.map(\.id)
+                }
+                inboxCursor = page.hasMore && !page.nextCursor.isEmpty && page.nextCursor != cursor ? page.nextCursor : nil
+                hasMoreThreads = inboxCursor != nil
+                if folder == .chats {
+                    chatThreads = threads
+                    chatCursor = inboxCursor
+                    chatHasLoadedMore = true
+                }
+            } catch { threadActionErrorMessage = error.localizedDescription }
+        }
+    }
+
+    func selectThread(_ thread: Conversation) {
+        stopTyping()
+        if let previous = selectedThreadID { drafts[previous] = currentDraft }
+        visibleReadTarget = nil
+        selectedThreadID = thread.id
+        isOtherTyping = false
+        activeHeader = nil
+        threadParticipants = []
+        participantSearchResults = []
+        participantSearchQuery = ""
+        participantActionErrorMessage = nil
+        isThreadParticipantsLoading = false
+        showThreadInfo = false
+        currentDraft = drafts[thread.id] ?? ""
+        fileSendErrorMessage = nil
+        if draftThreadIDs.contains(thread.id) {
+            threadLoadState = .idle
+            return
+        }
+        threadLoadState = .loading(threadID: thread.id)
+        Task { await loadMessages(thread.id) }
+    }
+
+    func loadMessages(_ id: String, refresh: Bool = false) async {
+        guard let api, let account else { return }
+        messageLoadSequence[id, default: 0] &+= 1
+        let sequence = messageLoadSequence[id]
+        do {
+            let page = try await api.messages(id)
+            guard self.account == account, messageLoadSequence[id] == sequence else { return }
+            let incoming = InstagramMessage.orderedMessages(page.messages)
+            if refresh, let existing = messageCache[id], !existing.isEmpty {
+                let fresh = Array(incoming)
+                let ids = Set(fresh.map(\.id))
+                let oldest = fresh.first?.timestampMs ?? Int64.min
+                messageCache[id] = existing.filter { !ids.contains($0.id) && ($0.timestampMs ?? 0) < oldest } + fresh
+            } else {
+                messageCache[id] = Array(incoming)
+                messageCursors[id] = page.hasMore && !page.nextCursor.isEmpty ? page.nextCursor : nil
+            }
+            if selectedThreadID == id {
+                threadLoadState = .idle
+                historyHasMoreBefore = messageCursors[id] != nil
+                hasMoreCachedHistory = messageCursors[id] != nil
+            }
+        } catch {
+            if selectedThreadID == id, self.account == account, messageLoadSequence[id] == sequence {
+                threadLoadState = .emptyTimeout(threadID: id)
+                historyLoadNeedsRetry = true
+            }
+        }
+    }
+
+    func loadOlderPage(for threadID: String) async -> Bool {
+        guard !isLoadingOlderMessages, let cursor = messageCursors[threadID], let api else { return false }
+        isLoadingOlderMessages = true
+        defer { isLoadingOlderMessages = false }
+        do {
+            let page = try await api.messages(threadID, cursor: cursor)
+            let older = InstagramMessage.orderedMessages(page.messages)
+            let existing = messageCache[threadID] ?? []
+            let known = Set(existing.map(\.id))
+            messageCache[threadID] = older.filter { !known.contains($0.id) } + existing
+            messageCursors[threadID] = page.hasMore && !page.nextCursor.isEmpty && page.nextCursor != cursor ? page.nextCursor : nil
+            historyHasMoreBefore = messageCursors[threadID] != nil
+            hasMoreCachedHistory = historyHasMoreBefore == true
+            historyLoadNeedsRetry = false
+            return true
+        } catch {
+            historyLoadNeedsRetry = true
+            return false
+        }
+    }
+    func loadOlderMessages() {
+        guard let id = selectedThreadID else { return }
+        Task { _ = await loadOlderPage(for: id) }
+    }
+    func retryActiveThreadLoad() {
+        guard let id = selectedThreadID else { return }
+        Task { await loadMessages(id) }
+    }
+    func indexForVisibleMessage(_ id: String) -> Int? { renderedMessages.firstIndex { $0.id == id } }
+    func messageGroupingInfo(for messageID: String) -> MessageGroupInfo {
+        MessageGrouping.indexByMessageID(for: renderedMessages)[messageID]
+            ?? MessageGroupInfo(position: .single, samePrev: false, sameNext: false, isThreadFinal: true)
+    }
+
+    func sendCurrentDraft() {
+        if editingMessageID == nil && !pastedImages.isEmpty {
+            sendPastedImages()
+            return
+        }
+        guard let id = selectedThreadID, let api, !currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !hasUncertainSend(threadID: id) else {
+            fileSendErrorMessage = InstagramError.uncertainSend.localizedDescription
+            return
+        }
+        guard activeThread?.folder != "pending" else {
+            fileSendErrorMessage = "Accept the message request before replying."
+            return
+        }
+        let body = currentDraft
+        let requestID = UUID().uuidString
+        let replyID = replyingToMessage?.id
+        let editID = editingMessageID
+        let current = generation
+        currentDraft = ""
+        drafts[id] = nil
+        replyingToMessage = nil
+        editingMessageID = nil
+        fileSendErrorMessage = nil
+        Task {
+            do {
+                if let editID {
+                    try await api.action("edit", thread: id, message: editID, text: body)
+                    await loadMessages(id, refresh: true)
+                    return
+                }
+                let result = try await api.send(body, thread: id, requestID: requestID, replyTo: replyID)
+                let state = result.state
+                guard generation == current else { return }
+                if state != "sent" { throw InstagramError.uncertainSend }
+                if id.hasPrefix("new-") {
+                    draftThreadIDs.remove(id)
+                    threads.removeAll { $0.id == id }
+                    if let realID = result.threadID, selectedThreadID == id {
+                        selectedThreadID = realID
+                        await loadMessages(realID)
+                    } else if selectedThreadID == id {
+                        selectedThreadID = nil
+                    }
+                } else {
+                    await loadMessages(id, refresh: true)
+                }
+                await refreshInbox()
+                outgoingSendThreadID = id
+                outgoingSendRevision += 1
+            } catch {
+                guard generation == current else { return }
+                fileSendErrorMessage = InstagramError.uncertainSend.localizedDescription
+                await refreshOutbox()
+            }
+        }
+    }
+    func forceSync() {
+        Task {
+            await refreshInbox()
+            if let id = selectedThreadID { await loadMessages(id, refresh: true) }
+        }
+    }
+    func stop() {
+        stopTyping()
+        generation = UUID()
+        countTask?.cancel(); countTask = nil
+        unreadScanTask?.cancel(); unreadScanTask = nil
+        visibleReadTarget = nil; readInFlight = []; completedReads = []; unreadTotalCount = 0
+        inboxRefreshSequence &+= 1; messageLoadSequence = [:]
+        eventTask?.cancel()
+        searchTask?.cancel()
+        process.stop()
+    }
+    func signOut() {
+        stopTyping()
+        let oldAPI = api
+        generation = UUID()
+        countTask?.cancel(); countTask = nil
+        unreadScanTask?.cancel(); unreadScanTask = nil
+        visibleReadTarget = nil; readInFlight = []; completedReads = []; unreadTotalCount = 0
+        inboxRefreshSequence &+= 1; messageLoadSequence = [:]
+        eventTask?.cancel()
+        eventTask = nil
+        account = nil
+        threads = []; messageCache = [:]; messageCursors = [:]; groupIDs = []
+        selectedThreadID = nil; activeHeader = nil; profile = nil
+        inboxCursor = nil; hasMoreThreads = false; currentDraft = ""; draftThreadIDs = []; drafts = [:]; hasLoadedMoreThreads = false; savedCookies = [:]; pinnedThreadIDs = []
+        chatThreads = []; chatCursor = nil; chatHasLoadedMore = false; selectedFolder = .chats
+        stickerSections = []; stickerCatalog = []
+        blockedThreads = [:]
+        uncertainSends = []
+        pastedImagesByThread = [:]; sendingPastedThreadID = nil
+        InstagramCDNLoader.clearRegisteredURLs()
+        SessionCredentialStore.delete(provider: .instagram)
+        authState = .needsAuth(AuthPromptInfo(stage: "instagram", title: "Sign in to Instagram", message: ""))
+        logoutTask = Task {
+            if let oldAPI {
+                let _: BackendMutationResult? = try? await oldAPI.client.request("POST", path: "/v1/logout", body: Data("{}".utf8))
+            }
+        }
+    }
+    func confirmUncertainSendWasDelivered(_ item: UncertainSend) { resolveSend(item, delivered: true) }
+    func resolveUncertainSendAsNotSent(_ item: UncertainSend) { resolveSend(item, delivered: false) }
+    private func resolveSend(_ item: UncertainSend, delivered: Bool) {
+        guard let api else { return }
+        Task {
+            do {
+                try await api.resolveSend(item.clientRequestID, delivered: delivered)
+                uncertainSends.removeAll { $0.clientRequestID == item.clientRequestID }
+                if item.body == "Media" {
+                    pastedImagesByThread[item.threadID]?.removeAll { $0.requestID.uuidString == item.clientRequestID }
+                }
+                if delivered && item.threadID.hasPrefix("new-") {
+                    draftThreadIDs.remove(item.threadID)
+                    threads.removeAll { $0.id == item.threadID }
+                    if selectedThreadID == item.threadID { selectedThreadID = nil }
+                } else if !delivered && selectedThreadID == item.threadID && item.body != "Media" && item.body != "Sticker" {
+                    currentDraft = item.body
+                }
+                await refreshInbox()
+            } catch { fileSendErrorMessage = error.localizedDescription }
+        }
+    }
+    func switchFolder(_ folder: InboxFolder) {
+        guard folder == .chats || folder == .requests, selectedFolder != folder else { return }
+        if selectedFolder == .chats {
+            chatThreads = threads
+            chatCursor = inboxCursor
+            chatHasLoadedMore = hasLoadedMoreThreads
+        }
+        selectedFolder = folder
+        threads = folder == .chats ? chatThreads : []
+        inboxCursor = folder == .chats ? chatCursor : nil
+        hasLoadedMoreThreads = folder == .chats && chatHasLoadedMore
+        hasMoreThreads = inboxCursor != nil
+        threadActionErrorMessage = nil
+        selectedThreadID = nil
+        stopTyping()
+        isOtherTyping = false
+        Task { await refreshInbox() }
+    }
+    func acceptActiveMessageRequest() {
+        guard let id = selectedThreadID, activeThread?.folder == "pending", let api, !isThreadActionRunning else { return }
+        isThreadActionRunning = true
+        Task {
+            defer { isThreadActionRunning = false }
+            do {
+                try await api.accept(id)
+                if selectedThreadID == id { selectedThreadID = nil }
+                await refreshInbox()
+            } catch { threadActionErrorMessage = error.localizedDescription }
+        }
+    }
+    func setUnreadFilter(_ enabled: Bool) {
+        showUnreadOnly = enabled
+        if enabled { loadUnreadConversations() }
+    }
+
+    func loadUnreadConversations() {
+        guard unreadScanTask == nil, let api, let account else { return }
+        let current = generation
+        let inboxSequence = inboxRefreshSequence
+        unreadScanTask = Task { [weak self] in
+            defer {
+                if let self, self.generation == current { self.unreadScanTask = nil }
+            }
+            var cursor: String?
+            var cursors = Set<String>()
+            var all: [Conversation] = []
+            do {
+                repeat {
+                    let page = try await api.inbox(cursor: cursor)
+                    guard !Task.isCancelled else { return }
+                    all += page.threads.map(\.conversation)
+                    guard page.hasMore, !page.nextCursor.isEmpty else { break }
+                    guard cursors.insert(page.nextCursor).inserted else { return }
+                    cursor = page.nextCursor
+                } while true
+                guard let self, self.account == account, self.generation == current else { return }
+                var seen = Set<String>()
+                let unique = all.filter { seen.insert($0.id).inserted }
+                let existing = self.selectedFolder == .chats ? self.threads : self.chatThreads
+                let currentByID = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                let merged = unique.map { row in
+                    if let newer = currentByID[row.id] {
+                        let currentTime = newer.lastActivityTimestampMs ?? 0
+                        let scannedTime = row.lastActivityTimestampMs ?? 0
+                        if currentTime > scannedTime || (currentTime == scannedTime && self.inboxRefreshSequence != inboxSequence) {
+                            return newer
+                        }
+                    }
+                    return row
+                }
+                self.chatThreads = merged
+                self.chatCursor = nil
+                self.chatHasLoadedMore = true
+                if self.selectedFolder == .chats {
+                    self.threads = merged
+                    self.inboxCursor = nil
+                    self.hasMoreThreads = false
+                    self.hasLoadedMoreThreads = true
+                }
+            } catch { /* The next filter activation can retry. */ }
+        }
+    }
+    func performSidebarAction(_ action: SidebarAction, threadID: String) {
+        switch action {
+        case .read:
+            guard let api else { return }
+            Task {
+                do {
+                    if let cached = messageCache[threadID]?.last {
+                        try await api.read(threadID, message: cached.id, timestamp: cached.timestampMs ?? 0)
+                    } else if let latest = try await api.messages(threadID).messages.first {
+                        try await api.read(threadID, message: latest.id, timestamp: latest.timestamp)
+                    }
+                    await refreshInbox()
+                }
+                catch { threadActionErrorMessage = error.localizedDescription }
+            }
+        case .mute(let muted):
+            guard let api else { return }
+            Task {
+                do { try await api.mute(threadID, muted: muted); await refreshInbox() }
+                catch { threadActionErrorMessage = error.localizedDescription }
+            }
+        case .delete:
+            guard let api else { return }
+            Task {
+                do {
+                    try await api.delete(threadID)
+                    if selectedThreadID == threadID { selectedThreadID = nil }
+                    threads.removeAll { $0.id == threadID }
+                    chatThreads.removeAll { $0.id == threadID }
+                    await refreshInbox()
+                } catch {
+                    threadActionErrorMessage = error.localizedDescription
+                    await refreshInbox()
+                }
+            }
+        case .block(let blocked):
+            guard let api else { return }
+            Task {
+                do {
+                    try await api.block(threadID, blocked: blocked)
+                    blockedThreads[threadID] = blocked
+                    await refreshInbox()
+                } catch { threadActionErrorMessage = error.localizedDescription }
+            }
+        case .profile:
+            guard let api else { return }
+            Task {
+                do {
+                    let url = try await api.profileURL(threadID)
+                    if url.scheme == "https", url.host == "www.instagram.com" { NSWorkspace.shared.open(url) }
+                } catch { threadActionErrorMessage = error.localizedDescription }
+            }
+        default: threadActionErrorMessage = InstagramError.unsupported.localizedDescription
+        }
+    }
+    func toggleMuteActiveThread() {
+        guard let thread = activeThread else { return }
+        performSidebarAction(.mute(!thread.isMuted), threadID: thread.id)
+    }
+    func refreshUnreadCount() {
+        guard countTask == nil, let api, let account else { return }
+        countTask = Task { [weak self] in
+            let count = try? await api.unreadCount()
+            guard let self, self.account == account else { return }
+            if let count { self.unreadTotalCount = count }
+            self.countTask = nil
+        }
+    }
+
+    func setReadVisibility(threadID: String?, messageID: String?, timestamp: Int64) {
+        guard let threadID, let messageID, timestamp > 0, selectedThreadID == threadID,
+              activeThread?.folder != "pending" else {
+            visibleReadTarget = nil
+            return
+        }
+        let target = InstagramReadTarget(threadID: threadID, messageID: messageID, timestamp: timestamp)
+        visibleReadTarget = target
+        guard activeThread?.isUnread == true, !completedReads.contains(target.key),
+              !readInFlight.contains(target.key), let api, let account else { return }
+        readInFlight.insert(target.key)
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.readInFlight.remove(target.key) }
+            guard self.account == account, self.visibleReadTarget == target else { return }
+            do {
+                try await api.read(threadID, message: messageID, timestamp: timestamp)
+                guard self.account == account else { return }
+                self.completedReads.insert(target.key)
+                self.refreshUnreadCount()
+                await self.refreshInbox()
+            } catch {
+                // Retry on the next visibility change or inbox refresh.
+            }
+        }
+    }
+
+    func readHistory() {
+        // Scrolling into history must leave incoming messages unread.
+    }
+    func openAttachment(_ attachment: MessageAttachment) {
+        guard let url = URL(string: attachment.url), url.scheme == "https" else { return }
+        if attachment.kind == "image" { previewImageURL = attachment.url }
+        else { NSWorkspace.shared.open(url) }
+    }
+    func refreshProfileAvatar() {}
+    func cancelEditing() { editingMessageID = nil }
+    func cancelReply() { replyingToMessage = nil }
+    func jumpToLatest() {}
+}

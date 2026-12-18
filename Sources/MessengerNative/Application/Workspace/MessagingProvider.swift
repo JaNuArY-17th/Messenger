@@ -14,6 +14,7 @@ protocol MessagingProvider: AnyObject {
     func mediaURL(attachmentID: String) -> String?
     func setOpenConversationHandler(_ handler: @escaping @MainActor (String, String?) -> Void)
     func openConversation(id: String)
+    func stop()
     func start() async
     func settingsView(onRestore: @escaping @MainActor () -> Void) -> AnyView?
     func authenticationView() -> AnyView
@@ -22,6 +23,7 @@ protocol MessagingProvider: AnyObject {
 
 
 extension MessagingProvider {
+    func stop() {}
     func setOpenConversationHandler(_ handler: @escaping @MainActor (String, String?) -> Void) {}
     func openConversation(id: String) {
         if let conversation = inboxConversations.first(where: { $0.id == id }) {

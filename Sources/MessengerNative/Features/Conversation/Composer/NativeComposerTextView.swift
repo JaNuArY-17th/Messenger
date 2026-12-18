@@ -139,7 +139,24 @@ final class ComposerNSTextView: NSTextView {
     var onCancel: (() -> Void)?
     var onPasteImages: (([PastedChatImage]) -> Void)?
 
+    private func isPasteShortcut(_ event: NSEvent) -> Bool {
+        event.charactersIgnoringModifiers?.lowercased() == "v" &&
+        event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self, isEditable, isPasteShortcut(event) {
+            paste(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override func keyDown(with event: NSEvent) {
+        if isEditable, isPasteShortcut(event) {
+            paste(nil)
+            return
+        }
         // Escape cancels active reply
         if event.keyCode == 53 {
             onCancel?()
@@ -158,12 +175,16 @@ final class ComposerNSTextView: NSTextView {
     }
 
     override func paste(_ sender: Any?) {
-        let images = ComposerImageClipboard.images(from: .general)
-        if !images.isEmpty {
-            onPasteImages?(images)
-            return
-        }
+        if handleImagePaste(from: .general) { return }
         super.paste(sender)
     }
 
+    @discardableResult
+    func handleImagePaste(from pasteboard: NSPasteboard) -> Bool {
+        guard isEditable, let onPasteImages else { return false }
+        let images = ComposerImageClipboard.images(from: pasteboard)
+        guard !images.isEmpty else { return false }
+        onPasteImages(images)
+        return true
+    }
 }

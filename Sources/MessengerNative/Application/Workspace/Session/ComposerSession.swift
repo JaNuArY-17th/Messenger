@@ -27,6 +27,7 @@ protocol ComposerSession: AnyObject {
     func cancelEditing()
     func cancelReply()
     func confirmUncertainSendWasDelivered(_ item: UncertainSend)
+    func resolveUncertainSendAsNotSent(_ item: UncertainSend)
     func deleteFailedMessage(_ message: Message)
     func forwardMessage(_ messageID: String, to threadID: String, requestID: String) async -> String
     func forwardTargets(for messageID: String, query: String) async throws -> [ForwardTarget]
@@ -42,4 +43,8 @@ protocol ComposerSession: AnyObject {
     func startReply(to message: Message)
     func submitPoll(question: String, options: [String])
     func unsendMessage(_ message: Message)
+}
+
+extension ComposerSession {
+    func resolveUncertainSendAsNotSent(_ item: UncertainSend) {}
 }

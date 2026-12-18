@@ -85,7 +85,9 @@ public final class NativeMediaCache {
         let task = Task<NSImage?, Never> {
             do {
                 let data: Data
-                if url.scheme?.lowercased() == "messengernative-giphy",
+                if InstagramCDNLoader.isRegistered(url) {
+                    data = try await InstagramCDNLoader.shared.data(from: url)
+                } else if url.scheme?.lowercased() == "messengernative-giphy",
                    let socketPath = BackendProcess.shared.socketPath {
                     data = try await BackendAPIClient(socketPath: socketPath, accountID: accountID).giphyPreview(id: url.lastPathComponent)
                 } else if url.scheme?.lowercased() == "messengernative-media",
