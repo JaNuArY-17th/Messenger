@@ -1,0 +1,378 @@
+package zalo
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/amrakk/zcago/api"
+	"github.com/amrakk/zcago/model"
+	"messenger-native/backend/internal/infrastructure/httpapi"
+)
+
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+	if json.NewDecoder(r.Body).Decode(v) != nil {
+		http.Error(w, "Invalid request", 400)
+		return false
+	}
+	return true
+}
+func (s *state) routes(m *http.ServeMux) {
+	m.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
+		httpapi.WriteJSON(w, map[string]any{"status": "ready", "connectionStatus": "ready", "protocolVersion": 1})
+	})
+	m.HandleFunc("POST /v1/login/qr", s.startQR)
+	m.HandleFunc("POST /v1/login/cancel", func(w http.ResponseWriter, r *http.Request) {
+		s.authMu.Lock()
+		defer s.authMu.Unlock()
+		s.mu.RLock()
+		pending := s.client == nil
+		s.mu.RUnlock()
+		if pending {
+			s.disconnect()
+		}
+		httpapi.WriteJSON(w, map[string]string{"state": "canceled"})
+	})
+	m.HandleFunc("GET /v1/login/status", func(w http.ResponseWriter, r *http.Request) { s.loginResult(w) })
+	m.HandleFunc("POST /v1/login/restore", s.restore)
+	m.HandleFunc("POST /v1/logout", func(w http.ResponseWriter, r *http.Request) {
+		s.authMu.Lock()
+		defer s.authMu.Unlock()
+		s.disconnect()
+		if _, err := s.db.ExecContext(r.Context(), "DELETE FROM zalo_session"); err != nil {
+			http.Error(w, "Could not remove session", 500)
+			return
+		}
+		httpapi.WriteJSON(w, map[string]string{"state": "logged_out"})
+	})
+	m.HandleFunc("GET /v1/zalo/status", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		httpapi.WriteJSON(w, map[string]any{"state": s.connection, "syncState": s.syncStatus, "phoneSync": s.phoneResult, "listenerErrors": s.listenerErrors.Load(), "diagnostics": s.diagnostics})
+	})
+	m.HandleFunc("GET /v1/zalo/phone-sync", s.phoneStatus)
+	m.HandleFunc("POST /v1/zalo/phone-sync", s.startPhoneSync)
+	m.HandleFunc("POST /v1/zalo/phone-sync/cancel", s.cancelPhoneSync)
+	m.HandleFunc("POST /v1/zalo/sync", func(w http.ResponseWriter, r *http.Request) {
+		s.wakePreload()
+		httpapi.WriteJSON(w, map[string]string{"state": "requested"})
+	})
+	m.HandleFunc("POST /v1/zalo/flags/{id}", s.flags)
+	m.HandleFunc("GET /v1/zalo/revision", func(w http.ResponseWriter, r *http.Request) {
+		httpapi.WriteJSON(w, map[string]int64{"revision": s.revision.Load()})
+	})
+	m.HandleFunc("GET /v1/zalo/inbox", s.inbox)
+	m.HandleFunc("GET /v1/zalo/messages/{id}", s.messages)
+	m.HandleFunc("POST /v1/zalo/history/{id}", s.historyPage)
+	m.HandleFunc("POST /v1/zalo/send/{id}", s.send)
+	m.HandleFunc("POST /v1/zalo/read/{id}", s.read)
+	m.HandleFunc("GET /v1/zalo/search", s.search)
+	m.HandleFunc("GET /v1/zalo/outbox", s.outbox)
+	m.HandleFunc("POST /v1/zalo/outbox/{id}", s.resolveSend)
+}
+func (s *state) historyPage(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("id")
+	_, typ, ok := parseThread(key)
+	var in struct {
+		Before   int64  `json:"before"`
+		BeforeID string `json:"beforeID"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if !ok || in.Before < 0 || len(in.BeforeID) > 128 {
+		http.Error(w, "Invalid history cursor", 400)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	state, err := s.fetchHistory(ctx, httpapi.AccountID(ctx), key, typ, in.Before, in.BeforeID)
+	if err != nil {
+		state = "unavailable"
+	}
+	httpapi.WriteJSON(w, map[string]string{"state": state})
+}
+func (s *state) inbox(w http.ResponseWriter, r *http.Request) {
+	account := httpapi.AccountID(r.Context())
+	rows, err := s.db.QueryContext(r.Context(), `SELECT t.id,t.title,t.avatar,t.snippet,t.updated,t.unread,t.is_group,coalesce(f.muted,0),coalesce(f.pinned,0),coalesce(a.members,'[]') FROM zalo_threads t LEFT JOIN zalo_flags f ON t.account=f.account AND t.id=f.id LEFT JOIN zalo_group_avatars a ON a.account=t.account AND a.id=t.id WHERE t.account=? AND t.updated>0 ORDER BY coalesce(f.pinned,0) DESC,t.updated DESC,t.id`, account)
+	if err != nil {
+		http.Error(w, "Database unavailable", 500)
+		return
+	}
+	defer rows.Close()
+	result := []thread{}
+	for rows.Next() {
+		var t thread
+		var members string
+		if rows.Scan(&t.ID, &t.Title, &t.AvatarURL, &t.Snippet, &t.UpdatedAt, &t.Unread, &t.IsGroup, &t.Muted, &t.Pinned, &members) != nil {
+			http.Error(w, "Database unavailable", 500)
+			return
+		}
+		_ = json.Unmarshal([]byte(members), &t.Members)
+		result = append(result, t)
+	}
+	if rows.Err() != nil {
+		http.Error(w, "Database unavailable", 500)
+		return
+	}
+	httpapi.WriteJSON(w, result)
+}
+func (s *state) messages(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("id")
+	if _, _, ok := parseThread(key); !ok {
+		http.Error(w, "Invalid thread", 400)
+		return
+	}
+	account := httpapi.AccountID(r.Context())
+	before := int64(9223372036854775807)
+	if raw := r.URL.Query().Get("before"); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n <= 0 {
+			http.Error(w, "Invalid cursor", 400)
+			return
+		}
+		before = n
+	}
+	// A composite cursor preserves messages sharing a timestamp.
+	beforeID := r.URL.Query().Get("beforeID")
+	rows, err := s.db.QueryContext(r.Context(), `SELECT m.id,m.sender,m.name,m.body,m.ts,m.outgoing,coalesce(v.attachments,'[]'),coalesce(z.data,'null') FROM zalo_messages m LEFT JOIN zalo_message_media v ON v.account=m.account AND v.thread=m.thread AND v.message=m.id LEFT JOIN zalo_message_replies z ON z.account=m.account AND z.thread=m.thread AND z.message=m.id WHERE m.account=? AND m.thread=? AND (m.ts<? OR (m.ts=? AND m.id<?)) ORDER BY m.ts DESC,m.id DESC LIMIT 41`, account, key, before, before, beforeID)
+	if err != nil {
+		http.Error(w, "Database unavailable", 500)
+		return
+	}
+	defer rows.Close()
+	result := []message{}
+	for rows.Next() {
+		var v message
+		var media, meta string
+		if rows.Scan(&v.ID, &v.SenderID, &v.SenderName, &v.Body, &v.Timestamp, &v.Outgoing, &media, &meta) != nil {
+			http.Error(w, "Database unavailable", 500)
+			return
+		}
+		_ = json.Unmarshal([]byte(media), &v.Attachments)
+		_ = json.Unmarshal([]byte(meta), &v.ReplyTo)
+		result = append(result, v)
+	}
+	if rows.Err() != nil {
+		http.Error(w, "Database unavailable", 500)
+		return
+	}
+	more := len(result) > 40
+	if more {
+		result = result[:40]
+	}
+	httpapi.WriteJSON(w, map[string]any{"messages": result, "hasMore": more})
+}
+func (s *state) search(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if len(q) < 2 || len(q) > 200 {
+		httpapi.WriteJSON(w, []any{})
+		return
+	}
+	rows, err := s.db.QueryContext(r.Context(), "SELECT id,title,avatar FROM zalo_contacts WHERE account=? AND (instr(lower(title),lower(?))>0 OR id=?) ORDER BY title LIMIT 50", httpapi.AccountID(r.Context()), q, q)
+	if err != nil {
+		http.Error(w, "Database unavailable", 500)
+		return
+	}
+	defer rows.Close()
+	result := []map[string]string{}
+	for rows.Next() {
+		var id, title, avatar string
+		if rows.Scan(&id, &title, &avatar) != nil {
+			http.Error(w, "Database unavailable", 500)
+			return
+		}
+		result = append(result, map[string]string{"userID": id, "title": title, "avatarURL": avatar})
+	}
+	httpapi.WriteJSON(w, result)
+}
+func (s *state) read(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("id")
+	if _, _, ok := parseThread(key); !ok {
+		http.Error(w, "Invalid thread", 400)
+		return
+	}
+	if _, err := s.db.ExecContext(r.Context(), "UPDATE zalo_threads SET unread=0 WHERE account=? AND id=?", httpapi.AccountID(r.Context()), key); err != nil {
+		http.Error(w, "Database unavailable", 500)
+		return
+	}
+	s.revision.Add(1)
+	httpapi.WriteJSON(w, map[string]string{"state": "read"})
+}
+func (s *state) send(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("id")
+	id, typ, ok := parseThread(key)
+	var in struct {
+		RequestID string `json:"requestID"`
+		Body      string `json:"body"`
+		ReplyTo   string `json:"replyTo"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if !ok || in.RequestID == "" || len(in.RequestID) > 128 || strings.TrimSpace(in.Body) == "" || len(in.Body) > 16000 {
+		http.Error(w, "Invalid message", 400)
+		return
+	}
+	account := httpapi.AccountID(r.Context())
+	s.mu.RLock()
+	c := s.client
+	s.mu.RUnlock()
+	if c == nil || c.GetOwnID() != account {
+		http.Error(w, "Not signed in", 401)
+		return
+	}
+	var quote *api.SendMessageQuote
+	var quoteName string
+	if in.ReplyTo != "" {
+		var raw string
+		if len(in.ReplyTo) > 128 || s.db.QueryRowContext(r.Context(), "SELECT data FROM zalo_message_meta WHERE account=? AND thread=? AND message=?", account, key, in.ReplyTo).Scan(&raw) != nil {
+			http.Error(w, "Reply target unavailable", 409)
+			return
+		}
+		var d model.TMessage
+		if json.Unmarshal([]byte(raw), &d) != nil || d.Content.String == nil || d.MsgID == "" || (d.MsgType != "" && d.MsgType != "webchat") {
+			http.Error(w, "Only text messages can be quoted", 400)
+			return
+		}
+		quote = &api.SendMessageQuote{MsgID: d.MsgID, CliMsgID: d.CliMsgID, MsgType: "webchat", UIDFrom: d.UIDFrom, Content: d.Content, PropertyExt: d.PropertyExt, TS: d.TS, TTL: d.TTL}
+		quoteName = d.DName
+		if quoteName == "" {
+			quoteName = d.UIDFrom
+		}
+	}
+	// Include the quote target in the idempotency comparison without changing the displayed body.
+	res, err := s.db.ExecContext(r.Context(), "INSERT OR IGNORE INTO zalo_sends(account,request_id,thread,body,state,reply_to) VALUES(?,?,?,?,'pending',?)", account, in.RequestID, key, in.Body, in.ReplyTo)
+	if err != nil {
+		http.Error(w, "Database unavailable", 500)
+		return
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		var oldKey, body, state, msgID, replyTo string
+		if s.db.QueryRowContext(r.Context(), "SELECT thread,body,state,message_id,reply_to FROM zalo_sends WHERE account=? AND request_id=?", account, in.RequestID).Scan(&oldKey, &body, &state, &msgID, &replyTo) != nil || oldKey != key || body != in.Body || replyTo != in.ReplyTo {
+			http.Error(w, "Request ID conflict", 409)
+			return
+		}
+		httpapi.WriteJSON(w, map[string]string{"state": state, "messageID": msgID})
+		return
+	}
+	response, sendErr := c.SendMessage(r.Context(), id, typ, api.MessageContent{Msg: in.Body, Quote: quote})
+	state, msgID := "uncertain", ""
+	if sendErr == nil && response != nil && response.Message != nil && response.Message.MsgID != "" {
+		state = "sent"
+		msgID = response.Message.MsgID
+	}
+	_, err = s.db.Exec("UPDATE zalo_sends SET state=?,message_id=? WHERE account=? AND request_id=?", state, msgID, account, in.RequestID)
+	if err != nil {
+		http.Error(w, "Send confirmation could not be saved", 502)
+		return
+	}
+	if state == "sent" {
+		s.mu.RLock()
+		name := s.name
+		s.mu.RUnlock()
+		d := model.TMessage{MsgID: msgID, UIDFrom: account, IDTo: id, DName: name, TS: strconv.FormatInt(time.Now().UnixMilli(), 10), Content: model.Content{String: &in.Body}}
+		if quote != nil {
+			n, _ := strconv.ParseInt(quote.MsgID, 10, 64)
+			d.Quote = &model.TQuote{OwnerID: quote.UIDFrom, GlobalMsgID: n, FromD: quoteName, Msg: *quote.Content.String}
+		}
+		s.saveMessage(account, model.NewUserMessage(account, d), typ == model.ThreadTypeGroup, false)
+	}
+	s.revision.Add(1)
+	httpapi.WriteJSON(w, map[string]string{"state": state, "messageID": msgID})
+}
+func (s *state) outbox(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.db.QueryContext(r.Context(), "SELECT request_id,thread,body FROM zalo_sends WHERE account=? AND state='uncertain'", httpapi.AccountID(r.Context()))
+	if err != nil {
+		http.Error(w, "Database unavailable", 500)
+		return
+	}
+	defer rows.Close()
+	items := []map[string]string{}
+	for rows.Next() {
+		var id, thread, body string
+		if rows.Scan(&id, &thread, &body) != nil {
+			http.Error(w, "Database unavailable", 500)
+			return
+		}
+		items = append(items, map[string]string{"clientRequestID": id, "threadID": thread, "body": body})
+	}
+	httpapi.WriteJSON(w, items)
+}
+func (s *state) resolveSend(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Delivered bool `json:"delivered"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	account := httpapi.AccountID(r.Context())
+	id := r.PathValue("id")
+	var err error
+	if in.Delivered {
+		_, err = s.db.ExecContext(r.Context(), "UPDATE zalo_sends SET state='sent' WHERE account=? AND request_id=? AND state='uncertain'", account, id)
+	} else {
+		_, err = s.db.ExecContext(r.Context(), "DELETE FROM zalo_sends WHERE account=? AND request_id=? AND state='uncertain'", account, id)
+	}
+	if err != nil {
+		http.Error(w, "Database unavailable", 500)
+		return
+	}
+	s.revision.Add(1)
+	httpapi.WriteJSON(w, map[string]string{"state": "resolved"})
+}
+
+func (s *state) flags(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("id")
+	id, typ, ok := parseThread(key)
+	var in struct {
+		Muted  *bool `json:"muted"`
+		Pinned *bool `json:"pinned"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if !ok || (in.Muted == nil) == (in.Pinned == nil) {
+		http.Error(w, "Invalid request", 400)
+		return
+	}
+	account := httpapi.AccountID(r.Context())
+	s.mu.RLock()
+	c := s.client
+	s.mu.RUnlock()
+	if c == nil || c.GetOwnID() != account {
+		http.Error(w, "Not signed in", 401)
+		return
+	}
+	var err error
+	if in.Muted != nil {
+		opt := api.SetMuteOptions{Action: api.MuteActionUnmute}
+		if *in.Muted {
+			opt = api.SetMuteOptions{Action: api.MuteActionMute, Duration: api.MuteDurationForever}
+		}
+		_, err = c.SetMute(r.Context(), id, typ, opt)
+	} else {
+		_, err = c.SetPinChat(r.Context(), []string{id}, typ, *in.Pinned)
+	}
+	if err != nil {
+		http.Error(w, "Zalo could not complete the request", 502)
+		return
+	}
+	accountID := account
+	if in.Muted != nil {
+		_, err = s.db.ExecContext(r.Context(), "INSERT INTO zalo_flags(account,id,muted) VALUES(?,?,?) ON CONFLICT(account,id) DO UPDATE SET muted=excluded.muted", accountID, key, *in.Muted)
+	} else {
+		_, err = s.db.ExecContext(r.Context(), "INSERT INTO zalo_flags(account,id,pinned) VALUES(?,?,?) ON CONFLICT(account,id) DO UPDATE SET pinned=excluded.pinned", accountID, key, *in.Pinned)
+	}
+	if err != nil {
+		http.Error(w, "Database unavailable", 500)
+		return
+	}
+	s.revision.Add(1)
+	httpapi.WriteJSON(w, map[string]string{"state": "updated"})
+}

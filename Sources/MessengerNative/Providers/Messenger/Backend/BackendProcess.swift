@@ -60,7 +60,11 @@ final class BackendProcess {
             } else {
                 base = "MessengerNative"
             }
-            let directory = provider == .instagram ? base + "/Instagram" : base
+            let directory = switch provider {
+            case .messenger: base
+            case .instagram: base + "/Instagram"
+            case .zalo: base + "/Zalo"
+            }
             supportDirectory = try FileManager.default.url(
                 for: .applicationSupportDirectory,
                 in: .userDomainMask,

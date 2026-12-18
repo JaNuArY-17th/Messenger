@@ -18,6 +18,12 @@ The icon assets have been recolored at display time; the Dock app icon uses the 
 - Source: https://www.svgrepo.com/svg/460074/send
 - License: CC0
 
-Provider Instagram and Zalo marks are from Simple Icons (CC0-1.0):
-https://github.com/simple-icons/simple-icons
+## Platform logos
+
+- Messenger color vector: [Facebook Messenger logo 2020](https://commons.wikimedia.org/wiki/File:Facebook_Messenger_logo_2020.svg).
+- The Messenger PDF was exported from the matching SVG for native macOS rendering.
+- The Instagram logo is the original 5000 × 5000 PNG supplied by the user.
+- The Zalo logo is the 800 × 800 PNG supplied by the user.
+- The numbered PNG files are downsampled from these originals for display at small sizes.
+
 Brand names and marks remain the property of their respective owners.

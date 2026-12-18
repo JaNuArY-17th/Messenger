@@ -210,6 +210,10 @@ struct SidebarView: View {
                             .font(.googleSans(size: 12))
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
+                        if case .provider(.zalo) = store.route, let zalo = store.zaloSession,
+                           store.searchQuery.isEmpty && !store.showUnreadOnly {
+                            ZaloPhoneSyncControls(store: zalo)
+                        }
                         if store.hasMoreThreads {
                             Button(store.l10n.loadMoreConversations) {
                                 store.loadMoreNativeThreads()
@@ -516,9 +520,10 @@ struct ThreadRowView: View, @MainActor Equatable {
 
     var body: some View {
         HStack(spacing: 11) {
-            CachedAvatarView(
+            ConversationAvatarView(
                 urlString: thread.avatarURL,
                 title: thread.title,
+                members: thread.avatarMembers,
                 size: avatarSize
             )
             .overlay {
@@ -527,13 +532,12 @@ struct ThreadRowView: View, @MainActor Equatable {
                         .strokeBorder(accentColor.opacity(0.65), lineWidth: 1.5)
                 }
             }
-            .overlay {
-                if let provider {
-                    ProviderAvatarMark(provider: provider, size: avatarSize * 0.48)
-                        .offset(x: -avatarSize * 0.30, y: -avatarSize * 0.30)
-                        .allowsHitTesting(false)
-                }
-            }
+            .providerBadgeCutout(
+                provider: provider,
+                markSize: avatarSize * 0.48,
+                offset: CGSize(width: -avatarSize * 0.30, height: -avatarSize * 0.30),
+                gap: 2
+            )
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 4) {

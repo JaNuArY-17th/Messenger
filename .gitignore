@@ -16,3 +16,4 @@ key.md
 docs/*
 !docs/architecture.md
 !docs/instagram-integration.md
+!docs/zalo-integration.md

@@ -5,12 +5,17 @@ extension MessageBubbleView {
     var hoverActions: some View {
         HStack(spacing: 5) {
             if capabilities.contains(.reactions) { reactActionButton }
-            if capabilities.contains(.replies) { replyActionButton }
+            if canReplyToMessage { replyActionButton }
             if !moreActions.isEmpty { moreActionButton }
         }
         .fixedSize(horizontal: true, vertical: false)
         .frame(height: actionButtonSize)
         .animation(.easeOut(duration: 0.12), value: showHoverToolbar)
+    }
+
+    var canReplyToMessage: Bool {
+        capabilities.contains(.replies) && (!capabilities.contains(.textRepliesOnly) ||
+            (!message.text.isEmpty && message.attachments.isEmpty))
     }
 
     func hasReaction(_ emoji: String) -> Bool {
@@ -155,7 +160,7 @@ extension MessageBubbleView {
 
     var contextActions: [AppMenuAction] {
         var actions = moreActions
-        if capabilities.contains(.replies) {
+        if canReplyToMessage {
             actions.append(AppMenuAction(title: l10n.reply, icon: .reply, action: onReply))
         }
         if capabilities.contains(.reactions) {

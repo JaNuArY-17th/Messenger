@@ -20,6 +20,12 @@ public enum InboxFolder: String, CaseIterable, Identifiable, Codable, Sendable {
 
 }
 
+public struct ConversationAvatarMember: Codable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let avatarURL: String
+}
+
 public struct Conversation: Identifiable, Codable, Hashable, Sendable {
     public let id: String
     public let href: String
@@ -27,6 +33,7 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
     public let snippet: String
     public let timestampText: String
     public let avatarURL: String?
+    public let avatarMembers: [ConversationAvatarMember]?
     public let isUnread: Bool
     public let isActive: Bool
     public let isE2EE: Bool
@@ -45,6 +52,7 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
         snippet: String,
         timestampText: String,
         avatarURL: String? = nil,
+        avatarMembers: [ConversationAvatarMember]? = nil,
         isUnread: Bool = false,
         isActive: Bool = false,
         isE2EE: Bool = false,
@@ -62,6 +70,7 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
         self.snippet = snippet
         self.timestampText = timestampText
         self.avatarURL = avatarURL
+        self.avatarMembers = avatarMembers
         self.isUnread = isUnread
         self.isActive = isActive
         self.isE2EE = isE2EE
@@ -75,7 +84,7 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, href, title, snippet, timestampText, avatarURL, isUnread, isActive, isE2EE, isMuted
+        case id, href, title, snippet, timestampText, avatarURL, avatarMembers, isUnread, isActive, isE2EE, isMuted
         case lastActivityTimestampMs, unreadCount, muteExpireTimeMs, participantIDs, folder, dataSource
     }
 
@@ -87,6 +96,7 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
         snippet = try c.decodeIfPresent(String.self, forKey: .snippet) ?? ""
         timestampText = try c.decodeIfPresent(String.self, forKey: .timestampText) ?? ""
         avatarURL = try c.decodeIfPresent(String.self, forKey: .avatarURL)
+        avatarMembers = try c.decodeIfPresent([ConversationAvatarMember].self, forKey: .avatarMembers)
         isUnread = try c.decodeIfPresent(Bool.self, forKey: .isUnread) ?? false
         isActive = try c.decodeIfPresent(Bool.self, forKey: .isActive) ?? false
         isE2EE = try c.decodeIfPresent(Bool.self, forKey: .isE2EE) ?? false

@@ -2,24 +2,27 @@ package instagram
 
 import (
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
+	"messenger-native/backend/internal/domain"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 )
 
 type thread struct {
-	ID        string `json:"id"`
-	URLID     string `json:"urlID"`
-	Title     string `json:"title"`
-	Snippet   string `json:"snippet"`
-	AvatarURL string `json:"avatarURL"`
-	UpdatedAt int64  `json:"updatedAt"`
-	Unread    bool   `json:"unread"`
-	Muted     bool   `json:"muted"`
-	Pinned    bool   `json:"pinned"`
-	IsGroup   bool   `json:"isGroup"`
-	Folder    string `json:"folder"`
-	Blocked   *bool  `json:"blocked,omitempty"`
+	ID            string                `json:"id"`
+	URLID         string                `json:"urlID"`
+	Title         string                `json:"title"`
+	Snippet       string                `json:"snippet"`
+	AvatarURL     string                `json:"avatarURL"`
+	AvatarMembers []domain.AvatarMember `json:"avatarMembers,omitempty"`
+	UpdatedAt     int64                 `json:"updatedAt"`
+	Unread        bool                  `json:"unread"`
+	Muted         bool                  `json:"muted"`
+	Pinned        bool                  `json:"pinned"`
+	IsGroup       bool                  `json:"isGroup"`
+	Folder        string                `json:"folder"`
+	Blocked       *bool                 `json:"blocked,omitempty"`
 }
 type message struct {
 	ID          string       `json:"id"`
@@ -106,8 +109,45 @@ func mapThread(t *slidetypes.ThreadInfo, viewer string) thread {
 		if out.Title == "" {
 			out.Title = name
 		}
-		if out.AvatarURL == "" {
+		if !t.IsGroup && out.AvatarURL == "" {
 			out.AvatarURL = u.ProfilePicURL
+		}
+	}
+	if t.IsGroup && strings.TrimSpace(out.AvatarURL) == "" {
+		out.AvatarURL = ""
+		users := append(append([]*slidetypes.User{}, t.Users...), t.Viewer)
+		sort.SliceStable(users, func(i, j int) bool {
+			a, b := users[i], users[j]
+			if a == nil || a.ID == "" {
+				return false
+			}
+			if b == nil || b.ID == "" {
+				return true
+			}
+			aSelf := strconv.FormatInt(a.InteropMessagingUserFBID, 10) == viewer
+			bSelf := strconv.FormatInt(b.InteropMessagingUserFBID, 10) == viewer
+			if aSelf != bSelf {
+				return !aSelf
+			}
+			return a.ID < b.ID
+		})
+		seen := map[string]bool{}
+		for _, u := range users {
+			if u == nil || u.ID == "" || seen[u.ID] {
+				continue
+			}
+			seen[u.ID] = true
+			name := u.FullName
+			if name == "" {
+				name = u.Username
+			}
+			if name == "" {
+				name = u.ID
+			}
+			out.AvatarMembers = append(out.AvatarMembers, domain.AvatarMember{ID: u.ID, Name: name, AvatarURL: u.ProfilePicURL})
+			if len(out.AvatarMembers) == 3 {
+				break
+			}
 		}
 	}
 	if out.Title == "" {

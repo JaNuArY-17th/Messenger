@@ -13,7 +13,7 @@ func TestDefaultProvider(t *testing.T) {
 	}
 }
 func TestUnsupportedProviderBeforeOpeningDatabase(t *testing.T) {
-	if Run([]string{"-provider", "zalo", "-socket", "/nonexistent/s", "-database", "/nonexistent/d"}) != 2 {
+	if Run([]string{"-provider", "unknown", "-socket", "/nonexistent/s", "-database", "/nonexistent/d"}) != 2 {
 		t.Fatal("expected unsupported provider")
 	}
 }
@@ -21,5 +21,12 @@ func TestCookieImportConfig(t *testing.T) {
 	c, err := ParseConfig([]string{"cookie-import", "--login"}, &bytes.Buffer{})
 	if err != nil || len(c.CookieImport) != 2 || c.Provider != provider.Messenger {
 		t.Fatalf("%+v %v", c, err)
+	}
+}
+
+func TestZaloRegistered(t *testing.T) {
+	runtime, ok := registeredProviders()[provider.Zalo]
+	if !ok || runtime.ID() != provider.Zalo {
+		t.Fatal("Zalo provider is not registered")
 	}
 }

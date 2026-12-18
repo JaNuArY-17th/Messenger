@@ -3,6 +3,7 @@ package inbox
 import (
 	"context"
 	"database/sql"
+	"messenger-native/backend/internal/domain"
 	"messenger-native/backend/internal/infrastructure/httpapi"
 	"messenger-native/backend/internal/providers/messenger/mapping"
 	"messenger-native/backend/internal/providers/messenger/storage/schema"
@@ -17,15 +18,16 @@ type ThreadPageCursor struct {
 }
 
 type ThreadPageItem struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Snippet   string `json:"snippet"`
-	AvatarURL string `json:"avatarURL,omitempty"`
-	UpdatedAt int64  `json:"updatedAt"`
-	Unread    bool   `json:"unread"`
-	Muted     bool   `json:"muted"`
-	IsGroup   bool   `json:"isGroup"`
-	IsE2EE    bool   `json:"isE2EE"`
+	ID            string                `json:"id"`
+	Title         string                `json:"title"`
+	Snippet       string                `json:"snippet"`
+	AvatarURL     string                `json:"avatarURL,omitempty"`
+	AvatarMembers []domain.AvatarMember `json:"avatarMembers,omitempty"`
+	UpdatedAt     int64                 `json:"updatedAt"`
+	Unread        bool                  `json:"unread"`
+	Muted         bool                  `json:"muted"`
+	IsGroup       bool                  `json:"isGroup"`
+	IsE2EE        bool                  `json:"isE2EE"`
 }
 
 type ThreadPage struct {
@@ -168,12 +170,61 @@ func RegisterThreadPageRoute(mux *http.ServeMux, db *sql.DB) {
 			http.Error(w, "database read failed", http.StatusInternalServerError)
 			return
 		}
+		// Release the page cursor before querying members, including with a single DB connection.
+		if err := rows.Close(); err != nil {
+			http.Error(w, "database read failed", http.StatusInternalServerError)
+			return
+		}
+		if err := loadAvatarMembers(r.Context(), db, page.Threads, selfID); err != nil {
+			http.Error(w, "group members unavailable", http.StatusInternalServerError)
+			return
+		}
 		if page.HasMore && len(page.Threads) > 0 {
 			last := page.Threads[len(page.Threads)-1]
 			page.NextCursor = &ThreadPageCursor{UpdatedAt: last.UpdatedAt, ThreadID: last.ID}
 		}
 		httpapi.WriteJSON(w, page)
 	})
+}
+
+// Load only groups without a picture, in one query for the whole page.
+func loadAvatarMembers(ctx context.Context, db *sql.DB, threads []ThreadPageItem, selfID string) error {
+	indexes := make(map[string]int)
+	var args []any
+	for i, thread := range threads {
+		if thread.IsGroup && thread.AvatarURL == "" {
+			indexes[thread.ID] = i
+			args = append(args, thread.ID)
+		}
+	}
+	if len(args) == 0 {
+		return nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")
+	args = append(args, selfID)
+	rows, err := db.QueryContext(ctx, `SELECT p.thread_id, p.contact_id,
+		COALESCE(NULLIF(p.nickname,''), NULLIF(c.name,''), p.contact_id),
+		COALESCE(c.avatar_url,'')
+		FROM thread_participants p LEFT JOIN contacts c ON c.id=p.contact_id
+		WHERE p.thread_id IN (`+placeholders+`)
+		ORDER BY p.thread_id, CASE WHEN p.contact_id=? THEN 1 ELSE 0 END, p.contact_id`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var threadID string
+		var member domain.AvatarMember
+		if err := rows.Scan(&threadID, &member.ID, &member.Name, &member.AvatarURL); err != nil {
+			return err
+		}
+		i := indexes[threadID]
+		if len(threads[i].AvatarMembers) < 3 {
+			member.AvatarURL = mapping.AvatarURLForDisplay(member.AvatarURL)
+			threads[i].AvatarMembers = append(threads[i].AvatarMembers, member)
+		}
+	}
+	return rows.Err()
 }
 
 func NullableThreadCursor(cursor *ThreadPageCursor) any {

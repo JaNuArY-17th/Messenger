@@ -23,6 +23,7 @@ struct InstagramThread: Decodable, Sendable {
     let title: String
     let snippet: String
     let avatarURL: String
+    let avatarMembers: [ConversationAvatarMember]?
     let updatedAt: Int64
     let unread: Bool
     let muted: Bool
@@ -33,7 +34,7 @@ struct InstagramThread: Decodable, Sendable {
     var conversation: Conversation {
         Conversation(id: id, href: "https://www.instagram.com/direct/t/\(urlID)/",
                      title: title, snippet: snippet, timestampText: InstagramDates.inbox(updatedAt),
-                     avatarURL: avatarURL.isEmpty ? nil : avatarURL, isUnread: unread,
+                     avatarURL: avatarURL.isEmpty ? nil : avatarURL, avatarMembers: isGroup ? avatarMembers : nil, isUnread: unread,
                      isMuted: muted, lastActivityTimestampMs: updatedAt, folder: folder.isEmpty ? nil : folder)
     }
 }
@@ -109,7 +110,10 @@ struct InstagramAPI: Sendable {
     func inbox(cursor: String? = nil, requests: Bool = false) async throws -> InstagramInboxPage {
         let suffix = requests ? (cursor == nil ? "?folder=PENDING" : "?folder=PENDING&" + String(query(cursor).dropFirst())) : query(cursor)
         let page: InstagramInboxPage = try await client.get("/v1/instagram/inbox" + suffix)
-        for thread in page.threads { InstagramCDNLoader.register(thread.avatarURL) }
+        for thread in page.threads {
+            InstagramCDNLoader.register(thread.avatarURL)
+            for member in thread.avatarMembers ?? [] { InstagramCDNLoader.register(member.avatarURL) }
+        }
         return page
     }
     func messages(_ id: String, cursor: String? = nil) async throws -> InstagramMessagePage {

@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// Solar Bold chat mark used in the window toolbar.
+/// Messenger's color logo, rendered from the bundled vector PDF.
 struct MessengerBubbleLogo: View {
     var size: CGFloat = 18
-    @MainActor private static let logo = NativeResourceLoader.loadImage(named: "messenger-logo", ext: "png")
+    @MainActor private static let logo = NativeResourceLoader.loadImage(named: "provider-messenger-color", ext: "pdf")
 
     #if DEBUG && INJECTION
     @ObservedObject var injection = InjectionObserver.shared
@@ -14,6 +14,7 @@ struct MessengerBubbleLogo: View {
             if let logo = Self.logo {
                 Image(nsImage: logo)
                     .resizable()
+                    .interpolation(.high)
                     .scaledToFit()
             } else {
                 SolarIcon(name: .chatRound, size: size)

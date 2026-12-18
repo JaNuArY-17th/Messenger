@@ -167,3 +167,29 @@ func TestSharedLinkPreviewUsesTrustedCDN(t *testing.T) {
 		t.Fatalf("unexpected preview: %+v", msg.Attachments)
 	}
 }
+
+func TestGroupAvatarMembersAndPicturePrecedence(t *testing.T) {
+	group := &slidetypes.ThreadInfo{IsGroup: true, Users: []*slidetypes.User{
+		{ID: "self", InteropMessagingUserFBID: 42, FullName: "Me"},
+		{ID: "b", InteropMessagingUserFBID: 2, Username: "bob", ProfilePicURL: "https://example.com/b"},
+		nil, {ID: "a", InteropMessagingUserFBID: 1, FullName: "Alice"},
+		{ID: "a", InteropMessagingUserFBID: 1},
+	}, Viewer: &slidetypes.User{ID: "self", InteropMessagingUserFBID: 42}}
+	got := mapThread(group, "42")
+	if got.AvatarURL != "" || len(got.AvatarMembers) != 3 ||
+		got.AvatarMembers[0].ID != "a" || got.AvatarMembers[1].Name != "bob" ||
+		got.AvatarMembers[2].ID != "self" {
+		t.Fatalf("unexpected group: %+v", got)
+	}
+	group.ThreadImageURL = "https://example.com/group"
+	got = mapThread(group, "42")
+	if got.AvatarURL != group.ThreadImageURL || len(got.AvatarMembers) != 0 {
+		t.Fatalf("group picture not preserved: %+v", got)
+	}
+	group.IsGroup = false
+	group.ThreadImageURL = ""
+	got = mapThread(group, "42")
+	if got.AvatarURL != "https://example.com/b" || len(got.AvatarMembers) != 0 {
+		t.Fatalf("unexpected direct chat: %+v", got)
+	}
+}

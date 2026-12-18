@@ -77,7 +77,7 @@ struct ThreadInfoView: View {
             VStack(spacing: 18) {
                 // Top Profile Header
                 VStack(spacing: 8) {
-                    CachedAvatarView(urlString: avatarURL, title: title, size: 74)
+                    ConversationAvatarView(urlString: avatarURL, title: title, members: store.activeThread?.avatarMembers, size: 74)
                         .shadow(color: Color.black.opacity(0.18), radius: 10, y: 4)
 
                     VStack(spacing: 2) {

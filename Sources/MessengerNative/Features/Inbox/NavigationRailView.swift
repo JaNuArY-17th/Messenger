@@ -8,12 +8,16 @@ struct NavigationRailView: View {
     var onAddProvider: () -> Void = {}
     @State private var isProfileMenuPresented = false
     @State private var profileSkeletonTimedOut = false
+    @State private var hoveredRoute: WorkspaceRoute?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
     @Environment(\.colorScheme) private var colorScheme
 
     private let selectionBlue = Color(red: 0.00, green: 0.52, blue: 1.00)
     private let selectionAnimation = Animation.timingCurve(0.22, 0.75, 0.25, 1, duration: 0.34)
+    /// Mức trộn với màu nền: càng lớn càng nhạt (màu luôn đặc, không trong suốt).
+    private let selectionLightenAmount: Double = 0.27
+    private let badgeTextYOffset: CGFloat = -0.5
     private var navigationRoutes: [WorkspaceRoute] { [.unified] + store.connectedProviders.map { .provider($0) } }
     private var selectionPosition: CGFloat { CGFloat(navigationRoutes.firstIndex(of: store.route) ?? 0) }
     private var railWidth: CGFloat { isExpanded ? 190 : 50 }
@@ -31,17 +35,26 @@ struct NavigationRailView: View {
         return nil
     }
 
+    /// Màu chọn dạng đặc: trộn màu gốc với trắng (light) hoặc xám tối (dark).
+    private var selectionFill: Color {
+        selectionColor(for: store.route).blended(
+            with: colorScheme == .dark ? Color(white: 0.12) : .white,
+            amount: selectionLightenAmount
+        )
+    }
+
     var body: some View {
         VStack(spacing: 8) {
             navigationItems
             if store.availableProviders.contains(where: { !store.connectedProviders.contains($0) }) {
                 Button(action: onAddProvider) {
                     Image(systemName: "plus")
-                        .font(.system(size: 19, weight: .semibold))
+                        .font(.system(size: 15.2, weight: .semibold))
                         .foregroundStyle(Color.primary.opacity(0.72))
-                        .frame(width: 46, height: 46)
+                        .frame(width: 36.8, height: 36.8)
                         .background { inactiveItemBackground.clipShape(Circle()) }
                         .contentShape(Circle())
+                        .frame(width: 46, height: 46, alignment: .center)
                 }
                 .buttonStyle(.plain)
                 .frame(maxWidth: .infinity, alignment: .center)
@@ -79,7 +92,7 @@ struct NavigationRailView: View {
 
             RailSelectionShape(position: selectionPosition, movingDown: store.headerMovingForward,
                                rowCount: navigationRoutes.count)
-                .fill(selectionColor(for: store.route))
+                .fill(selectionFill)
                 .animation(reduceMotion ? nil : selectionAnimation, value: store.route)
                 .allowsHitTesting(false)
 
@@ -125,21 +138,44 @@ struct NavigationRailView: View {
             .padding(.horizontal, isExpanded ? 8 : 0)
             .frame(maxWidth: .infinity, minHeight: 46, alignment: isExpanded ? .leading : .center)
             .frame(width: isExpanded ? nil : 46, height: isExpanded ? nil : 46)
+            .background {
+                GeometryReader { geometry in
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07))
+                        .offset(x: !selected && hoveredRoute == route ? 0 : geometry.size.width)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hoveredRoute)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: selected)
+                .allowsHitTesting(false)
+            }
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            if hovering {
+                hoveredRoute = route
+            } else if hoveredRoute == route {
+                hoveredRoute = nil
+            }
+        }
         .zIndex(selected ? 1 : 0)
         .overlay(alignment: .topTrailing) {
             if let count = badgeCount(for: route), count > 0 {
                 let diameter: CGFloat = count > 99 ? 25 : (count > 9 ? 21 : 18)
-                Text(count > 99 ? "99+" : "\(count)")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: diameter, height: diameter)
-                    .background(Color.red, in: Circle())
-                    .offset(x: 4, y: -5)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                ZStack {
+                    Circle().fill(Color.red)
+                    Text(count > 99 ? "99+" : "\(count)")
+                        .font(.system(size: 9, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .offset(y: badgeTextYOffset)
+                }
+                .frame(width: diameter, height: diameter)
+                .offset(x: 4, y: -5)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
         }
         .help(title)
@@ -288,6 +324,21 @@ struct NavigationRailView: View {
     }
 }
 
+private extension Color {
+    /// Trộn màu với `other` theo tỉ lệ `amount` (0...1). Kết quả luôn đặc (opacity = 1).
+    func blended(with other: Color, amount: Double) -> Color {
+        let a = NSColor(self).usingColorSpace(.sRGB) ?? .black
+        let b = NSColor(other).usingColorSpace(.sRGB) ?? .white
+        let t = min(max(amount, 0), 1)
+        return Color(
+            .sRGB,
+            red:   Double(a.redComponent)   * (1 - t) + Double(b.redComponent)   * t,
+            green: Double(a.greenComponent) * (1 - t) + Double(b.greenComponent) * t,
+            blue:  Double(a.blueComponent)  * (1 - t) + Double(b.blueComponent)  * t,
+            opacity: 1
+        )
+    }
+}
 
 /// A single path stretches between rows while the selection travels.
 private struct RailSelectionShape: Shape {

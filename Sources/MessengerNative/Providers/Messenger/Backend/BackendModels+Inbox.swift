@@ -5,6 +5,7 @@ struct BackendThread: Decodable, Identifiable, Sendable {
     let title: String
     let snippet: String
     let avatarURL: String?
+    let avatarMembers: [ConversationAvatarMember]?
     let updatedAt: Int64
     let unread: Bool
     let muted: Bool
@@ -16,6 +17,7 @@ struct BackendThread: Decodable, Identifiable, Sendable {
         title: String,
         snippet: String,
         avatarURL: String? = nil,
+        avatarMembers: [ConversationAvatarMember]? = nil,
         updatedAt: Int64,
         unread: Bool,
         muted: Bool,
@@ -26,6 +28,7 @@ struct BackendThread: Decodable, Identifiable, Sendable {
         self.title = title
         self.snippet = snippet
         self.avatarURL = avatarURL
+        self.avatarMembers = avatarMembers
         self.updatedAt = updatedAt
         self.unread = unread
         self.muted = muted

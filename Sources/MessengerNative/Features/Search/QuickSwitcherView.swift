@@ -140,7 +140,7 @@ private struct QuickSwitcherRow: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         HStack(spacing: 10) {
-            CachedAvatarView(urlString: thread.avatarURL, title: thread.title, size: 30)
+            ConversationAvatarView(urlString: thread.avatarURL, title: thread.title, members: thread.avatarMembers, size: 30)
             VStack(alignment: .leading, spacing: 2) {
                 Text(thread.title)
                     .font(.googleSans(size: 13.5, weight: .semibold))

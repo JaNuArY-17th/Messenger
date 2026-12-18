@@ -43,7 +43,7 @@ final class WorkspaceStore {
 
     init(providers suppliedProviders: [any MessagingProvider]? = nil) {
         let settings = SettingsService()
-        let providers = suppliedProviders ?? [MessengerAdapter(store: MessengerStore(settingsService: settings)), InstagramAdapter()]
+        let providers = suppliedProviders ?? [MessengerAdapter(store: MessengerStore(settingsService: settings)), InstagramAdapter(), ZaloAdapter()]
         self.settingsService = settings
         precondition(!providers.isEmpty)
         precondition(Set(providers.map(\.id)).count == providers.count)
@@ -59,6 +59,7 @@ final class WorkspaceStore {
 
     private var activeProvider: any MessagingProvider { providers[activeProviderID]! }
     var session: any MessagingSession { activeProvider.session }
+    var zaloSession: ZaloStore? { (providers[.zalo] as? ZaloAdapter)?.store }
     var availableProviders: [MessagingProviderID] {
         MessagingProviderID.allCases.filter { providers[$0] != nil }
     }

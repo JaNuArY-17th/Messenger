@@ -27,6 +27,7 @@ enum ThreadPageMerger {
             snippet: row.snippet,
             timestampText: formatThreadTimestamp(row.updatedAt, now: now, calendar: calendar),
             avatarURL: row.avatarURL?.isEmpty == false ? row.avatarURL : nil,
+            avatarMembers: row.isGroup == true ? row.avatarMembers : nil,
             isUnread: row.unread,
             isE2EE: row.isE2EE ?? false,
             isMuted: row.muted,

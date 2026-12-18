@@ -22,7 +22,7 @@ if [[ ! -x "$HELPER" ]]; then
     exit 1
 fi
 chmod 700 "$TMP_DIR"
-for provider in messenger instagram; do
+for provider in messenger instagram zalo; do
     SOCKET_PATH="$TMP_DIR/$provider.sock"
     DATABASE_PATH="$TMP_DIR/$provider.sqlite"
     KEY_PIPE="$TMP_DIR/$provider.key"
@@ -48,6 +48,8 @@ for provider in messenger instagram; do
     fi
     if [[ "$provider" == "instagram" ]]; then
         protected_path="/v1/instagram/inbox"
+    elif [[ "$provider" == "zalo" ]]; then
+        protected_path="/v1/zalo/inbox"
     else
         protected_path="/v1/threads/smoke/draft"
     fi

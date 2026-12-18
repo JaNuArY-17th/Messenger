@@ -1,0 +1,29 @@
+# ZCAGO - TODO
+
+## High Priority
+
+-   **SendMessage API** - Handle sending attachment
+
+## Low Priority
+
+## Maybe
+
+## Unimplemented API list:
+
+### Business:
+
+-   CreateProductCatalog
+-   DeleteProductCatalog
+-   GetAutoReplyList
+-   GetBizAccount
+-   GetCatalogList
+-   GetProductCatalogList
+-   GetRelatedFriendGroup
+-   UpdateAutoReply
+-   UpdateCatalog
+-   UpdateProductCatalog
+
+### Unknown:
+
+-   GetArchivedChatList // later
+-   KeepAlive

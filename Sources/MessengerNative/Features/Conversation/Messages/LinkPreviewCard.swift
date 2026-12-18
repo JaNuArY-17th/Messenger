@@ -3,6 +3,13 @@ import SwiftUI
 struct LinkPreviewCard: View {
     let attachment: MessageAttachment
     let maxWidth: CGFloat
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var textBackground: Color {
+        colorScheme == .dark
+            ? Color(red: 0.25, green: 0.26, blue: 0.28)
+            : Color(red: 0.89, green: 0.91, blue: 0.94)
+    }
 
     private var destination: URL? {
         guard let url = URL(string: attachment.url),
@@ -38,9 +45,9 @@ struct LinkPreviewCard: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(textBackground)
                 }
                 .frame(width: maxWidth, alignment: .leading)
-                .background(Color(nsColor: .controlBackgroundColor))
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .contentShape(Rectangle())
             }

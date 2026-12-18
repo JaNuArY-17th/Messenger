@@ -23,7 +23,7 @@ func AccountScope(next http.Handler, active func() string, public func(*http.Req
 		}
 		current := active()
 		if current == "" {
-			http.Error(w, "Messenger is not signed in", http.StatusUnauthorized)
+			http.Error(w, "Messaging account is not signed in", http.StatusUnauthorized)
 			return
 		}
 		requested := r.Header.Get(AccountIDHeader)
@@ -32,7 +32,7 @@ func AccountScope(next http.Handler, active func() string, public func(*http.Req
 			return
 		}
 		if requested != current {
-			http.Error(w, "request account does not match the active Messenger session", http.StatusConflict)
+			http.Error(w, "request account does not match the active messaging session", http.StatusConflict)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), AccountIDKey{}, requested)))

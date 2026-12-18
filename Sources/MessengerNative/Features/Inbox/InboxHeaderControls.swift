@@ -12,24 +12,19 @@ struct ProviderMark: View {
             case .instagram:
                 InstagramBrandMark(size: size)
             case .zalo:
-                brandImage("provider-zalo")
-                    .frame(width: size, height: size)
-                    .background(Color(red: 0, green: 0.38, blue: 1), in: RoundedRectangle(cornerRadius: size * 0.25))
+                ZaloBrandMark(size: size)
             }
         }
         .accessibilityHidden(true)
     }
 
-    @ViewBuilder
-    private func brandImage(_ name: String) -> some View {
-        if let image = NativeResourceLoader.loadImage(named: name, ext: "svg") {
-            Image(nsImage: image)
-                .renderingMode(.template)
-                .resizable()
-                .scaledToFit()
-                .foregroundStyle(.white)
-                .frame(width: size * 0.74, height: size * 0.74)
-        }
+}
+
+struct ZaloBrandMark: View {
+    let size: CGFloat
+
+    var body: some View {
+        PlatformRasterLogo(name: "zalo-logo", size: size)
     }
 }
 
@@ -116,18 +111,7 @@ struct InboxCollapseButton: View {
 
 struct InstagramBrandMark: View {
     let size: CGFloat
-    @MainActor private static let glyph = NativeResourceLoader.loadImage(named: "instagram-glyph", ext: "png")
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: size * 0.25, style: .continuous)
-                .fill(LinearGradient(colors: [Color(red: 0.32, green: 0.22, blue: 0.83), .purple, .pink, .orange, .yellow],
-                                     startPoint: .topTrailing, endPoint: .bottomLeading))
-            if let image = Self.glyph {
-                Image(nsImage: image).resizable().scaledToFit()
-                    .frame(width: size * 0.76, height: size * 0.76)
-            }
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
+        PlatformRasterLogo(name: "provider-instagram-color", size: size)
     }
 }

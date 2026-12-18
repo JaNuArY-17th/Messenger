@@ -159,13 +159,7 @@ struct NativeAuthView: View {
 
     private func loginFormView() -> some View {
         VStack(spacing: 22) {
-            if let logo = NativeResourceLoader.loadImage(named: "messenger-logo", ext: "png") {
-                Image(nsImage: logo)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 88, height: 88)
-                    .accessibilityLabel("Messenger")
-            }
+            MessengerBubbleLogo(size: 88)
 
             Text(tr("Chào mừng đến Messenger", "Welcome to Messenger"))
                 .font(.googleSans(size: 23, weight: .bold))

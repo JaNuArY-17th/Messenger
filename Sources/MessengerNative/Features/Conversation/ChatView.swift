@@ -134,7 +134,7 @@ struct ChatView: View {
             let title = matchedHeader?.title ?? store.activeThread?.title ?? store.activeHeader?.title ?? store.activeProviderTitle
             let avatar = matchedHeader?.avatarURL ?? store.activeThread?.avatarURL ?? store.activeHeader?.avatarURL
 
-            CachedAvatarView(urlString: avatar, title: title, size: 34)
+            ConversationAvatarView(urlString: avatar, title: title, members: store.activeThread?.avatarMembers, size: 34)
 
             VStack(alignment: .leading, spacing: 1.5) {
                 Text(title)
