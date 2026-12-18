@@ -187,6 +187,9 @@ extension InstagramStore {
 
     func selectThread(_ thread: Conversation) {
         stopTyping()
+        olderHistoryRequestID = nil
+        isLoadingOlderMessages = false
+        historyLoadNeedsRetry = false
         if let previous = selectedThreadID { drafts[previous] = currentDraft }
         visibleReadTarget = nil
         selectedThreadID = thread.id
@@ -239,11 +242,23 @@ extension InstagramStore {
     }
 
     func loadOlderPage(for threadID: String) async -> Bool {
-        guard !isLoadingOlderMessages, let cursor = messageCursors[threadID], let api else { return false }
+        guard !Task.isCancelled, selectedThreadID == threadID, !isLoadingOlderMessages,
+              let cursor = messageCursors[threadID], let api else { return false }
+        let requestID = UUID()
+        let currentGeneration = generation
+        olderHistoryRequestID = requestID
         isLoadingOlderMessages = true
-        defer { isLoadingOlderMessages = false }
+        historyLoadNeedsRetry = false
+        defer {
+            if olderHistoryRequestID == requestID {
+                olderHistoryRequestID = nil
+                isLoadingOlderMessages = false
+            }
+        }
         do {
             let page = try await api.messages(threadID, cursor: cursor)
+            guard !Task.isCancelled, generation == currentGeneration, selectedThreadID == threadID,
+                  olderHistoryRequestID == requestID else { return false }
             let older = InstagramMessage.orderedMessages(page.messages)
             let existing = messageCache[threadID] ?? []
             let known = Set(existing.map(\.id))
@@ -254,7 +269,9 @@ extension InstagramStore {
             historyLoadNeedsRetry = false
             return true
         } catch {
-            historyLoadNeedsRetry = true
+            if !Task.isCancelled, generation == currentGeneration, olderHistoryRequestID == requestID {
+                historyLoadNeedsRetry = true
+            }
             return false
         }
     }

@@ -341,6 +341,9 @@ func validSendID(id string) bool {
 	}
 	return validID(id)
 }
+
+const messageHistoryPageSize = 40
+
 func (s *runtimeState) messages(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !validID(id) {
@@ -354,7 +357,7 @@ func (s *runtimeState) messages(w http.ResponseWriter, r *http.Request) {
 	}
 	var list *slidetypes.SlideMessages
 	if cursor := r.URL.Query().Get("cursor"); cursor != "" {
-		resp, err := client.PaginateMessages(r.Context(), &slidetypes.PaginateMessagesRequest{AfterCursor: &cursor, ThreadID: id, FirstN: 20, InitialMessagePageCount: 20})
+		resp, err := client.PaginateMessages(r.Context(), &slidetypes.PaginateMessagesRequest{AfterCursor: &cursor, ThreadID: id, FirstN: messageHistoryPageSize, InitialMessagePageCount: messageHistoryPageSize})
 		if err != nil || resp == nil || resp.ThreadInfo.AsIGDirectThread == nil {
 			fail(w)
 			return

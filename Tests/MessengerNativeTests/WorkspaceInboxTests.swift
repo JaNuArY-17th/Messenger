@@ -54,11 +54,15 @@ final class WorkspaceInboxTests: XCTestCase {
         let messenger = TestMessagingProvider(account: .init(provider: .messenger, value: "m"), conversations: [])
         let instagram = TestMessagingProvider(account: .init(provider: .instagram, value: "i"), conversations: [])
         let workspace = WorkspaceStore(providers: [messenger, instagram])
-        messenger.store.unreadMessageCount = 4
+        messenger.store.unreadMessageCount = 7
+        messenger.store.unreadTotalCount = 1
         instagram.store.unreadTotalCount = 1
-        XCTAssertEqual(workspace.allInboxUnreadBadgeCount, 5)
+        XCTAssertEqual(workspace.unreadBadgeCount(for: .messenger), 1)
+        XCTAssertEqual(workspace.allInboxUnreadBadgeCount, 2)
         instagram.accountID = nil
-        XCTAssertEqual(workspace.allInboxUnreadBadgeCount, 4)
+        XCTAssertEqual(workspace.allInboxUnreadBadgeCount, 1)
+        messenger.store.unreadMessageCount = nil
+        XCTAssertEqual(workspace.unreadBadgeCount(for: .messenger), 1)
     }
 
     @MainActor

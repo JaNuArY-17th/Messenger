@@ -1,9 +1,12 @@
 package messenger
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	eventstore "messenger-native/backend/internal/providers/messenger/storage/events"
 	"net/http"
 	"net/url"
@@ -11,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waConsumerApplication"
@@ -18,6 +22,66 @@ import (
 	waTypes "go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
+
+// Messenger Android rejects PNGs with bytes after IEND. Keep malformed PNGs
+// unchanged so the server can reject them normally.
+func trimPNGMediaTrailer(data []byte) []byte {
+	if !bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")) {
+		return data
+	}
+	for pos := 8; pos <= len(data)-12; {
+		size := uint64(binary.BigEndian.Uint32(data[pos : pos+4]))
+		if size > uint64(len(data)-pos-12) {
+			break
+		}
+		end := pos + 12 + int(size)
+		if string(data[pos+4:pos+8]) == "IEND" && size == 0 {
+			return data[:end]
+		}
+		pos = end
+	}
+	return data
+}
+
+// Messenger mobile requires the thumbnail metadata object, including nonzero
+// dimensions for images, even when no downloadable thumbnail is supplied.
+func mediaThumbnailDimensions(w, h int64) (uint32, uint32) {
+	if w <= 0 || h <= 0 || w > 1<<32-1 || h > 1<<32-1 {
+		return 400, 400
+	}
+	if w > 400 {
+		h = h * 400 / w
+		w = 400
+	}
+	if h > 400 {
+		w = w * 400 / h
+		h = 400
+	}
+	if w < 1 {
+		w = 1
+	}
+	if h < 1 {
+		h = 1
+	}
+	return uint32(w), uint32(h)
+}
+
+func makeMediaTransport(uploaded whatsmeow.UploadResponse, mimeType string, w, h int64) *waMediaTransport.WAMediaTransport {
+	tw, th := mediaThumbnailDimensions(w, h)
+	return &waMediaTransport.WAMediaTransport{
+		Integral: &waMediaTransport.WAMediaTransport_Integral{
+			FileSHA256: uploaded.FileSHA256, MediaKey: uploaded.MediaKey,
+			FileEncSHA256: uploaded.FileEncSHA256, DirectPath: &uploaded.DirectPath,
+			MediaKeyTimestamp: proto.Int64(time.Now().Unix()),
+		},
+		Ancillary: &waMediaTransport.WAMediaTransport_Ancillary{
+			FileLength: &uploaded.FileLength, Mimetype: &mimeType, ObjectID: &uploaded.ObjectID,
+			Thumbnail: &waMediaTransport.WAMediaTransport_Ancillary_Thumbnail{
+				ThumbnailWidth: &tw, ThumbnailHeight: &th,
+			},
+		},
+	}
+}
 
 func waMediaTypeFromString(mediaType string) whatsmeow.MediaType {
 	switch strings.ToLower(strings.TrimSpace(mediaType)) {
@@ -33,26 +97,29 @@ func waMediaTypeFromString(mediaType string) whatsmeow.MediaType {
 }
 
 func sendE2EEMediaMessage(ctx context.Context, db *sql.DB, notifier *eventstore.Notifier, waClient *whatsmeow.Client, selfUserID int64, threadID string, isGroup bool, filename, mimeType, attKind string, payload []byte, imgW, imgH int64) (string, string, error) {
+	if waClient == nil || !waClient.IsConnected() || !waClient.IsLoggedIn() {
+		return "", "", errors.New("encrypted Messenger is not connected")
+	}
+	if mimeType == "image/png" {
+		payload = trimPNGMediaTrailer(payload)
+	}
 	waMediaType := waMediaTypeFromString(attKind)
+	// Messenger represents animated GIFs as video messages with GIF playback.
+	isGIF := attKind == "image" && strings.EqualFold(mimeType, "image/gif")
+	if isGIF {
+		waMediaType = whatsmeow.MediaVideo
+	}
 	uploaded, err := waClient.Upload(ctx, payload, waMediaType)
 	if err != nil {
 		return "", "", err
 	}
-	transport := &waMediaTransport.WAMediaTransport{
-		Integral: &waMediaTransport.WAMediaTransport_Integral{
-			FileSHA256:    uploaded.FileSHA256,
-			MediaKey:      uploaded.MediaKey,
-			FileEncSHA256: uploaded.FileEncSHA256,
-			DirectPath:    &uploaded.DirectPath,
-		},
-		Ancillary: &waMediaTransport.WAMediaTransport_Ancillary{
-			FileLength: &uploaded.FileLength,
-			Mimetype:   &mimeType,
-			ObjectID:   &uploaded.ObjectID,
-		},
-	}
+	transport := makeMediaTransport(uploaded, mimeType, imgW, imgH)
 	content := &waConsumerApplication.ConsumerApplication_Content{}
-	switch attKind {
+	wireKind := attKind
+	if isGIF {
+		wireKind = "video"
+	}
+	switch wireKind {
 	case "image":
 		imgMsg := &waConsumerApplication.ConsumerApplication_ImageMessage{}
 		var anc *waMediaTransport.ImageTransport_Ancillary
@@ -69,8 +136,18 @@ func sendE2EEMediaMessage(ctx context.Context, db *sql.DB, notifier *eventstore.
 		content.Content = &waConsumerApplication.ConsumerApplication_Content_ImageMessage{ImageMessage: imgMsg}
 	case "video":
 		vidMsg := &waConsumerApplication.ConsumerApplication_VideoMessage{}
+		anc := &waMediaTransport.VideoTransport_Ancillary{
+			GifPlayback: proto.Bool(isGIF), IsHd: proto.Bool(false),
+		}
+		if imgW > 0 && imgH > 0 && imgW <= 1<<32-1 && imgH <= 1<<32-1 {
+			anc.Width, anc.Height = proto.Uint32(uint32(imgW)), proto.Uint32(uint32(imgH))
+		}
+		if !isGIF {
+			transport.Ancillary.FileLength = nil
+		}
 		if err := vidMsg.Set(&waMediaTransport.VideoTransport{
-			Integral: &waMediaTransport.VideoTransport_Integral{Transport: transport},
+			Integral:  &waMediaTransport.VideoTransport_Integral{Transport: transport},
+			Ancillary: anc,
 		}); err != nil {
 			return "", "", err
 		}
@@ -119,79 +196,76 @@ func sendE2EEMediaMessage(ctx context.Context, db *sql.DB, notifier *eventstore.
 		server = waTypes.GroupServer
 	}
 	targetJID := waTypes.NewJID(threadID, server)
-	resp, err := waClient.SendFBMessage(ctx, targetJID, consumerApp, nil)
-	if err != nil {
-		return "", "", err
+	id := strconv.FormatInt(methods.GenerateEpochID()&^(0x1f<<17), 10)
+	resp, err := waClient.SendFBMessage(ctx, targetJID, consumerApp, nil, whatsmeow.SendRequestExtra{ID: id})
+	ack := encryptedAck(id, resp, err)
+	if ack.state != "sent" {
+		return "", "", errors.New("encrypted attachment send " + ack.state)
 	}
-	msgID := resp.ID
-	if msgID == "" {
-		msgID = "e2ee_" + strconv.FormatInt(time.Now().UnixNano(), 10)
-	}
+	msgID := ack.id
 	attID := firstNonEmpty(uploaded.ObjectID, msgID+":0")
 	ts := resp.Timestamp.UnixMilli()
 	if ts <= 0 {
 		ts = time.Now().UnixMilli()
 	}
 	senderID := strconv.FormatInt(selfUserID, 10)
-	tx, txErr := db.BeginTx(ctx, nil)
-	if txErr == nil {
-		defer tx.Rollback()
-		_, _ = tx.ExecContext(ctx, `INSERT INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, send_status) VALUES (?, ?, ?, '', ?, 1, 2) ON CONFLICT(id) DO UPDATE SET outgoing=1, send_status=2`, msgID, threadID, senderID, ts)
-		_, _ = tx.ExecContext(ctx, `INSERT INTO message_attachments (attachment_id, message_id, filename, mime_type, attachment_kind, playable_url, preview_width, preview_height, file_size, media_key, file_sha256, file_enc_sha256, direct_path, media_type, object_id, server_media_type, is_encrypted, local_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT(attachment_id) DO UPDATE SET message_id=excluded.message_id, local_data=excluded.local_data`,
-			attID, msgID, filename, mimeType, attKind, uploaded.URL, imgW, imgH, int64(len(payload)), uploaded.MediaKey, uploaded.FileSHA256, uploaded.FileEncSHA256, uploaded.DirectPath, string(waMediaType), uploaded.ObjectID, attKind, payload)
-		_, _ = tx.ExecContext(ctx, `UPDATE threads SET snippet='[Attachment]', updated_at=MAX(updated_at, ?) WHERE id=?`, ts, threadID)
-		_, _ = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID)
-		if err := tx.Commit(); err == nil && notifier != nil {
-			notifier.Notify()
-		}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", "", fmt.Errorf("attachment acknowledged; local storage unavailable: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `INSERT INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, send_status) VALUES (?, ?, ?, '', ?, 1, 2) ON CONFLICT(id) DO UPDATE SET outgoing=1, send_status=2`, msgID, threadID, senderID, ts); err != nil {
+		return "", "", fmt.Errorf("attachment acknowledged; local message unavailable: %w", err)
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO message_attachments (attachment_id, message_id, filename, mime_type, attachment_kind, playable_url, preview_width, preview_height, file_size, media_key, file_sha256, file_enc_sha256, direct_path, media_type, object_id, server_media_type, is_encrypted, local_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT(attachment_id) DO UPDATE SET message_id=excluded.message_id, local_data=excluded.local_data`,
+		attID, msgID, filename, mimeType, attKind, uploaded.URL, imgW, imgH, int64(len(payload)), uploaded.MediaKey, uploaded.FileSHA256, uploaded.FileEncSHA256, uploaded.DirectPath, string(waMediaType), uploaded.ObjectID, attKind, payload); err != nil {
+		return "", "", fmt.Errorf("attachment acknowledged; local attachment unavailable: %w", err)
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE threads SET snippet='[Attachment]', updated_at=MAX(updated_at, ?) WHERE id=?`, ts, threadID); err != nil {
+		return "", "", fmt.Errorf("attachment acknowledged; local thread unavailable: %w", err)
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID); err != nil {
+		return "", "", fmt.Errorf("attachment acknowledged; local event unavailable: %w", err)
+	}
+	if err = tx.Commit(); err != nil {
+		return "", "", fmt.Errorf("attachment acknowledged; local commit failed: %w", err)
+	}
+	if notifier != nil {
+		notifier.Notify()
 	}
 	return msgID, attID, nil
 }
 
-func ensureSentLightspeedMediaPersisted(ctx context.Context, db *sql.DB, notifier *eventstore.Notifier, response *table.LSTable, threadID string, selfUserID, otid int64, fbIDStr, filename, mimeType, attKind string, payload []byte, imgW, imgH int64) string {
-	var sentMsgID string
-	if response != nil {
-		for _, m := range response.LSInsertMessage {
-			if m.MessageId != "" {
-				sentMsgID = m.MessageId
-				break
-			}
-		}
-		if sentMsgID == "" {
-			for _, m := range response.LSUpsertMessage {
-				if m.MessageId != "" {
-					sentMsgID = m.MessageId
-					break
-				}
-			}
-		}
-		if sentMsgID == "" {
-			for _, m := range response.LSDeleteThenInsertMessage {
-				if m.MessageId != "" {
-					sentMsgID = m.MessageId
-					break
-				}
-			}
-		}
+func ensureSentLightspeedMediaPersisted(ctx context.Context, db *sql.DB, notifier *eventstore.Notifier, response *table.LSTable, threadID string, selfUserID, otid int64, fbIDStr, filename, mimeType, attKind string, payload []byte, imgW, imgH int64) (string, error) {
+	ack := lightspeedAck(response, otid)
+	if ack.state != "sent" {
+		return "", errors.New("attachment send " + ack.state)
 	}
-	if sentMsgID == "" {
-		sentMsgID = "sent_" + strconv.FormatInt(otid, 10)
-	}
-	ts := time.Now().UnixMilli()
+	sentMsgID := ack.id
+	ts := ack.timestamp
 	senderID := strconv.FormatInt(selfUserID, 10)
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return sentMsgID
+		return "", err
 	}
 	defer tx.Rollback()
-	_, _ = tx.ExecContext(ctx, `INSERT OR IGNORE INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, send_status) VALUES (?, ?, ?, '', ?, 1, 2)`, sentMsgID, threadID, senderID, ts)
-	_, _ = tx.ExecContext(ctx, `INSERT INTO message_attachments (attachment_id, message_id, filename, mime_type, attachment_kind, preview_width, preview_height, file_size, local_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(attachment_id) DO UPDATE SET message_id=CASE WHEN message_attachments.message_id='' THEN excluded.message_id ELSE message_attachments.message_id END, attachment_kind=CASE WHEN message_attachments.attachment_kind='' THEN excluded.attachment_kind ELSE message_attachments.attachment_kind END, preview_width=CASE WHEN message_attachments.preview_width=0 THEN excluded.preview_width ELSE message_attachments.preview_width END, preview_height=CASE WHEN message_attachments.preview_height=0 THEN excluded.preview_height ELSE message_attachments.preview_height END, local_data=CASE WHEN message_attachments.playable_url='' AND message_attachments.preview_url='' THEN excluded.local_data ELSE message_attachments.local_data END`,
-		fbIDStr, sentMsgID, filename, mimeType, attKind, imgW, imgH, int64(len(payload)), payload)
-	_, _ = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID)
-	if err := tx.Commit(); err == nil && notifier != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, send_status) VALUES (?, ?, ?, '', ?, 1, 2)`, sentMsgID, threadID, senderID, ts); err != nil {
+		return "", err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO message_attachments (attachment_id, message_id, filename, mime_type, attachment_kind, preview_width, preview_height, file_size, local_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(attachment_id) DO UPDATE SET message_id=CASE WHEN message_attachments.message_id='' THEN excluded.message_id ELSE message_attachments.message_id END, attachment_kind=CASE WHEN message_attachments.attachment_kind='' THEN excluded.attachment_kind ELSE message_attachments.attachment_kind END, preview_width=CASE WHEN message_attachments.preview_width=0 THEN excluded.preview_width ELSE message_attachments.preview_width END, preview_height=CASE WHEN message_attachments.preview_height=0 THEN excluded.preview_height ELSE message_attachments.preview_height END, local_data=CASE WHEN message_attachments.playable_url='' AND message_attachments.preview_url='' THEN excluded.local_data ELSE message_attachments.local_data END`,
+		fbIDStr, sentMsgID, filename, mimeType, attKind, imgW, imgH, int64(len(payload)), payload); err != nil {
+		return "", err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID); err != nil {
+		return "", err
+	}
+	if err = tx.Commit(); err != nil {
+		return "", err
+	}
+	if notifier != nil {
 		notifier.Notify()
 	}
-	return sentMsgID
+	return sentMsgID, nil
 }
 
 func allowedMediaHost(host string) bool {

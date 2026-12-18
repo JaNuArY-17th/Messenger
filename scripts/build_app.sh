@@ -69,67 +69,34 @@ chmod +x "$HELPERS_DIR/MessengerBackend"
 # Copy the SwiftPM resource bundle.
 cp -R "$SWIFT_BUNDLE" "$RESOURCES_DIR/"
 
-"$ROOT_DIR/scripts/verify_native_bundle.sh" "$APP_BUNDLE"
-TMPDIR=/tmp "$ROOT_DIR/scripts/smoke_backend_bundle.sh" "$APP_BUNDLE"
-
-# Generate native macOS AppIcon.icns using Swift + iconutil if not present
+# Build a valid macOS iconset from the same logo used in the app.
+echo "==> Building macOS app icon..."
 ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
-rm -rf "$ICONSET_DIR"
-mkdir -p "$ICONSET_DIR"
-
-swift - "$ICONSET_DIR" "$ROOT_DIR/Sources/MessengerNative/Resources/Icons/messenger-logo.png" <<'SWIFT'
-import AppKit
-import Foundation
-
-let outDir = CommandLine.arguments[1]
-let logoPath = CommandLine.arguments[2]
-let sizes = [16, 32, 64, 128, 256, 512, 1024]
-
-func renderIcon(size: Int) -> Data? {
-    let rep = NSBitmapImageRep(
-        bitmapDataPlanes: nil,
-        pixelsWide: size,
-        pixelsHigh: size,
-        bitsPerSample: 8,
-        samplesPerPixel: 4,
-        hasAlpha: true,
-        isPlanar: false,
-        colorSpaceName: .deviceRGB,
-        bytesPerRow: 0,
-        bitsPerPixel: 0
-    )!
-    rep.size = NSSize(width: size, height: size)
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-
-    let rect = NSRect(x: 0, y: 0, width: size, height: size)
-    guard let logo = NSImage(contentsOfFile: logoPath) else {
-        NSGraphicsContext.restoreGraphicsState()
-        return nil
-    }
-    logo.draw(in: rect)
-
-    NSGraphicsContext.restoreGraphicsState()
-    return rep.representation(using: .png, properties: [:])
-}
-
-for px in sizes {
-    if let data = renderIcon(size: px) {
-        if px <= 512 {
-            try? data.write(to: URL(fileURLWithPath: "\(outDir)/icon_\(px)x\(px).png"))
-        }
-        if px >= 32 {
-            let half = px / 2
-            try? data.write(to: URL(fileURLWithPath: "\(outDir)/icon_\(half)x\(half)@2x.png"))
-        }
-    }
-}
-SWIFT
-
-if command -v iconutil >/dev/null 2>&1; then
-    iconutil -c icns "$ICONSET_DIR" -o "$RESOURCES_DIR/AppIcon.icns" || true
+LOGO_PATH="$ROOT_DIR/Sources/MessengerNative/Resources/Icons/messenger-logo.png"
+if [[ ! -s "$LOGO_PATH" ]]; then
+    echo "App logo missing: $LOGO_PATH" >&2
+    exit 1
 fi
 rm -rf "$ICONSET_DIR"
+mkdir -p "$ICONSET_DIR"
+for icon_size in 16 32 128 256 512; do
+    for scale in 1 2; do
+        suffix=""
+        if [[ "$scale" == 2 ]]; then suffix="@2x"; fi
+        pixels=$((icon_size * scale))
+        sips -z "$pixels" "$pixels" "$LOGO_PATH" \
+            --out "$ICONSET_DIR/icon_${icon_size}x${icon_size}${suffix}.png" >/dev/null
+    done
+done
+iconutil -c icns "$ICONSET_DIR" -o "$RESOURCES_DIR/AppIcon.icns"
+if [[ ! -s "$RESOURCES_DIR/AppIcon.icns" ]]; then
+    echo "App icon generation failed." >&2
+    exit 1
+fi
+rm -rf "$ICONSET_DIR"
+
+"$ROOT_DIR/scripts/verify_native_bundle.sh" "$APP_BUNDLE"
+TMPDIR=/tmp "$ROOT_DIR/scripts/smoke_backend_bundle.sh" "$APP_BUNDLE"
 
 SIGNING_IDENTITY="${MESSENGER_NATIVE_SIGNING_IDENTITY:-}"
 NOTARY_PROFILE="${MESSENGER_NATIVE_NOTARY_PROFILE:-}"

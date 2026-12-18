@@ -31,5 +31,5 @@ protocol InboxSession: AnyObject {
 extension InboxSession {
     func loadUnreadConversations() {}
     var unreadMessageCount: Int? { nil }
-    var unreadBadgeCount: Int? { unreadMessageCount }
+    var unreadBadgeCount: Int? { unreadTotalCount }
 }

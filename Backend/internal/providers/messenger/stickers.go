@@ -397,7 +397,12 @@ func registerStickerRoutes(mux *http.ServeMux, state *messengerRuntime) {
 			return
 		}
 		fbIDStr := strconv.FormatInt(upload.Payload.RealMetadata.GetFbId(), 10)
-		ensureSentLightspeedMediaPersisted(ctx, db, state.events, response, r.PathValue("threadID"), selfUserID, otid, fbIDStr, filename, mimeType, "image", payload, width, height)
+		sentID, persistErr := ensureSentLightspeedMediaPersisted(ctx, db, state.events, response, r.PathValue("threadID"), selfUserID, otid, fbIDStr, filename, mimeType, "image", payload, width, height)
+		if persistErr != nil {
+			_, _ = db.ExecContext(context.Background(), `UPDATE outbox SET state='uncertain' WHERE request_id=?`, command.ClientRequestID)
+			writeJSON(w, map[string]string{"clientRequestID": command.ClientRequestID, "state": "uncertain"})
+			return
+		}
 		if _, err := db.ExecContext(ctx, `UPDATE outbox SET state='sent' WHERE request_id=?`, command.ClientRequestID); err != nil {
 			http.Error(w, "GIF sent but local send status could not be saved", http.StatusInternalServerError)
 			return
@@ -405,7 +410,7 @@ func registerStickerRoutes(mux *http.ServeMux, state *messengerRuntime) {
 		writeJSON(w, map[string]string{
 			"clientRequestID": command.ClientRequestID,
 			"state":           "sent",
-			"messageID":       "",
+			"messageID":       sentID,
 			"attachmentID":    fbIDStr,
 		})
 	})

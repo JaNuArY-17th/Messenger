@@ -13,48 +13,21 @@ final class ScrollMetricsModel {
     var isScrolling: Bool = false
     var isHovered: Bool = false
     var isDragging: Bool = false
-    var onScrollTowardHistory: (() -> Void)?
+    var onScrollTowardHistory: ((CGFloat, UUID, Bool) -> Void)?
     var onScrollTowardEnd: ((CGFloat, CGFloat) -> Void)?
     var onUserScrollOffsetChange: ((CGFloat, CGFloat) -> Void)?
+    @ObservationIgnored var onDocumentHeightChange: ((CGFloat) -> Void)?
 
     @ObservationIgnored
     private var hideWorkItem: DispatchWorkItem?
-    @ObservationIgnored
-    private var pendingPrependAnchorHeight: CGFloat?
-    @ObservationIgnored
-    private var pendingPrependAnchorUntil: CFTimeInterval = 0
-
-    var hasPendingPrependAnchor: Bool {
-        pendingPrependAnchorHeight != nil && CACurrentMediaTime() <= pendingPrependAnchorUntil
-    }
-
-    func capturePrependAnchor(duration: CFTimeInterval = 1.5) {
-        guard let docHeight = scrollView?.documentView?.bounds.height else { return }
-        pendingPrependAnchorHeight = docHeight
-        pendingPrependAnchorUntil = CACurrentMediaTime() + duration
-    }
-
-    func clearPrependAnchor() {
-        pendingPrependAnchorHeight = nil
-        pendingPrependAnchorUntil = 0
-    }
-
-    @discardableResult
-    func applyPrependAnchorIfNeeded(newContentHeight: CGFloat) -> Bool {
-        guard let oldHeight = pendingPrependAnchorHeight else { return false }
-        guard CACurrentMediaTime() <= pendingPrependAnchorUntil else {
-            pendingPrependAnchorHeight = nil
-            return false
-        }
-        let delta = newContentHeight - oldHeight
-        guard abs(delta) > 1 else { return false }
-        pendingPrependAnchorHeight = newContentHeight
-        contentHeight = newContentHeight
-        if delta > 0 {
-            scrollTo(offset: scrollOffset + delta, userInitiated: false)
-            return true
-        }
-        return false
+    /// Correct using the live clip view after SwiftUI has laid out a prepended page.
+    func adjustScroll(by delta: CGFloat) {
+        guard abs(delta) > 1, let scrollView, let document = scrollView.documentView else { return }
+        let clip = scrollView.contentView
+        let offset = clip.isFlipped ? clip.bounds.minY - document.bounds.minY : document.bounds.maxY - clip.bounds.maxY
+        contentHeight = document.bounds.height
+        visibleHeight = clip.bounds.height
+        scrollTo(offset: offset + delta)
     }
 
     var isScrollable: Bool {
@@ -137,7 +110,7 @@ final class ScrollMetricsModel {
 struct CustomScrollView<Content: View>: View {
     private let showsIndicators: Bool
     private let onUserScrollOffsetChange: ((CGFloat, CGFloat) -> Void)?
-    private let onScrollTowardHistory: (() -> Void)?
+    private let onScrollTowardHistory: ((CGFloat, UUID, Bool) -> Void)?
     private let onScrollTowardEnd: ((CGFloat, CGFloat) -> Void)?
     private let content: () -> Content
 
@@ -147,7 +120,7 @@ struct CustomScrollView<Content: View>: View {
         showsIndicators: Bool = true,
         metrics: ScrollMetricsModel? = nil,
         onUserScrollOffsetChange: ((CGFloat, CGFloat) -> Void)? = nil,
-        onScrollTowardHistory: (() -> Void)? = nil,
+        onScrollTowardHistory: ((CGFloat, UUID, Bool) -> Void)? = nil,
         onScrollTowardEnd: ((CGFloat, CGFloat) -> Void)? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
@@ -190,6 +163,7 @@ struct CustomScrollView<Content: View>: View {
 private struct CustomScrollbarOverlay: View {
     @Bindable var model: ScrollMetricsModel
     @State private var dragStartOffset: CGFloat?
+    @State private var dragGestureID = UUID()
 
     private let verticalInset: CGFloat = 6
     private let trailingInset: CGFloat = 4
@@ -238,11 +212,13 @@ private struct CustomScrollbarOverlay: View {
                             if dragStartOffset == nil {
                                 model.isDragging = true
                                 dragStartOffset = model.scrollOffset
+                                dragGestureID = UUID()
                             }
                             let startOffset = dragStartOffset ?? model.scrollOffset
                             let deltaProgress = value.translation.height / availableTravel
                             let targetOffset = startOffset + deltaProgress * model.maxOffset
                             model.scrollTo(offset: targetOffset, userInitiated: true)
+                            model.onScrollTowardHistory?(model.scrollOffset, dragGestureID, deltaProgress < 0)
                         }
                         .onEnded { _ in
                             dragStartOffset = nil
@@ -259,7 +235,7 @@ private struct CustomScrollbarOverlay: View {
 private struct ScrollViewBridge: NSViewRepresentable {
     let model: ScrollMetricsModel
     let onUserScrollOffsetChange: ((CGFloat, CGFloat) -> Void)?
-    let onScrollTowardHistory: (() -> Void)?
+    let onScrollTowardHistory: ((CGFloat, UUID, Bool) -> Void)?
     let onScrollTowardEnd: ((CGFloat, CGFloat) -> Void)?
 
     func makeNSView(context: Context) -> ScrollObserverNSView {
@@ -284,6 +260,8 @@ private final class ScrollObserverNSView: NSView {
     weak var model: ScrollMetricsModel?
     private weak var observedScrollView: NSScrollView?
     private let observerBag = ObserverBag()
+    private var wheelGestureID = UUID()
+    private var lastWheelTimestamp: TimeInterval = 0
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -323,9 +301,18 @@ private final class ScrollObserverNSView: NSView {
                       scrollView.contentView.bounds.contains(scrollView.contentView.convert(event.locationInWindow, from: nil))
                 else { return event }
                 let delta = event.scrollingDeltaY
+                if event.phase.contains(.began) || (event.phase.isEmpty && event.timestamp - lastWheelTimestamp > 0.35) {
+                    wheelGestureID = UUID()
+                }
+                lastWheelTimestamp = event.timestamp
+                guard delta != 0 else { return event }
+                let gestureID = wheelGestureID
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, let model = self.model else { return }
-                    if delta > 0, model.scrollOffset <= 72 { model.onScrollTowardHistory?() }
+                    guard let self, let model = self.model, let view = self.observedScrollView,
+                          let document = view.documentView else { return }
+                    let clip = view.contentView
+                    let offset = clip.isFlipped ? clip.bounds.minY - document.bounds.minY : document.bounds.maxY - clip.bounds.maxY
+                    model.onScrollTowardHistory?(max(0, offset), gestureID, delta > 0)
                     if delta < 0, model.maxOffset - model.scrollOffset <= 120 {
                         model.onScrollTowardEnd?(model.scrollOffset, model.maxOffset)
                     }
@@ -355,7 +342,7 @@ private final class ScrollObserverNSView: NSView {
                 nc.addObserver(forName: NSView.frameDidChangeNotification, object: docView, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated {
                         guard let self else { return }
-                        if self.model?.hasPendingPrependAnchor == true {
+                        if self.model?.onDocumentHeightChange != nil {
                             self.syncMetrics(userScrolled: false)
                         } else {
                             self.scheduleMetrics(user: false)
@@ -398,6 +385,7 @@ private final class ScrollObserverNSView: NSView {
 
         let clipView = scrollView.contentView
         let docBounds = documentView.bounds
+        model?.onDocumentHeightChange?(docBounds.height)
         let visibleBounds = clipView.bounds
 
         let offset: CGFloat
@@ -405,10 +393,6 @@ private final class ScrollObserverNSView: NSView {
             offset = visibleBounds.origin.y - docBounds.minY
         } else {
             offset = docBounds.maxY - visibleBounds.maxY
-        }
-
-        if !userScrolled, model?.applyPrependAnchorIfNeeded(newContentHeight: docBounds.height) == true {
-            return
         }
 
         model?.update(

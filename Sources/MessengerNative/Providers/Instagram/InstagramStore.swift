@@ -60,6 +60,7 @@ final class InstagramStore: MessagingSession {
     var isLoadingGifs: Bool = false
     var isLoadingMoreThreads: Bool = false
     var isLoadingOlderMessages: Bool = false
+    @ObservationIgnored var olderHistoryRequestID: UUID?
     var isLoadingReactionDetails: Bool = false
     var isLoadingThreads: Bool = false
     var isOtherTyping: Bool = false

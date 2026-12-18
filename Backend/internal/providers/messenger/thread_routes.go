@@ -172,7 +172,7 @@ func registerThreadHistoryRoute(mux *http.ServeMux, state *messengerRuntime, db 
 				hasMoreEncrypted := !cursor.Complete
 				if hasMoreEncrypted || (command.BeforeMessageID == "" && messageCount == 0) {
 					var fetchErr error
-					messageCount, hasMoreEncrypted, fetchErr = fetchEncryptedThreadPage(ctx, state, client, userID, threadIDStr, isGroup, timestamp)
+					messageCount, hasMoreEncrypted, fetchErr = fetchEncryptedThreadPage(ctx, state, client, userID, threadIDStr, isGroup, timestamp, scrollArchivePageSize)
 					if fetchErr != nil {
 						http.Error(w, "Encrypted Messenger history fetch failed", http.StatusBadGateway)
 						return

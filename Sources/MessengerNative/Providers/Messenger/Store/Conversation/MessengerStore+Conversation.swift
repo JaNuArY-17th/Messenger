@@ -145,7 +145,8 @@ extension MessengerStore {
             var page = try await BackendAPIClient(socketPath: socketPath).messages(
                 threadID: threadID,
                 before: before,
-                beforeMessageID: beforeMessageID
+                beforeMessageID: beforeMessageID,
+                limit: before == nil ? 50 : MessageHistoryPage.size
             )
             guard selectedThreadID == threadID else { return }
             if before == nil,

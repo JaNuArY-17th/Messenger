@@ -68,7 +68,7 @@ func runEncryptedHistoryPreviewBackfill(state *messengerRuntime, client *messagi
 		if err := state.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE thread_id=?`, thread.id).Scan(&msgCount); err == nil && msgCount > 0 {
 			continue
 		}
-		fetched, _, fetchErr := fetchEncryptedThreadPage(ctx, state, client, userID, thread.id, thread.isGroup, 0)
+		fetched, _, fetchErr := fetchEncryptedThreadPage(ctx, state, client, userID, thread.id, thread.isGroup, 0, defaultArchivePageSize)
 		if fetchErr != nil {
 			state.recordDiagnosticError("e2ee_preview_backfill", fetchErr)
 		} else if fetched > 0 {

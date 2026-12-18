@@ -50,6 +50,7 @@ struct MessageListView: View {
     @State private var highlightedMessageID: String?
     @State private var replyNotice: String?
     @State private var replyNavigationID = UUID()
+    @Namespace private var chatViewport
 
     private var readVisibility: MessageReadVisibility? {
         let message = store.renderedMessages.last
@@ -61,6 +62,7 @@ struct MessageListView: View {
 
     var body: some View {
         let messages = store.renderedMessages
+        let viewportSpace = chatViewport
         let matchedHeader = store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader : nil
         let headerTitle = matchedHeader?.title ?? store.activeThread?.title ?? store.activeHeader?.title ?? ""
         let tid = store.selectedThreadID ?? matchedHeader?.threadId ?? ""
@@ -77,8 +79,8 @@ struct MessageListView: View {
                     latestScrollTask?.cancel()
                     cancelReplyNavigation()
                     scroll.userScroll(offset, maximum, store: store)
-                }, onScrollTowardHistory: {
-                    scroll.load(store)
+                }, onScrollTowardHistory: { offset, gesture, upward in
+                    scroll.historyScrollIntent(offset: offset, gesture: gesture, upward: upward, store: store)
                 }) {
                     LazyVStack(spacing: 0) {
                         if !messages.isEmpty {
@@ -155,6 +157,12 @@ struct MessageListView: View {
                             )
                             .equatable()
                             .id(msg.id)
+                            .onGeometryChange(for: CGRect.self) { geometry in
+                                geometry.frame(in: .named(viewportSpace))
+                            } action: { frame in
+                                scroll.rowFrameChanged(msg.id, frame: frame)
+                            }
+                            .onDisappear { scroll.rowDisappeared(msg.id) }
                             .zIndex(highlightedMessageID == msg.id ? 1 : 0)
                         }
 
@@ -177,6 +185,7 @@ struct MessageListView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                 }
+                .coordinateSpace(name: viewportSpace)
                 .scrollPosition(id: $visibleMessageID, anchor: .top)
                 .onChange(of: store.selectedThreadID, initial: true) { _, _ in
                     cancelReplyNavigation()
@@ -198,7 +207,7 @@ struct MessageListView: View {
                     guard store.outgoingSendThreadID == store.selectedThreadID else { return }
                     cancelReplyNavigation()
                     scroll.stop()
-                    scroll.metrics.clearPrependAnchor()
+                    scroll.clearAnchor()
                     scroll.unread = 0
                     scroll.phase = .followingLatest
                     scrollToLatest(using: proxy)
@@ -266,7 +275,7 @@ struct MessageListView: View {
                 }
                 .onDisappear {
                     store.setReadVisibility(threadID: nil, messageID: nil, timestamp: 0)
-                    latestScrollTask?.cancel(); cancelReplyNavigation(); scroll.stop()
+                    latestScrollTask?.cancel(); cancelReplyNavigation(); scroll.reset()
                 }
                 .onChange(of: store.isOtherTyping) { _, typing in
                     if typing && isNearLatest {
@@ -441,7 +450,7 @@ struct MessageListView: View {
         cancelReplyNavigation()
         latestScrollTask?.cancel()
         scroll.stop()
-        scroll.metrics.clearPrependAnchor()
+        scroll.clearAnchor()
         scroll.phase = .readingHistory
         let navigationID = replyNavigationID
         replyNavigationTask = Task { @MainActor in
@@ -457,7 +466,7 @@ struct MessageListView: View {
                 guard await store.loadOlderPage(for: threadID) else { break }
             }
             guard isCurrent() else { return }
-            scroll.metrics.clearPrependAnchor()
+            scroll.clearAnchor()
             guard !unavailable, store.activeMessages.contains(where: { $0.id == targetID }) else {
                 replyNotice = store.l10n.text("Không thể tìm thấy tin nhắn gốc", "Original message unavailable")
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }

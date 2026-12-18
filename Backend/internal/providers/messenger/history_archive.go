@@ -17,9 +17,12 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/securehistory"
 )
 
-func fetchArchiveMessagesWithHybridFallback(ctx context.Context, db *sql.DB, client *messagix.Client, device *securehistory.Device, threadID string, before int64) (*securehistory.MessageRange, error) {
+const defaultArchivePageSize = 50
+const scrollArchivePageSize = 40
+
+func fetchArchiveMessagesWithHybridFallback(ctx context.Context, db *sql.DB, client *messagix.Client, device *securehistory.Device, threadID string, before int64, count int) (*securehistory.MessageRange, error) {
 	shClient := client.GetSecureHistoryClient()
-	page, err := shClient.FetchMessages(ctx, device, threadID, true, before, 50)
+	page, err := shClient.FetchMessages(ctx, device, threadID, true, before, count)
 	if err == nil {
 		return page, nil
 	}
@@ -32,14 +35,14 @@ func fetchArchiveMessagesWithHybridFallback(ctx context.Context, db *sql.DB, cli
 				_ = db.QueryRowContext(ctx, `SELECT wa_thread_jid FROM hybrid_thread_mappings WHERE fb_thread_key=? LIMIT 1`, threadID).Scan(&altID)
 			}
 			if altID != "" && altID != threadID {
-				if altPage, altErr := shClient.FetchMessages(ctx, device, altID, true, before, 50); altErr == nil {
+				if altPage, altErr := shClient.FetchMessages(ctx, device, altID, true, before, count); altErr == nil {
 					return altPage, nil
 				}
 			}
 		}
 	}
 	if strings.Contains(err.Error(), "archive server rejected the range request") {
-		if detail := inspectArchiveRangeException(ctx, shClient, device, threadID, before, 50); detail != "" {
+		if detail := inspectArchiveRangeException(ctx, shClient, device, threadID, before, count); detail != "" {
 			return nil, fmt.Errorf("archive server rejected the range request (%s)", detail)
 		}
 	}
@@ -149,8 +152,8 @@ func parseArchiveRangeException(body []byte) string {
 	return ""
 }
 
-// fetchEncryptedThreadPage fetches a single 50-message E2EE archive page on demand or during backfill.
-func fetchEncryptedThreadPage(ctx context.Context, state *messengerRuntime, client *messagix.Client, userID int64, threadID string, isGroup bool, beforeOverride int64) (int, bool, error) {
+// fetchEncryptedThreadPage fetches a single E2EE archive page on demand or during backfill.
+func fetchEncryptedThreadPage(ctx context.Context, state *messengerRuntime, client *messagix.Client, userID int64, threadID string, isGroup bool, beforeOverride int64, count int) (int, bool, error) {
 	state.historyMu.Lock()
 	device, err := readHistoryDevice(ctx, state.db, userID)
 	state.historyMu.Unlock()
@@ -175,7 +178,7 @@ func fetchEncryptedThreadPage(ctx context.Context, state *messengerRuntime, clie
 		before = time.Now().Add(time.Minute).UnixMilli()
 	}
 
-	page, err := fetchArchiveMessagesWithHybridFallback(ctx, state.db, client, device, threadID, before)
+	page, err := fetchArchiveMessagesWithHybridFallback(ctx, state.db, client, device, threadID, before, count)
 	if err != nil {
 		if strings.Contains(err.Error(), "archive thread was not found") {
 			encodedCursor, _ := json.Marshal(encryptedBackfillCursor{Before: before, Complete: true})
@@ -223,7 +226,7 @@ func backfillEncryptedThread(ctx context.Context, state *messengerRuntime, clien
 		before = time.Now().Add(time.Minute).UnixMilli()
 	}
 	for {
-		page, err := fetchArchiveMessagesWithHybridFallback(ctx, state.db, client, device, threadID, before)
+		page, err := fetchArchiveMessagesWithHybridFallback(ctx, state.db, client, device, threadID, before, defaultArchivePageSize)
 		if err != nil {
 			if strings.Contains(err.Error(), "archive thread was not found") {
 				encodedCursor, _ := json.Marshal(encryptedBackfillCursor{Before: before, Complete: true})

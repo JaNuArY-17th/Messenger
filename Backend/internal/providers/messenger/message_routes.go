@@ -174,16 +174,23 @@ func registerMediaSendRoute(mux *http.ServeMux, state *messengerRuntime, db *sql
 			return
 		}
 		command.MimeType = mediaType
-		state.mu.RLock()
-		client, status := state.client, state.status
-		state.mu.RUnlock()
-		if client == nil || status != "connected" {
-			http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
-			return
-		}
 		threadID, err := strconv.ParseInt(command.ThreadID, 10, 64)
 		if err != nil || threadID <= 0 {
 			http.Error(w, "invalid thread ID", http.StatusBadRequest)
+			return
+		}
+		isGroup, isE2EE, err := loadThreadRoutingFlags(r.Context(), db, command.ThreadID)
+		if err != nil {
+			http.Error(w, "thread unavailable", http.StatusBadRequest)
+			return
+		}
+		state.mu.RLock()
+		client, status := state.client, state.status
+		waClient, selfUserID, owner := state.waClient, state.userID, state.waClientUserID
+		state.mu.RUnlock()
+		if selfUserID <= 0 || (isE2EE && (waClient == nil || owner != selfUserID || !waClient.IsConnected() || !waClient.IsLoggedIn())) ||
+			(!isE2EE && (client == nil || status != "connected")) {
+			http.Error(w, "Messenger is not connected for this conversation", http.StatusServiceUnavailable)
 			return
 		}
 		stagingCanonical, err := filepath.EvalSymlinks(state.stagingRoot)
@@ -237,23 +244,22 @@ func registerMediaSendRoute(mux *http.ServeMux, state *messengerRuntime, db *sql
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 		defer cancel()
-		var isE2EE, isGroup bool
-		_ = db.QueryRowContext(ctx, `SELECT is_e2ee, is_group FROM threads WHERE id=?`, command.ThreadID).Scan(&isE2EE, &isGroup)
 		attKind := syncdata.InferAttachmentKind(command.MimeType, "file")
 		imgW, imgH := messengermedia.DetectImageDimensions(payload)
 
-		state.mu.RLock()
-		waClient, selfUserID := state.waClient, state.userID
-		state.mu.RUnlock()
-		if isE2EE && waClient != nil {
-			_, _ = db.ExecContext(ctx, `UPDATE outbox SET state='sending' WHERE request_id=?`, command.ClientRequestID)
-			sentMsgID, attID, sendErr := sendE2EEMediaMessage(ctx, db, state.events, waClient, selfUserID, command.ThreadID, isGroup, command.Filename, command.MimeType, attKind, payload, imgW, imgH)
-			if sendErr != nil {
-				_, _ = db.ExecContext(context.Background(), `UPDATE outbox SET state='uncertain' WHERE request_id=?`, command.ClientRequestID)
-				http.Error(w, "encrypted attachment send failed: "+sendErr.Error(), http.StatusBadGateway)
+		if isE2EE {
+			if _, err := db.ExecContext(ctx, `UPDATE outbox SET state='sending' WHERE request_id=?`, command.ClientRequestID); err != nil {
+				http.Error(w, "could not prepare attachment send", http.StatusInternalServerError)
 				return
 			}
-			if _, err := db.ExecContext(ctx, `UPDATE outbox SET state='sent' WHERE request_id=?`, command.ClientRequestID); err != nil {
+			sentMsgID, attID, sendErr := sendE2EEMediaMessage(ctx, db, state.events, waClient, selfUserID, command.ThreadID, isGroup, command.Filename, command.MimeType, attKind, payload, imgW, imgH)
+			if sendErr != nil {
+				log.Print("media send: transport=e2ee outcome=uncertain")
+				_, _ = db.ExecContext(context.Background(), `UPDATE outbox SET state='uncertain' WHERE request_id=?`, command.ClientRequestID)
+				writeJSON(w, map[string]string{"clientRequestID": command.ClientRequestID, "state": "uncertain"})
+				return
+			}
+			if _, err := db.ExecContext(context.Background(), `UPDATE outbox SET state='sent',message_id=? WHERE request_id=?`, sentMsgID, command.ClientRequestID); err != nil {
 				http.Error(w, "attachment sent but local send status could not be saved", http.StatusInternalServerError)
 				return
 			}
@@ -266,16 +272,26 @@ func registerMediaSendRoute(mux *http.ServeMux, state *messengerRuntime, db *sql
 			return
 		}
 
+		if err := client.WaitUntilCanSendMessages(ctx, 15*time.Second); err != nil {
+			_, _ = db.ExecContext(context.Background(), `UPDATE outbox SET state='failed' WHERE request_id=?`, command.ClientRequestID)
+			writeJSON(w, map[string]string{"clientRequestID": command.ClientRequestID, "state": "failed"})
+			return
+		}
 		upload, err := client.GetHTTP().SendMercuryUploadRequest(ctx, threadID, &httpclient.MercuryUploadMedia{Filename: command.Filename, MimeType: command.MimeType, MediaData: payload})
 		if err != nil || upload == nil || upload.Payload.RealMetadata == nil || upload.Payload.RealMetadata.GetFbId() == 0 {
+			log.Print("media send: transport=lightspeed stage=upload outcome=failed")
 			_, _ = db.ExecContext(context.Background(), `UPDATE outbox SET state='failed' WHERE request_id=?`, command.ClientRequestID)
 			http.Error(w, "Messenger attachment upload failed", http.StatusBadGateway)
 			return
 		}
 		otid := methods.GenerateEpochID()
-		_, _ = db.ExecContext(ctx, `UPDATE outbox SET state='sending' WHERE request_id=?`, command.ClientRequestID)
+		if _, err := db.ExecContext(ctx, `UPDATE outbox SET state='sending' WHERE request_id=?`, command.ClientRequestID); err != nil {
+			http.Error(w, "could not prepare attachment send", http.StatusInternalServerError)
+			return
+		}
 		response, err := client.ExecuteTasks(ctx, &socket.SendMessageTask{ThreadId: threadID, Otid: otid, Source: table.MESSENGER_INBOX_IN_THREAD, SendType: table.MEDIA, AttachmentFBIds: []int64{upload.Payload.RealMetadata.GetFbId()}, SyncGroup: 1, InitiatingSource: table.FACEBOOK_INBOX})
 		if err != nil {
+			log.Print("media send: transport=lightspeed outcome=uncertain")
 			_, _ = db.ExecContext(context.Background(), `UPDATE outbox SET state='uncertain' WHERE request_id=?`, command.ClientRequestID)
 			http.Error(w, "attachment send result is uncertain; check the conversation before retrying", http.StatusBadGateway)
 			return
@@ -286,8 +302,20 @@ func registerMediaSendRoute(mux *http.ServeMux, state *messengerRuntime, db *sql
 			return
 		}
 		fbIDStr := strconv.FormatInt(upload.Payload.RealMetadata.GetFbId(), 10)
-		sentMsgID := ensureSentLightspeedMediaPersisted(ctx, db, state.events, response, command.ThreadID, selfUserID, otid, fbIDStr, command.Filename, command.MimeType, attKind, payload, imgW, imgH)
-		if _, err := db.ExecContext(ctx, `UPDATE outbox SET state='sent' WHERE request_id=?`, command.ClientRequestID); err != nil {
+		ack := lightspeedAck(response, otid)
+		if ack.state != "sent" {
+			log.Printf("media send: transport=lightspeed outcome=%s", ack.state)
+			_, _ = db.ExecContext(context.Background(), `UPDATE outbox SET state=? WHERE request_id=?`, ack.state, command.ClientRequestID)
+			writeJSON(w, map[string]string{"clientRequestID": command.ClientRequestID, "state": ack.state})
+			return
+		}
+		sentMsgID, err := ensureSentLightspeedMediaPersisted(ctx, db, state.events, response, command.ThreadID, selfUserID, otid, fbIDStr, command.Filename, command.MimeType, attKind, payload, imgW, imgH)
+		if err != nil {
+			_, _ = db.ExecContext(context.Background(), `UPDATE outbox SET state='uncertain' WHERE request_id=?`, command.ClientRequestID)
+			http.Error(w, "attachment acknowledged but local storage could not be updated", http.StatusInternalServerError)
+			return
+		}
+		if _, err := db.ExecContext(context.Background(), `UPDATE outbox SET state='sent',message_id=? WHERE request_id=?`, sentMsgID, command.ClientRequestID); err != nil {
 			http.Error(w, "attachment sent but local send status could not be saved", http.StatusInternalServerError)
 			return
 		}

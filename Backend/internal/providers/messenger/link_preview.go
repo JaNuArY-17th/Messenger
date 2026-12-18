@@ -102,7 +102,7 @@ func scheduleLinkPreviewRecovery(state *messengerRuntime, threadID string) {
 			if err != nil || device == nil || device.ID == "" {
 				return
 			}
-			page, err := fetchArchiveMessagesWithHybridFallback(ctx, state.db, client, device, threadID, time.Now().Add(time.Minute).UnixMilli())
+			page, err := fetchArchiveMessagesWithHybridFallback(ctx, state.db, client, device, threadID, time.Now().Add(time.Minute).UnixMilli(), defaultArchivePageSize)
 			if err != nil || page == nil {
 				return
 			}

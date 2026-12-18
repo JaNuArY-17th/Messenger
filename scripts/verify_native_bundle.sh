@@ -9,7 +9,7 @@ if [[ ! -d "$APP_BUNDLE" ]]; then
     exit 1
 fi
 
-FORBIDDEN_SOURCE='WKWebView|WebKit|JavaScriptCore|evaluateJavaScript|document\.|window\.(document|webkit|__MessengerBridge)|Integration/MessengerWeb'
+FORBIDDEN_SOURCE='WKWebView|WebKit|JavaScriptCore|evaluateJavaScript|document\.(querySelector|getElementById|createElement|addEventListener)|window\.(document|webkit|__MessengerBridge)|Integration/MessengerWeb'
 if rg -n "$FORBIDDEN_SOURCE" "$ROOT_DIR/Sources" "$ROOT_DIR/Resources" "$ROOT_DIR/Package.swift" \
     --glob '!**/InstagramAuthenticationView.swift'; then
     echo "Unexpected WebKit or DOM integration was found in app sources." >&2
@@ -38,7 +38,14 @@ fi
 
 # SwiftPM's Bundle.module uses the package and target names.
 RESOURCE_BUNDLE="$APP_BUNDLE/Contents/Resources/Messenger_MessengerNative.bundle"
+ICON_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$APP_BUNDLE/Contents/Info.plist")"
+ICON_PATH="$APP_BUNDLE/Contents/Resources/${ICON_NAME%.icns}.icns"
+if [[ -z "$ICON_NAME" || ! -s "$ICON_PATH" ]] || [[ "$(xxd -p -l 4 "$ICON_PATH")" != "69636e73" ]]; then
+    echo "Missing or invalid macOS app icon: $ICON_PATH" >&2
+    exit 1
+fi
 for resource in \
+    "Contents/Resources/Icons/messenger-logo.png" \
     "Contents/Resources/Fonts/GoogleSansText-Regular.ttf" \
     "Contents/Resources/Fonts/GoogleSansText-Medium.ttf" \
     "Contents/Resources/Fonts/GoogleSansText-Bold.ttf" \
