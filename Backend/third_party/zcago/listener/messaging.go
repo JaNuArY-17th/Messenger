@@ -49,13 +49,14 @@ func (ln *listener) RequestOldMessages(ctx context.Context, tt model.ThreadType,
 	if tt == model.ThreadTypeGroup {
 		cmd = 511
 	}
+	first := lastMsgID == nil || *lastMsgID == ""
 	// Initial upper bound used by the ZDB history queue.
 	cursor := "10000000000000000"
-	if lastMsgID != nil && *lastMsgID != "" {
+	if !first {
 		cursor = *lastMsgID
 	}
 	data := map[string]any{
-		"first":  true,
+		"first":  first,
 		"lastId": cursor,
 		"preIds": []string{},
 	}

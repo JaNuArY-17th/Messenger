@@ -39,6 +39,7 @@ struct AppActionMenuLayer: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
     @State private var monitor: Any?
+    @State private var menuGlobalFrame: CGRect = .zero
 
     var body: some View {
         GeometryReader { geometry in
@@ -104,24 +105,13 @@ struct AppActionMenuLayer: View {
                     }
                     .scrollIndicators(.hidden)
                     .frame(width: width, height: max(0, height))
-                    .background {
-                        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        ZStack {
-                            if liquidGlassEnabled {
-                                shape.fill(.ultraThinMaterial)
-                                shape.fill(colorScheme == .dark ? Color.black.opacity(0.35) : Color.white.opacity(0.40))
-                            } else {
-                                shape.fill(colorScheme == .dark ? Color(white: 0.16) : Color(white: 0.98))
-                            }
-                        }
-                    }
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.12), lineWidth: 0.8)
-                            .allowsHitTesting(false)
-                    }
                     .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.36 : 0.16), radius: 12, y: 4)
+                    .messengerFloatingPanel(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous),
+                        shadowRadius: 12,
+                        shadowY: 4
+                    )
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { menuGlobalFrame = $0 }
                     .offset(x: x, y: y)
                 }
                 .onAppear { installMonitor() }
@@ -132,11 +122,18 @@ struct AppActionMenuLayer: View {
 
     private func installMonitor() {
         guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .rightMouseDown]) { event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { event in
             if event.type == .keyDown {
                 guard event.keyCode == 53 else { return event }
                 controller.dismiss()
                 return nil
+            }
+            if event.type == .leftMouseDown, let window = event.window, let contentView = window.contentView {
+                let pointInWindow = event.locationInWindow
+                let topLeftPoint = CGPoint(x: pointInWindow.x, y: contentView.bounds.height - pointInWindow.y)
+                if menuGlobalFrame != .zero && menuGlobalFrame.contains(topLeftPoint) {
+                    return event
+                }
             }
             controller.dismiss()
             return event

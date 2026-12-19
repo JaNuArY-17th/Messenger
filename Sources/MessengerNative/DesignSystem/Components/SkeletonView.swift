@@ -209,28 +209,49 @@ struct ChatMessagesSkeletonView: View {
 }
 
 struct OlderMessagesSkeletonView: View {
+    static let height: CGFloat = 148
     let accent: Color
     @Environment(\.colorScheme) private var colorScheme
 
     private var outgoingTint: Color {
-        accent.opacity(colorScheme == .dark ? 0.22 : 0.16)
+        accent.opacity(colorScheme == .dark ? 0.24 : 0.16)
     }
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 10) {
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.7)
+                SkeletonBone(
+                    width: 72,
+                    height: 9,
+                    cornerRadius: 4.5,
+                    tint: accent.opacity(colorScheme == .dark ? 0.24 : 0.16)
+                )
+            }
+
             HStack(alignment: .bottom, spacing: 8) {
-                SkeletonCircle(size: 22)
-                SkeletonBone(width: 148, height: 24, cornerRadius: 12)
+                SkeletonCircle(size: 24)
+                SkeletonBone(width: 168, height: 28, cornerRadius: 14)
                 Spacer(minLength: 60)
             }
 
             HStack {
                 Spacer(minLength: 60)
-                SkeletonBone(width: 124, height: 24, cornerRadius: 12, tint: outgoingTint)
+                SkeletonBone(width: 136, height: 28, cornerRadius: 14, tint: outgoingTint)
+            }
+
+            HStack(alignment: .bottom, spacing: 8) {
+                SkeletonCircle(size: 24)
+                SkeletonBone(width: 122, height: 26, cornerRadius: 13)
+                Spacer(minLength: 60)
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
+        .frame(height: Self.height)
+        .frame(maxWidth: .infinity)
         .accessibilityHidden(true)
     }
 }

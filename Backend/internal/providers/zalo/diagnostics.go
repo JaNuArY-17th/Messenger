@@ -28,6 +28,8 @@ type syncDiagnostics struct {
 	ListenerField string                   `json:"listenerField,omitempty"`
 	LastCloseCode int                      `json:"lastCloseCode,omitempty"`
 	PreloadError  string                   `json:"preloadError,omitempty"`
+	CloudError    string                   `json:"cloudError,omitempty"`
+	HistoryError  string                   `json:"historyError,omitempty"`
 	lastLog       time.Time
 	lastSaveLog   time.Time
 }
@@ -145,4 +147,36 @@ func (s *state) wakePreload() {
 		default:
 		}
 	}
+}
+
+func (s *state) wakeCloud() {
+	s.mu.RLock()
+	wake := s.cloudWake
+	s.mu.RUnlock()
+	if wake != nil {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (s *state) recordCloudError(err error) {
+	s.mu.Lock()
+	if err == nil {
+		s.diagnostics.CloudError = ""
+	} else {
+		s.diagnostics.CloudError = errorCategory(err)
+	}
+	s.mu.Unlock()
+}
+
+func (s *state) recordHistoryError(err error) {
+	s.mu.Lock()
+	if err == nil {
+		s.diagnostics.HistoryError = ""
+	} else {
+		s.diagnostics.HistoryError = errorCategory(err)
+	}
+	s.mu.Unlock()
 }

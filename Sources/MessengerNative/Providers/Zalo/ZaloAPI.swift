@@ -60,7 +60,12 @@ struct ZaloMessage: Decodable, Sendable {
         }
     }
 }
-struct ZaloPage: Decodable, Sendable { let messages: [ZaloMessage]; let hasMore: Bool }
+struct ZaloPage: Decodable, Sendable {
+    let messages: [ZaloMessage]
+    let hasMore: Bool
+    let hasMoreRemote: Bool?
+    let historyState: String?
+}
 struct ZaloUser: Decodable, Sendable { let userID: String; let title: String; let avatarURL: String }
 struct ZaloSend: Decodable, Sendable { let state: String; let messageID: String }
 struct ZaloAPI: Sendable {
@@ -93,10 +98,18 @@ struct ZaloAPI: Sendable {
             body: JSONEncoder().encode(Request(before: before, beforeID: beforeID)))
         return result.state
     }
-    func messages(_ id: String, before: Int64? = nil, beforeID: String? = nil) async throws -> ZaloPage {
+    func messages(_ id: String, before: Int64? = nil, beforeID: String? = nil, fetchRemote: Bool = false) async throws -> ZaloPage {
         var path = "/v1/zalo/messages/" + client.encodedPathSegment(id)
+        var params: [String] = []
         if let before, let beforeID {
-            path += "?before=\(before)&beforeID=" + client.encodedPathSegment(beforeID)
+            params.append("before=\(before)")
+            params.append("beforeID=" + client.encodedPathSegment(beforeID))
+        }
+        if fetchRemote {
+            params.append("fetchRemote=1")
+        }
+        if !params.isEmpty {
+            path += "?" + params.joined(separator: "&")
         }
         let page: ZaloPage = try await client.get(path)
         for message in page.messages {

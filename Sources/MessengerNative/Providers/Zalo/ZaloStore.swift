@@ -6,6 +6,10 @@ final class ZaloStore: MessagingSession {
     @ObservationIgnored let process = BackendProcess(provider: .zalo)
     @ObservationIgnored var eventTask: Task<Void, Never>?
     var messageCache: [String: [Message]] = [:]
+    @ObservationIgnored var groupingByThread: [String: MessageGroupingCache] = [:]
+    var groupingRevisionByThread: [String: Int] = [:]
+    @ObservationIgnored var groupingGenerationByThread: [String: Int] = [:]
+    @ObservationIgnored var olderHistoryRequestID: UUID?
     var groupIDs: Set<String> = []
     var account: String?
     var qrImage: String = ""

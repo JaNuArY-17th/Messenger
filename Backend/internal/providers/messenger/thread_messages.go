@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // registerThreadMessagesRoute serves the cached message page for a thread.
@@ -40,41 +41,82 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 			http.Error(w, "before timestamp is required with beforeID", http.StatusBadRequest)
 			return
 		}
-		rows, err := messengermessages.QueryPage(r.Context(), state.db, r.PathValue("threadID"), before, beforeID, limit+1)
-		if err != nil {
-			http.Error(w, "database unavailable", http.StatusInternalServerError)
-			return
-		}
+		threadID := r.PathValue("threadID")
+		isOlderPage := beforeID != "" || r.URL.Query().Get("before") != ""
+		fetchRemote := r.URL.Query().Get("fetchRemote") == "1"
+
 		type messageRow struct {
 			id, threadID, senderID, senderName, senderAvatarURL, body string
 			timestamp, sendStatus, isEdited                           int64
 			outgoing                                                  bool
 			replyToID, replyToSenderName, replyToSnippet              string
 		}
-		baseMessages := make([]messageRow, 0, limit)
-		hasMoreCached := false
-		for rows.Next() {
-			var message messageRow
-			if err := rows.Scan(&message.id, &message.threadID, &message.senderID, &message.senderName, &message.senderAvatarURL, &message.body, &message.timestamp, &message.outgoing, &message.sendStatus, &message.isEdited, &message.replyToID, &message.replyToSenderName, &message.replyToSnippet); err != nil {
+		queryCachedPage := func() ([]messageRow, bool, error) {
+			rows, err := messengermessages.QueryPage(r.Context(), state.db, threadID, before, beforeID, limit+1)
+			if err != nil {
+				return nil, false, err
+			}
+			out := make([]messageRow, 0, limit)
+			more := false
+			for rows.Next() {
+				var message messageRow
+				if err := rows.Scan(&message.id, &message.threadID, &message.senderID, &message.senderName, &message.senderAvatarURL, &message.body, &message.timestamp, &message.outgoing, &message.sendStatus, &message.isEdited, &message.replyToID, &message.replyToSenderName, &message.replyToSnippet); err != nil {
+					rows.Close()
+					return nil, false, err
+				}
+				out = append(out, message)
+				if len(out) > limit {
+					more = true
+					out = out[:limit]
+					break
+				}
+			}
+			if err := rows.Err(); err != nil {
 				rows.Close()
-				http.Error(w, "database read failed", http.StatusInternalServerError)
-				return
+				return nil, false, err
 			}
-			baseMessages = append(baseMessages, message)
-			if len(baseMessages) > limit {
-				hasMoreCached = true
-				baseMessages = baseMessages[:limit]
-				break
+			if err := rows.Close(); err != nil {
+				return nil, false, err
 			}
+			return out, more, nil
 		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			http.Error(w, "database read failed", http.StatusInternalServerError)
+
+		baseMessages, hasMoreCached, err := queryCachedPage()
+		if err != nil {
+			http.Error(w, "database unavailable", http.StatusInternalServerError)
 			return
 		}
-		if err := rows.Close(); err != nil {
-			http.Error(w, "database read failed", http.StatusInternalServerError)
-			return
+
+		state.mu.RLock()
+		connectionStatus := state.status
+		selfUserID := state.userID
+		hasFetchOverride := state.historyFetchOverride != nil
+		state.mu.RUnlock()
+		if connectionStatus == "" {
+			connectionStatus = "disconnected"
+		}
+
+		restoreRequired := false
+		if isOlderPage && fetchRemote && len(baseMessages) == 0 && (connectionStatus == "connected" || hasFetchOverride) {
+			avail, availErr := msgstore.ReadMessageHistoryAvailability(r.Context(), state.db, threadID)
+			if availErr == nil && (avail.HasMoreBefore == nil || *avail.HasMoreBefore) {
+				fetchCtx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
+				res := ensureThreadHistoryFetch(fetchCtx, state, state.db, threadID, beforeID, before)
+				cancel()
+				if res.err != nil {
+					http.Error(w, "Messenger history fetch failed", http.StatusBadGateway)
+					return
+				}
+				if res.restoreRequired {
+					restoreRequired = true
+				} else {
+					baseMessages, hasMoreCached, err = queryCachedPage()
+					if err != nil {
+						http.Error(w, "database unavailable", http.StatusInternalServerError)
+						return
+					}
+				}
+			}
 		}
 		messageIDs := make([]string, len(baseMessages))
 		for i, message := range baseMessages {
@@ -119,12 +161,13 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 		for i, message := range baseMessages {
 			messageRefs[i] = pageMessageRef{id: message.id, timestamp: message.timestamp}
 		}
-		readReceiptsByMessage := loadReadReceiptsForPage(r.Context(), state.db, r.PathValue("threadID"), messageRefs)
-		var selfUserID int64
-		if row := state.db.QueryRowContext(r.Context(), `SELECT value FROM backend_meta WHERE key='messenger_user_id'`); row != nil {
-			var stored string
-			if err := row.Scan(&stored); err == nil {
-				selfUserID, _ = strconv.ParseInt(stored, 10, 64)
+		readReceiptsByMessage := loadReadReceiptsForPage(r.Context(), state.db, threadID, messageRefs)
+		if selfUserID == 0 {
+			if row := state.db.QueryRowContext(r.Context(), `SELECT value FROM backend_meta WHERE key='messenger_user_id'`); row != nil {
+				var stored string
+				if err := row.Scan(&stored); err == nil {
+					selfUserID, _ = strconv.ParseInt(stored, 10, 64)
+				}
 			}
 		}
 		pollsByMessage, err := loadPollsForMessages(r.Context(), state.db, messageIDs, selfUserID)
@@ -133,26 +176,34 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 			return
 		}
 		pinned := make(map[string]bool)
-		pinRows, err := state.db.QueryContext(r.Context(), `SELECT message_id FROM pinned_messages WHERE thread_id=?`, r.PathValue("threadID"))
-		if err != nil {
-			http.Error(w, "pin data unavailable", http.StatusInternalServerError)
-			return
-		}
-		for pinRows.Next() {
-			var id string
-			if err := pinRows.Scan(&id); err != nil {
+		if len(messageIDs) > 0 {
+			pinArgs := make([]any, 0, len(messageIDs)+1)
+			pinArgs = append(pinArgs, threadID)
+			for _, id := range messageIDs {
+				pinArgs = append(pinArgs, id)
+			}
+			placeholders := strings.TrimSuffix(strings.Repeat("?,", len(messageIDs)), ",")
+			pinRows, err := state.db.QueryContext(r.Context(), `SELECT message_id FROM pinned_messages WHERE thread_id=? AND message_id IN (`+placeholders+`)`, pinArgs...)
+			if err != nil {
+				http.Error(w, "pin data unavailable", http.StatusInternalServerError)
+				return
+			}
+			for pinRows.Next() {
+				var id string
+				if err := pinRows.Scan(&id); err != nil {
+					pinRows.Close()
+					http.Error(w, "pin data unavailable", http.StatusInternalServerError)
+					return
+				}
+				pinned[id] = true
+			}
+			if err := pinRows.Err(); err != nil {
 				pinRows.Close()
 				http.Error(w, "pin data unavailable", http.StatusInternalServerError)
 				return
 			}
-			pinned[id] = true
-		}
-		if err := pinRows.Err(); err != nil {
 			pinRows.Close()
-			http.Error(w, "pin data unavailable", http.StatusInternalServerError)
-			return
 		}
-		pinRows.Close()
 		_, encrypted, routingErr := loadThreadRoutingFlags(r.Context(), state.db, r.PathValue("threadID"))
 		messages := make([]map[string]any, 0, len(baseMessages))
 		for _, message := range baseMessages {
@@ -214,26 +265,33 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 			}
 			messages = append(messages, entry)
 		}
-		state.mu.RLock()
-		connectionStatus := state.status
-		state.mu.RUnlock()
-		if connectionStatus == "" {
-			connectionStatus = "disconnected"
-		}
-		availability, err := msgstore.ReadMessageHistoryAvailability(r.Context(), state.db, r.PathValue("threadID"))
+		availability, err := msgstore.ReadMessageHistoryAvailability(r.Context(), state.db, threadID)
 		if err != nil {
 			http.Error(w, "message history status unavailable", http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, map[string]any{
-			"theme":            readThemeResponse(r.Context(), state.db, r.PathValue("threadID")),
-			"threadEmoji":      readThreadEmoji(r.Context(), state.db, r.PathValue("threadID")),
+		if restoreRequired {
+			availability.State = "restore_required"
+			availability.HasMoreBefore = nil
+		}
+		// Proactively prefetch the next upstream batch when local SQLite cache is exhausted.
+		if !hasMoreCached && len(baseMessages) > 0 && !restoreRequired &&
+			(availability.HasMoreBefore == nil || *availability.HasMoreBefore) {
+			oldest := baseMessages[len(baseMessages)-1]
+			scheduleThreadHistoryPrefetch(state, state.db, threadID, oldest.id, oldest.timestamp)
+		}
+		response := map[string]any{
 			"messages":         messages,
 			"hasMoreCached":    hasMoreCached,
 			"historyState":     availability.State,
 			"hasMoreBefore":    availability.HasMoreBefore,
 			"connectionStatus": connectionStatus,
-		})
+		}
+		if !isOlderPage {
+			response["theme"] = readThemeResponse(r.Context(), state.db, threadID)
+			response["threadEmoji"] = readThreadEmoji(r.Context(), state.db, threadID)
+		}
+		writeJSON(w, response)
 	})
 }
 

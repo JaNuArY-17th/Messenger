@@ -16,8 +16,32 @@ extension ZaloStore {
                 try? await Task.sleep(for: .milliseconds(100))
             }
             guard ready else { throw BackendAPIError.notReady }
-            if let login = try? await api.restore(), !login.userID.isEmpty {
-                await activate(login)
+            var restoreError: Error?
+            for attempt in 0..<2 {
+                do {
+                    let login = try await api.restore()
+                    if !login.userID.isEmpty {
+                        await activate(login)
+                        return
+                    }
+                    break
+                } catch BackendTransportError.httpFailure(let status, _) where status == 401 {
+                    restoreError = nil
+                    break
+                } catch {
+                    restoreError = error
+                    if attempt == 0 {
+                        try? await Task.sleep(for: .milliseconds(1500))
+                    }
+                }
+            }
+            if let restoreError {
+                authState = .needsAuth(AuthPromptInfo(
+                    stage: "zalo",
+                    title: "Sign in to Zalo",
+                    message: "Could not restore your saved Zalo session right now.",
+                    errorMessage: restoreError.localizedDescription
+                ))
             } else {
                 authState = .needsAuth(AuthPromptInfo(stage: "zalo", title: "Sign in to Zalo", message: ""))
             }
@@ -91,65 +115,147 @@ extension ZaloStore {
     }
     func selectThread(_ thread: Conversation) {
         if let previous = selectedThreadID { drafts[previous] = currentDraft }
+        olderHistoryRequestID = nil
+        isLoadingOlderMessages = false
         selectedThreadID = thread.id
         currentDraft = drafts[thread.id] ?? ""
         showThreadInfo = false
         isOtherTyping = false
-        threadLoadState = .loading(threadID: thread.id)
         historyLoadNeedsRetry = false
-        Task { await loadMessages(thread.id) }
+        let hasCached = !(messageCache[thread.id] ?? []).isEmpty
+        if hasCached {
+            threadLoadState = .idle
+            Task { await loadMessages(thread.id, refresh: true) }
+        } else {
+            threadLoadState = .loading(threadID: thread.id)
+            Task { await loadMessages(thread.id) }
+        }
     }
+
+    func setZaloMessages(_ messages: [Message], for threadID: String) {
+        if messageCache[threadID] == messages {
+            return
+        }
+        messageCache[threadID] = messages
+        let generation = (groupingGenerationByThread[threadID] ?? 0) &+ 1
+        groupingGenerationByThread[threadID] = generation
+        let cache = groupingByThread[threadID] ?? MessageGroupingCache()
+        groupingByThread[threadID] = cache
+        if messages.count <= 250 {
+            cache.replace(with: MessageGrouping.indexByMessageID(for: messages))
+            groupingRevisionByThread[threadID] = (groupingRevisionByThread[threadID] ?? 0) &+ 1
+            return
+        }
+        Task { [weak self] in
+            guard let self, self.groupingGenerationByThread[threadID] == generation else { return }
+            let index = await Task.detached(priority: .utility) {
+                MessageGrouping.indexByMessageID(for: messages)
+            }.value
+            guard self.groupingGenerationByThread[threadID] == generation else { return }
+            cache.replace(with: index)
+            self.groupingRevisionByThread[threadID] = (self.groupingRevisionByThread[threadID] ?? 0) &+ 1
+        }
+    }
+
     func loadMessages(_ id: String, refresh: Bool = false) async {
         guard let api, let account else { return }
         do {
-            var page = try await api.messages(id)
+            let page = try await api.messages(id, fetchRemote: !refresh)
             if refresh && page.messages.isEmpty { return }
-            if page.messages.isEmpty && !refresh && selectedThreadID == id {
-                let state = try await api.history(id)
-                guard self.account == account, selectedThreadID == id else { return }
-                if state == "loaded" { page = try await api.messages(id) }
-                else if state == "exhausted" { historyExhausted.insert(id) }
-                else { throw ZaloError.loginFailed }
+            if page.historyState == "exhausted" {
+                historyExhausted.insert(id)
             }
             guard self.account == account else { return }
-            let fresh = ZaloMessage.ordered(page.messages)
-            if refresh, let existing = messageCache[id], let first = fresh.first {
-                let known = Set(fresh.map(\.id))
-                messageCache[id] = existing.filter { !known.contains($0.id) && ($0.timestampMs ?? 0) < (first.timestampMs ?? 0) } + fresh
-            } else { messageCache[id] = fresh }
+            let existing = messageCache[id] ?? []
+            let (fresh, combined) = await Task.detached(priority: .userInitiated) {
+                let mapped = ZaloMessage.ordered(page.messages)
+                if refresh, !existing.isEmpty, let first = mapped.first {
+                    let known = Set(mapped.map(\.id))
+                    let merged = existing.filter { !known.contains($0.id) && ($0.timestampMs ?? 0) < (first.timestampMs ?? 0) } + mapped
+                    return (mapped, merged)
+                }
+                return (mapped, mapped)
+            }.value
+            guard self.account == account else { return }
+            setZaloMessages(combined, for: id)
             if selectedThreadID == id {
                 historyLoadNeedsRetry = false
-                historyHasMoreBefore = page.hasMore || (messageCache[id]?.count ?? 0) > fresh.count || !historyExhausted.contains(id)
-                hasMoreCachedHistory = historyHasMoreBefore == true
+                let remoteMore = page.hasMoreRemote ?? !historyExhausted.contains(id)
+                historyHasMoreBefore = page.hasMore || (messageCache[id]?.count ?? 0) > fresh.count || remoteMore
+                hasMoreCachedHistory = page.hasMore
                 threadLoadState = .idle
             }
         } catch {
-            if selectedThreadID == id && !refresh { threadLoadState = .emptyTimeout(threadID: id); historyLoadNeedsRetry = true }
+            if selectedThreadID == id && !refresh && (messageCache[id] ?? []).isEmpty {
+                threadLoadState = .emptyTimeout(threadID: id)
+                historyLoadNeedsRetry = true
+            }
         }
     }
+
     func loadOlderPage(for threadID: String) async -> Bool {
-        guard selectedThreadID == threadID, !isLoadingOlderMessages, let first = messageCache[threadID]?.first,
+        guard !Task.isCancelled, selectedThreadID == threadID, !isLoadingOlderMessages,
+              let first = messageCache[threadID]?.first,
               let timestamp = first.timestampMs, let api else { return false }
+        let requestID = UUID()
+        let currentGeneration = generation
+        olderHistoryRequestID = requestID
         isLoadingOlderMessages = true
-        defer { isLoadingOlderMessages = false }
-        do {
-            var page = try await api.messages(threadID, before: timestamp, beforeID: first.id)
-            if page.messages.isEmpty && !historyExhausted.contains(threadID) {
-                let state = try await api.history(threadID, before: timestamp, beforeID: first.id)
-                guard selectedThreadID == threadID else { return false }
-                if state == "loaded" { page = try await api.messages(threadID, before: timestamp, beforeID: first.id) }
-                else if state == "exhausted" { historyExhausted.insert(threadID) }
-                else { historyLoadNeedsRetry = true; return false }
+        historyLoadNeedsRetry = false
+        defer {
+            if olderHistoryRequestID == requestID {
+                olderHistoryRequestID = nil
+                isLoadingOlderMessages = false
             }
-            guard selectedThreadID == threadID else { return false }
+        }
+        do {
+            let page = try await api.messages(threadID, before: timestamp, beforeID: first.id, fetchRemote: true)
+            guard !Task.isCancelled, generation == currentGeneration, selectedThreadID == threadID,
+                  olderHistoryRequestID == requestID else { return false }
+            if page.historyState == "exhausted" {
+                historyExhausted.insert(threadID)
+            } else if page.historyState == "unavailable" && page.messages.isEmpty {
+                historyLoadNeedsRetry = true
+                return false
+            }
             let existing = messageCache[threadID] ?? []
-            let known = Set(existing.map(\.id))
-            messageCache[threadID] = ZaloMessage.ordered(page.messages).filter { !known.contains($0.id) } + existing
+            let initialGen = groupingGenerationByThread[threadID]
+            let (older, combined) = await Task.detached(priority: .userInitiated) {
+                let mapped = ZaloMessage.ordered(page.messages)
+                let merged = MessageSectionSeam.prepend(mapped, to: existing)
+                return (mapped, merged)
+            }.value
+            guard !Task.isCancelled, generation == currentGeneration, selectedThreadID == threadID,
+                  olderHistoryRequestID == requestID else { return false }
+            let current = messageCache[threadID] ?? []
+            let finalMessages = groupingGenerationByThread[threadID] == initialGen
+                ? combined
+                : MessageSectionSeam.prepend(older, to: current)
+            if !older.isEmpty {
+                if let existingFirst = current.first,
+                   finalMessages.count == older.count + current.count,
+                   let cache = groupingByThread[threadID],
+                   let existingFirstGrouping = cache.info(for: existingFirst.id),
+                   let updates = MessageGrouping.prependedPageUpdates(older, existing: current, existingFirstGrouping: existingFirstGrouping) {
+                    groupingGenerationByThread[threadID] = (groupingGenerationByThread[threadID] ?? 0) &+ 1
+                    messageCache[threadID] = finalMessages
+                    cache.merge(updates)
+                    groupingRevisionByThread[threadID] = (groupingRevisionByThread[threadID] ?? 0) &+ 1
+                } else {
+                    setZaloMessages(finalMessages, for: threadID)
+                }
+            }
             historyLoadNeedsRetry = false
-            historyHasMoreBefore = page.hasMore || !historyExhausted.contains(threadID)
-            hasMoreCachedHistory = historyHasMoreBefore == true
-            return !page.messages.isEmpty
-        } catch { historyLoadNeedsRetry = true; return false }
+            let remoteMore = page.hasMoreRemote ?? !historyExhausted.contains(threadID)
+            historyHasMoreBefore = page.hasMore || remoteMore
+            hasMoreCachedHistory = page.hasMore
+            return !older.isEmpty
+        } catch {
+            if !Task.isCancelled, generation == currentGeneration, olderHistoryRequestID == requestID {
+                historyLoadNeedsRetry = true
+            }
+            return false
+        }
     }
     func loadOlderMessages() {
         if let id = selectedThreadID { Task { _ = await loadOlderPage(for: id) } }
@@ -159,7 +265,21 @@ extension ZaloStore {
     }
     func indexForVisibleMessage(_ id: String) -> Int? { renderedMessages.firstIndex { $0.id == id } }
     func messageGroupingInfo(for messageID: String) -> MessageGroupInfo {
-        MessageGrouping.indexByMessageID(for: renderedMessages)[messageID]
+        guard let tid = selectedThreadID else {
+            return MessageGroupInfo(position: .single, samePrev: false, sameNext: false, isThreadFinal: true)
+        }
+        _ = groupingRevisionByThread[tid]
+        if let info = groupingByThread[tid]?.info(for: messageID) {
+            return info
+        }
+        let messages = messageCache[tid] ?? []
+        guard !messages.isEmpty else {
+            return MessageGroupInfo(position: .single, samePrev: false, sameNext: false, isThreadFinal: true)
+        }
+        let cache = groupingByThread[tid] ?? MessageGroupingCache()
+        cache.replace(with: MessageGrouping.indexByMessageID(for: messages))
+        groupingByThread[tid] = cache
+        return cache.info(for: messageID)
             ?? MessageGroupInfo(position: .single, samePrev: false, sameNext: false, isThreadFinal: true)
     }
     func sendCurrentDraft() {
@@ -208,8 +328,28 @@ extension ZaloStore {
         }
     }
     func forceSync() {
+        if recoveryState != .offline {
+            recoveryState = .syncing
+        }
         Task {
-            if let api { try? await api.sync() }
+            if let api {
+                try? await api.sync()
+                try? await Task.sleep(for: .milliseconds(350))
+                if let status = try? await api.connectionStatus() {
+                    phoneSyncStatus = status.phoneSync
+                    if status.state == "online" {
+                        if status.syncState == "ready" {
+                            recoveryState = .online
+                        } else if status.syncState == "preload_error" {
+                            recoveryState = .failed
+                        } else {
+                            recoveryState = .syncing
+                        }
+                    } else {
+                        recoveryState = .reconnecting
+                    }
+                }
+            }
             await refreshInbox()
             if let id = selectedThreadID { await loadMessages(id, refresh: true) }
         }
@@ -223,6 +363,7 @@ extension ZaloStore {
         ZaloMediaLoader.shared.clear()
         phoneSyncStatus = nil; phoneSyncError = nil; phoneSyncBusy = false
         account = nil; profile = nil; draftThreads = []; threads = []; messageCache = [:]; groupIDs = []
+        groupingByThread = [:]; groupingRevisionByThread = [:]; groupingGenerationByThread = [:]; olderHistoryRequestID = nil
         selectedThreadID = nil; currentDraft = ""; replyingToMessage = nil; drafts = [:]; uncertainSends = []
         historyExhausted = []; historyLoadNeedsRetry = false
         unreadTotalCount = 0; showThreadInfo = false

@@ -18,7 +18,7 @@ import (
 )
 
 const defaultArchivePageSize = 50
-const scrollArchivePageSize = 40
+const scrollArchivePageSize = 60
 
 func fetchArchiveMessagesWithHybridFallback(ctx context.Context, db *sql.DB, client *messagix.Client, device *securehistory.Device, threadID string, before int64, count int) (*securehistory.MessageRange, error) {
 	shClient := client.GetSecureHistoryClient()

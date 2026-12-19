@@ -39,6 +39,13 @@ struct SidebarView: View {
                     InboxFolderTitle(store: store)
                     Spacer()
                     HStack(spacing: 6) {
+                        InboxSyncButton(
+                            state: store.recoveryState,
+                            l10n: store.l10n,
+                            onSync: { store.forceSync() },
+                            onReconnectExpired: { store.signOut() }
+                        )
+
                         Button {
                             store.openNewChat()
                         } label: {
@@ -228,77 +235,53 @@ struct SidebarView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
-                CustomScrollView(metrics: scrollMetrics, onUserScrollOffsetChange: { offset, _ in
-                    store.rememberInboxScroll(offset, for: store.route)
-                }) {
-                    LazyVStack(spacing: 4) {
-                        if !store.searchQuery.isEmpty && (!store.remoteSearchResults.isEmpty || store.isSearchingRemote) {
-                            HStack {
-                                Text(store.l10n.remoteResultsHeader)
-                                    .font(.googleSans(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.top, 6)
-                            .padding(.bottom, 2)
-
-                            if store.remoteSearchResults.isEmpty && store.isSearchingRemote {
-                                RemoteSearchRowSkeleton(titleWidth: 132)
-                                RemoteSearchRowSkeleton(titleWidth: 164)
-                                RemoteSearchRowSkeleton(titleWidth: 118)
-                            } else {
-                                ForEach(store.remoteSearchResults) { result in
-                                    RemoteSearchRowView(result: result, accentColor: accent) {
-                                        store.selectRemoteSearchResult(result)
-                                    }
-                                }
-                            }
+                let isCompact = store.bubbleDensity == .compact
+                let pinnedSet = Set(store.pinnedThreadIDs)
+                let rows = buildInboxRows(
+                    filteredThreads: filteredThreads,
+                    isCompact: isCompact,
+                    pinnedSet: pinnedSet
+                )
+                let config = InboxTableRenderConfig(
+                    routeKey: "\(store.route):\(store.selectedFolder.rawValue)",
+                    isCompact: isCompact,
+                    colorScheme: colorScheme,
+                    liquidGlassEnabled: liquidGlassEnabled,
+                    accentColor: accent
+                )
+                let actions = InboxTableActions(
+                    onSelectRow: { model in
+                        if isSelecting {
+                            if !selectedIDs.insert(model.thread.id).inserted { selectedIDs.remove(model.thread.id) }
+                        } else {
+                            store.selectThread(model.thread)
                         }
-
-                        ForEach(filteredThreads) { thread in
-                            SidebarThreadCell(
-                                thread: thread,
-                                isSelected: store.selectedThreadID == thread.id,
-                                accentColor: accent,
-                                selectionColor: store.activeProviderID.inboxThemeColor,
-                                isCompact: store.bubbleDensity == .compact,
-                                tapToOpenText: store.l10n.tapToOpen,
-                                hasUncertainSend: store.hasUncertainSend(threadID: thread.id),
-                                uncertainSendHelp: store.l10n.uncertainSendBadge,
-                                isPinned: store.pinnedThreadIDs.contains(thread.id),
-                                isSelecting: isSelecting,
-                                isChecked: selectedIDs.contains(thread.id),
-                                isMenuOpen: menuThreadID == thread.id,
-                                onSelect: {
-                                    if isSelecting {
-                                        if !selectedIDs.insert(thread.id).inserted { selectedIDs.remove(thread.id) }
-                                    } else {
-                                        store.selectThread(thread)
-                                    }
-                                },
-                                onMenu: { point in showMenu(for: thread, at: point) }
-                            )
-                            .onAppear {
-                                if thread.id == filteredThreads.last?.id {
-                                    store.loadMoreNativeThreads()
-                                }
-                            }
-                        }
-                        if store.isLoadingMoreThreads && store.selectedFolder == .chats {
-                            ThreadListSkeletonView(count: 3, isCompact: store.bubbleDensity == .compact)
-                                .padding(.top, 4)
-                        }
+                    },
+                    onSelectRemoteResult: { result in
+                        store.selectRemoteSearchResult(result)
+                    },
+                    onOpenMenu: { model, point in
+                        showMenu(for: model.thread, at: point)
+                    },
+                    onContextMenu: { model in
+                        buildContextMenu(for: model.thread)
+                    },
+                    onLoadMore: {
+                        store.loadMoreNativeThreads()
+                    },
+                    onScrollOffsetChanged: { offset in
+                        store.rememberInboxScroll(offset, for: store.route)
                     }
-                    .padding(.leading, 10)
-                    .padding(.trailing, 17)
-                    .padding(.vertical, 8)
-                }
-                .task(id: store.route) {
-                    let route = store.route
-                    do { try await Task.sleep(for: .milliseconds(35)) } catch { return }
-                    guard store.route == route else { return }
-                    scrollMetrics.scrollTo(offset: store.inboxScrollOffset(for: route) ?? 0)
+                )
+                NativeInboxTableView(
+                    rows: rows,
+                    config: config,
+                    scrollMetrics: scrollMetrics,
+                    restoredOffset: store.inboxScrollOffset(for: store.route),
+                    actions: actions
+                )
+                .overlay(alignment: .trailing) {
+                    CustomScrollbarOverlay(model: scrollMetrics)
                 }
             }
         }
@@ -331,12 +314,69 @@ struct SidebarView: View {
         }
     }
 
+    private func buildInboxRows(
+        filteredThreads: [Conversation],
+        isCompact: Bool,
+        pinnedSet: Set<String>
+    ) -> [InboxTableRow] {
+        var rows: [InboxTableRow] = []
+        rows.reserveCapacity(filteredThreads.count + 6)
+        if !store.searchQuery.isEmpty && (!store.remoteSearchResults.isEmpty || store.isSearchingRemote) {
+            rows.append(.remoteSearchHeader(store.l10n.remoteResultsHeader))
+            if store.remoteSearchResults.isEmpty && store.isSearchingRemote {
+                rows.append(.remoteSearchSkeleton(id: "0", titleWidth: 132))
+                rows.append(.remoteSearchSkeleton(id: "1", titleWidth: 164))
+                rows.append(.remoteSearchSkeleton(id: "2", titleWidth: 118))
+            } else {
+                for result in store.remoteSearchResults {
+                    rows.append(.remoteSearchResult(result))
+                }
+            }
+        }
+        let selColor = store.activeProviderID.inboxThemeColor
+        for thread in filteredThreads {
+            rows.append(.thread(InboxRowModel(
+                stableID: thread.id,
+                thread: thread,
+                isSelected: store.selectedThreadID == thread.id,
+                accentColor: accent,
+                selectionColor: selColor,
+                isCompact: isCompact,
+                tapToOpenText: store.l10n.tapToOpen,
+                hasUncertainSend: store.hasUncertainSend(threadID: thread.id),
+                uncertainSendHelp: store.l10n.uncertainSendBadge,
+                isPinned: pinnedSet.contains(thread.id),
+                isSelecting: isSelecting,
+                isChecked: selectedIDs.contains(thread.id),
+                isMenuOpen: menuThreadID == thread.id,
+                provider: nil
+            )))
+        }
+        if store.isLoadingMoreThreads && store.selectedFolder == .chats {
+            rows.append(.loadingMoreSkeleton(count: 3, isCompact: isCompact))
+        }
+        return rows
+    }
+
+    private func buildContextMenu(for thread: Conversation) -> NSMenu {
+        let menu = NSMenu()
+        for item in sidebarActions(for: thread) {
+            if item.startsSection { menu.addItem(.separator()) }
+            let menuItem = NSMenuItem(title: item.title, action: #selector(InboxMenuTarget.invoke(_:)), keyEquivalent: "")
+            let box = InboxMenuActionBox(item.action)
+            menuItem.representedObject = box
+            menuItem.target = InboxMenuTarget.shared
+            menu.addItem(menuItem)
+        }
+        return menu
+    }
+
     private func finishSelection() {
         isSelecting = false
         selectedIDs = []
     }
 
-    private func showMenu(for thread: Conversation, at point: CGPoint) {
+    private func sidebarActions(for thread: Conversation) -> [AppMenuAction] {
         let l = store.l10n
         let pinned = store.pinnedThreadIDs.contains(thread.id)
         var actions: [AppMenuAction] = []
@@ -384,8 +424,12 @@ struct SidebarView: View {
                 confirmation = SidebarConfirmation(threadID: thread.id, action: .delete, title: l.text("Xóa đoạn chat", "Delete chat"))
             })
         }
+        return actions
+    }
+
+    private func showMenu(for thread: Conversation, at point: CGPoint) {
         menuThreadID = thread.id
-        actionMenu.show(at: point, actions: actions, width: 236)
+        actionMenu.show(at: point, actions: sidebarActions(for: thread), width: 236)
     }
 
     private func filterPill(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {

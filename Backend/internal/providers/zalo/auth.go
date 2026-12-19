@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -15,8 +17,31 @@ import (
 	"messenger-native/backend/internal/infrastructure/httpapi"
 )
 
-func sdk() zcago.Zalo { // The SDK attaches its cookie jar to the supplied HTTP client.
-	return zcago.NewZalo(zcago.WithLogging(false), zcago.WithCheckUpdate(false), zcago.WithSelfListen(true), zcago.WithHTTPClient(&http.Client{}))
+func newSDK() (zcago.Zalo, *trackingCookieJar) {
+	jar := newTrackingCookieJar()
+	z := zcago.NewZalo(
+		zcago.WithLogging(false),
+		zcago.WithCheckUpdate(false),
+		zcago.WithSelfListen(true),
+		zcago.WithHTTPClient(&http.Client{Jar: jar}),
+	)
+	return z, jar
+}
+
+func sdk() zcago.Zalo {
+	z, _ := newSDK()
+	return z
+}
+
+func isTransientRestoreError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr)
 }
 
 // zcago v0.3.0 can panic during QR cleanup after an early network failure.
@@ -51,7 +76,8 @@ func (s *state) startQR(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		var info auth.QRGotLoginInfoData
 		var infoMu sync.Mutex
-		client, err := loginQR(ctx, sdk(), func(event auth.LoginQREvent) {
+		zaloSDK, jar := newSDK()
+		client, err := loginQR(ctx, zaloSDK, func(event auth.LoginQREvent) {
 			switch e := event.(type) {
 			case auth.EventGotLoginInfo:
 				infoMu.Lock()
@@ -85,7 +111,22 @@ func (s *state) startQR(w http.ResponseWriter, r *http.Request) {
 			infoMu.Unlock()
 			sc, e := client.GetContext()
 			if e == nil && sc != nil {
-				cookies := zcago.NewHTTPCookie(sc.CookieJar().Cookies(&config.DefaultURL))
+				snapshot := jar.Snapshot()
+				var cookies zcago.CookieUnion
+				if len(snapshot) > 0 {
+					cookies = zcago.NewCookieArray(snapshot)
+				} else {
+					fallback := sc.CookieJar().Cookies(&config.DefaultURL)
+					for _, hc := range fallback {
+						if hc.Domain == "" {
+							hc.Domain = ".zalo.me"
+						}
+						if hc.Path == "" {
+							hc.Path = "/"
+						}
+					}
+					cookies = zcago.NewHTTPCookie(fallback)
+				}
 				cred := zcago.NewCredentials(loginInfo.IMEI, cookies, loginInfo.UserAgent, nil)
 				if cred.IsValid() {
 					if raw, e := json.Marshal(cred); e == nil {
@@ -142,6 +183,8 @@ func (s *state) activate(ctx context.Context, client zcago.API, raw []byte) erro
 	s.cancel = cancel
 	wake := make(chan struct{}, 1)
 	s.preloadWake = wake
+	cloudWake := make(chan struct{}, 1)
+	s.cloudWake = cloudWake
 	s.diagnostics = syncDiagnostics{}
 	s.listenerErrors.Store(0)
 	s.syncStatus = "loading"
@@ -153,7 +196,7 @@ func (s *state) activate(ctx context.Context, client zcago.API, raw []byte) erro
 	go s.preloadConversations(sessionCtx, client, account, wake)
 	go s.listen(sessionCtx, client, account)
 	go s.syncContacts(sessionCtx, client, account)
-	go s.syncGroupCloud(sessionCtx, client, account)
+	go s.syncGroupCloud(sessionCtx, client, account, cloudWake)
 	return nil
 }
 
@@ -179,9 +222,41 @@ func (s *state) restore(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	client, err := sdk().Login(ctx, cred)
-	if err != nil || s.activate(ctx, client, []byte(raw)) != nil {
-		http.Error(w, "Could not restore Zalo session", 401)
+	zaloSDK, jar := newSDK()
+	if cred.Cookie != nil {
+		jar.Restore(cred.Cookie.GetCookies())
+	}
+	// Pass Cookie=nil because trackingCookieJar is already seeded with exact
+	// per-domain cookies; zcago.loginCookie would otherwise overwrite them under DefaultURL.
+	loginCred := zcago.Credentials{
+		IMEI:      cred.IMEI,
+		UserAgent: cred.UserAgent,
+		Language:  cred.Language,
+	}
+	client, err := zaloSDK.Login(ctx, loginCred)
+	if err != nil {
+		log.Printf("zalo restore login failed: %v", err)
+		if isTransientRestoreError(err) {
+			http.Error(w, "Temporary network error restoring Zalo session", http.StatusServiceUnavailable)
+			return
+		}
+		http.Error(w, "Could not restore Zalo session", http.StatusUnauthorized)
+		return
+	}
+	freshRaw := []byte(raw)
+	if refreshed := jar.Snapshot(); len(refreshed) > 0 {
+		freshCred := zcago.NewCredentials(cred.IMEI, zcago.NewCookieArray(refreshed), cred.UserAgent, cred.Language)
+		if encoded, marshalErr := json.Marshal(freshCred); marshalErr == nil {
+			freshRaw = encoded
+		}
+	}
+	if err := s.activate(ctx, client, freshRaw); err != nil {
+		log.Printf("zalo restore activate failed: %v", err)
+		if isTransientRestoreError(err) {
+			http.Error(w, "Temporary network error activating Zalo session", http.StatusServiceUnavailable)
+			return
+		}
+		http.Error(w, "Could not restore Zalo session", http.StatusUnauthorized)
 		return
 	}
 	s.loginResult(w)

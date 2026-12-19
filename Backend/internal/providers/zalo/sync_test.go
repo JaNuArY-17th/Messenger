@@ -155,3 +155,33 @@ func TestHistoryLoadsUntilRequestedThreadArrives(t *testing.T) {
 		t.Fatal("history did not finish")
 	}
 }
+
+func TestTriggerSyncWakesPreloadCloudAndHistory(t *testing.T) {
+	s := testState(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	s.preloadWake = make(chan struct{}, 1)
+	s.cloudWake = make(chan struct{}, 1)
+	ln := &historyListener{calls: make(chan *string, 4)}
+	h := newHistorySync(ctx, ln)
+	h.ready()
+	s.history = h
+
+	s.triggerSync()
+
+	select {
+	case <-s.preloadWake:
+	case <-ctx.Done():
+		t.Fatal("preload wake not signaled")
+	}
+	select {
+	case <-s.cloudWake:
+	case <-ctx.Done():
+		t.Fatal("cloud wake not signaled")
+	}
+	select {
+	case <-ln.calls:
+	case <-ctx.Done():
+		t.Fatal("history sync not triggered")
+	}
+}

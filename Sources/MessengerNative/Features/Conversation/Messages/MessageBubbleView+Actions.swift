@@ -142,15 +142,7 @@ extension MessageBubbleView {
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
         .fixedSize(horizontal: true, vertical: false)
-        .background(
-            colorScheme == .dark ? Color(white: 0.16) : Color.white,
-            in: Capsule()
-        )
-        .overlay {
-            Capsule()
-                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08), lineWidth: 1)
-        }
-        .shadow(color: .black.opacity(colorScheme == .dark ? 0.36 : 0.14), radius: 12, y: 4)
+        .messengerFloatingPanel(Capsule(), shadowRadius: 12, shadowY: 4)
         .onHover { isHoveringReactionBar = $0 }
     }
 
@@ -204,7 +196,9 @@ extension MessageBubbleView {
         GeometryReader { geometry in
             Button {
                 let frame = geometry.frame(in: .global)
-                actionMenu.show(at: CGPoint(x: frame.minX, y: frame.maxY + 4), actions: moreActions, ownerMessageID: message.id)
+                let menuWidth: CGFloat = 184
+                let anchorX = message.isOutgoing ? (frame.maxX - menuWidth) : frame.minX
+                actionMenu.show(at: CGPoint(x: anchorX, y: frame.maxY + 4), actions: moreActions, ownerMessageID: message.id, width: menuWidth)
             } label: {
                 SolarIcon(name: .menuDots, size: 15)
                     .foregroundStyle(.primary.opacity(0.88))
@@ -231,6 +225,21 @@ extension MessageBubbleView {
         .accessibilityLabel(l10n.reply)
     }
 
+    var reactionBarHorizontalShift: CGFloat {
+        guard containerWidth > 0, reactButtonMidXInContainer > 0 else { return 0 }
+        let estimatedHalfWidth: CGFloat = 148
+        let margin: CGFloat = 8
+        let leftEdge = reactButtonMidXInContainer - estimatedHalfWidth
+        let rightEdge = reactButtonMidXInContainer + estimatedHalfWidth
+        if leftEdge < margin {
+            return margin - leftEdge
+        }
+        if rightEdge > containerWidth - margin {
+            return (containerWidth - margin) - rightEdge
+        }
+        return 0
+    }
+
     var reactActionButton: some View {
         Button {
             showReactionPicker.toggle()
@@ -243,10 +252,15 @@ extension MessageBubbleView {
         .buttonStyle(.plain)
         .help(l10n.react)
         .accessibilityLabel(l10n.react)
+        .onGeometryChange(for: CGFloat.self) { geo in
+            geo.frame(in: .named("chat_container")).midX
+        } action: { midX in
+            reactButtonMidXInContainer = midX
+        }
         .overlay(alignment: .top) {
             if showReactionPicker {
                 reactionPickerBar
-                    .offset(y: -56)
+                    .offset(x: reactionBarHorizontalShift, y: -56)
                     .transition(.scale(scale: 0.9, anchor: .bottom).combined(with: .opacity))
             }
         }
@@ -267,8 +281,17 @@ extension MessageBubbleView {
 
     func installReactionDismissMonitor() {
         removeReactionDismissMonitor()
-        reactionDismissMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
-            if showReactionPicker && !isHoveringReactionBar && !isHoveringToolbar {
+        reactionDismissMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { event in
+            if event.type == .keyDown {
+                if event.keyCode == 53 && showReactionPicker {
+                    DispatchQueue.main.async {
+                        showReactionPicker = false
+                    }
+                    return nil
+                }
+                return event
+            }
+            if showReactionPicker && !isHoveringReactionBar {
                 DispatchQueue.main.async {
                     showReactionPicker = false
                 }

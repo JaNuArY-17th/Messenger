@@ -223,9 +223,25 @@ final class WorkspaceStore {
         }
     }
 
+    var unifiedRecoveryState: SessionConnectionState {
+        let states = providers.values.compactMap { $0.accountID != nil ? $0.session.recoveryState : nil }
+        if states.contains(.expired) { return .expired }
+        if states.contains(.failed) { return .failed }
+        if states.contains(.offline) { return .offline }
+        if states.contains(.reconnecting) { return .reconnecting }
+        if states.contains(.syncing) { return .syncing }
+        return .online
+    }
+
     func syncConnectedProviders() {
         for provider in providers.values where provider.accountID != nil {
             provider.session.forceSync()
+        }
+    }
+
+    func signOutExpiredProviders() {
+        for provider in providers.values where provider.accountID != nil && provider.session.recoveryState == .expired {
+            provider.session.signOut()
         }
     }
 

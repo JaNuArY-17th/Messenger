@@ -116,8 +116,12 @@ struct InstagramAPI: Sendable {
         }
         return page
     }
-    func messages(_ id: String, cursor: String? = nil) async throws -> InstagramMessagePage {
-        let page: InstagramMessagePage = try await client.get("/v1/instagram/threads/\(client.encodedPathSegment(id))/messages" + query(cursor))
+    func messages(_ id: String, cursor: String? = nil, refresh: Bool = false) async throws -> InstagramMessagePage {
+        var suffix = query(cursor)
+        if refresh && cursor == nil {
+            suffix = "?refresh=1"
+        }
+        let page: InstagramMessagePage = try await client.get("/v1/instagram/threads/\(client.encodedPathSegment(id))/messages" + suffix)
         for message in page.messages {
             for attachment in message.attachments {
                 if attachment.kind != "link" { InstagramCDNLoader.register(attachment.url) }

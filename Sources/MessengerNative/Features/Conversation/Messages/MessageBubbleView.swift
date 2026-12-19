@@ -22,6 +22,8 @@ struct MessageBubbleView: View, @MainActor Equatable {
     let l10n: L10n
     var capabilities: MessagingCapabilities = .messenger
     var isReplyHighlighted: Bool = false
+    var initialHover: Bool = false
+    var containerWidth: CGFloat = 0
     var onNavigateToReply: ((String, Bool) -> Void)? = nil
     let onReply: () -> Void
     let onReact: (String) -> Void
@@ -72,6 +74,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
     @State var isHoveringReactionBar = false
     @State var reactionDismissMonitor: Any?
     @State var showReactionDetails = false
+    @State var reactButtonMidXInContainer: CGFloat = 0
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.liquidGlassEnabled) var liquidGlassEnabled
     @Environment(AppActionMenuController.self) var actionMenu
@@ -167,12 +170,14 @@ struct MessageBubbleView: View, @MainActor Equatable {
                     HStack(alignment: .center, spacing: 8) {
                         if message.isOutgoing {
                             hoverToolbarSlot
+                                .zIndex(showReactionPicker ? 1000 : (showHoverToolbar ? 50 : 1))
                         }
 
                         CappedWidthLayout(maxWidth: maxBubbleWidth) {
                             messageBodyContent
                                 .scaleEffect(isReplyHighlighted ? 1.1 : 1, anchor: message.isOutgoing ? .trailing : .leading)
                         }
+                        .zIndex(0)
                         .onHover { hovering in
                             updateBubbleHover(hovering)
                         }
@@ -190,6 +195,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
 
                         if !message.isOutgoing {
                             hoverToolbarSlot
+                                .zIndex(showReactionPicker ? 1000 : (showHoverToolbar ? 50 : 1))
                         }
                     }
                     .padding(.bottom, message.reactions.isEmpty ? 0 : 15)
@@ -249,10 +255,16 @@ struct MessageBubbleView: View, @MainActor Equatable {
         }
         .padding(.top, topSpacing)
         .frame(maxWidth: .infinity)
-        .zIndex(showReactionPicker ? 100 : 0)
+        .zIndex(showReactionPicker ? 1000 : 0)
         .contentShape(Rectangle())
         .onHover { hovering in
             isHovering = hovering
+        }
+        .onAppear {
+            if initialHover && !chatMoving {
+                isHovering = true
+                updateBubbleHover(true)
+            }
         }
         .onChange(of: chatMoving) { _, moving in
             if moving {

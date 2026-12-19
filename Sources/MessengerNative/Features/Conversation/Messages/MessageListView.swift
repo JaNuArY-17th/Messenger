@@ -36,33 +36,74 @@ struct MessageListView: View {
     var stabilizedMaxBubbleWidth: CGFloat? = nil
     var isPanelAnimating: Bool = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
     @Environment(\.conversationInteractionEnabled) private var conversationInteractionEnabled
     private var theme: ConversationTheme? {
         store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader?.theme : nil
     }
     private var accent: Color { store.accentTheme.color }
     @State private var windowIsActive = false
-    @State private var visibleMessageID: String?
     @State private var scroll = ChatScrollCoordinator()
     private var isNearLatest: Bool { scroll.following }
-    @State private var latestScrollTask: Task<Void, Never>?
     @State private var replyNavigationTask: Task<Void, Never>?
+    @State private var imagePreloadTask: Task<Void, Never>?
     @State private var highlightedMessageID: String?
     @State private var replyNotice: String?
     @State private var replyNavigationID = UUID()
-    @Namespace private var chatViewport
 
     private var readVisibility: MessageReadVisibility? {
         let message = store.renderedMessages.last
-        return MessageReadVisibility.resolve(windowActive: windowIsActive && conversationInteractionEnabled, followingLatest: scroll.phase == .followingLatest,
-            visibleHeight: scroll.metrics.visibleHeight, distanceFromBottom: scroll.metrics.maxOffset - scroll.metrics.scrollOffset,
-            threadID: store.selectedThreadID, unread: store.activeThread?.isUnread == true,
-            messageID: message?.id, timestamp: message?.timestampMs)
+        return MessageReadVisibility.resolve(
+            windowActive: windowIsActive && conversationInteractionEnabled,
+            followingLatest: scroll.phase == .followingLatest,
+            visibleHeight: scroll.isNearBottomForRead ? 1 : 0,
+            distanceFromBottom: scroll.isNearBottomForRead ? 0 : 100,
+            threadID: store.selectedThreadID,
+            unread: store.activeThread?.isUnread == true,
+            messageID: message?.id,
+            timestamp: message?.timestampMs
+        )
+    }
+
+    private var historyHeaderState: ChatHistoryHeaderState {
+        if store.isLoadingOlderMessages || scroll.isSettlingPrepend {
+            return .loading
+        } else if store.historyLoadNeedsRetry {
+            return .retry
+        } else if !store.hasMoreCachedHistory && store.historyConnectionStatus != "connected" {
+            return .offline
+        } else if store.historyReachedBeginning && !store.hasHiddenCachedOlderMessages {
+            return .noOlder
+        } else if !store.hasMoreCachedHistory && store.historyHasMoreBefore == false {
+            return .beginning
+        } else {
+            return .spacer
+        }
+    }
+
+    private func buildTableRows(messages: [Message]) -> [ChatTableRow] {
+        guard !messages.isEmpty else { return [] }
+        var result: [ChatTableRow] = []
+        result.reserveCapacity(messages.count + (store.isOtherTyping ? 2 : 1))
+        result.append(.historyHeader(historyHeaderState))
+        for (idx, msg) in messages.enumerated() {
+            result.append(.message(
+                id: msg.id,
+                message: msg,
+                grouping: store.messageGroupingInfo(for: msg.id),
+                isFirstMessage: idx == 0,
+                isHighlighted: highlightedMessageID == msg.id
+            ))
+        }
+        if store.isOtherTyping {
+            result.append(.typingIndicator)
+        }
+        result.append(.bottomSpacer)
+        return result
     }
 
     var body: some View {
         let messages = store.renderedMessages
-        let viewportSpace = chatViewport
         let matchedHeader = store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader : nil
         let headerTitle = matchedHeader?.title ?? store.activeThread?.title ?? store.activeHeader?.title ?? ""
         let tid = store.selectedThreadID ?? matchedHeader?.threadId ?? ""
@@ -72,218 +113,137 @@ struct MessageListView: View {
         return GeometryReader { viewportGeo in
             let quantizedWidth = max(220, min((((viewportGeo.size.width - 32) * 0.52) / 4).rounded() * 4, 560))
             let maxBubbleWidth = stabilizedMaxBubbleWidth ?? quantizedWidth
+            let tableRows = buildTableRows(messages: messages)
+            let renderConfig = ChatTableRenderConfig(
+                threadID: tid,
+                isGroup: group,
+                headerTitle: headerTitle,
+                headerAvatarURL: headerAvatar,
+                maxBubbleWidth: maxBubbleWidth,
+                accentColor: theme?.color(theme?.outgoing) ?? accent,
+                themeGradient: theme?.gradientColors ?? [],
+                themeIncoming: theme?.color(theme?.incoming),
+                themeOutgoingText: theme?.color(theme?.outgoingText) ?? theme?.contrastingText(on: (theme?.gradientColors.count ?? 0) >= 2 ? (theme?.gradient ?? []) : [theme?.outgoing].compactMap { $0 }),
+                themeIncomingText: theme?.color(theme?.incomingText),
+                fontSize: store.messageFontSize,
+                fontID: AppFontManager.shared.activeFontID,
+                cornerRadius: max(store.bubbleCornerRadius, 14),
+                isCompact: store.bubbleDensity == .compact,
+                isVietnamese: store.l10n.isVietnamese,
+                capabilities: store.capabilities,
+                colorScheme: colorScheme,
+                liquidGlassEnabled: liquidGlassEnabled
+            )
+            let tableActions = ChatTableActions(
+                l10n: store.l10n,
+                onRetryLoadOlder: { scroll.load(store, retry: true) },
+                onNavigateToReply: { id, unavailable in navigateToReply(id, unavailable: unavailable) },
+                onReply: { store.startReply(to: $0) },
+                onReact: { msg, emoji in store.react(to: msg, emoji: emoji) },
+                onPreviewImage: { store.previewImageURL = $0 },
+                onOpenAttachment: { store.openAttachment($0) },
+                onRetrySend: { store.retryFailedMessage($0) },
+                onDeleteFailed: { store.deleteFailedMessage($0) },
+                onShowReactionDetails: { store.openReactionDetails(for: $0) },
+                onEdit: { store.startEditingMessage($0) },
+                onUnsend: { store.pendingUnsendMessage = $0 },
+                onForward: { store.forwardingMessage = $0 },
+                onVotePoll: { msg, option in store.voteOnPoll(msg, option: option) },
+                onUserScrolled: { cancelReplyNavigation() },
+                onVisibleTopIndexChanged: { topIdx in
+                    scheduleUpcomingImagePreload(topMessageIndex: topIdx, maxBubbleWidth: maxBubbleWidth)
+                }
+            )
 
-            ScrollViewReader { proxy in
-                CustomScrollView(metrics: scroll.metrics, onUserScrollOffsetChange: { offset, maximum in
-                    guard !messages.isEmpty else { return }
-                    latestScrollTask?.cancel()
-                    cancelReplyNavigation()
-                    scroll.userScroll(offset, maximum, store: store)
-                }, onScrollTowardHistory: { offset, gesture, upward in
-                    scroll.historyScrollIntent(offset: offset, gesture: gesture, upward: upward, store: store)
-                }) {
-                    LazyVStack(spacing: 0) {
-                        if !messages.isEmpty {
-                            Group {
-                                if store.isLoadingOlderMessages {
-                                    OlderMessagesSkeletonView(accent: accent)
-                                        .transition(.opacity)
-                                } else if store.historyLoadNeedsRetry {
-                                    Button(store.l10n.retryLoadOlder) { scroll.load(store, retry: true) }
-                                        .buttonStyle(.plain)
-                                        .font(.googleSans(size: 12))
-                                        .foregroundStyle(.secondary)
-                                        .frame(height: 24)
-                                } else if !store.hasMoreCachedHistory && store.historyConnectionStatus != "connected" {
-                                    Text(store.l10n.cachedHistoryOffline)
-                                        .font(.googleSans(size: 11))
-                                        .foregroundStyle(.tertiary)
-                                        .frame(height: 24)
-                                } else if store.historyReachedBeginning && !store.hasHiddenCachedOlderMessages {
-                                    Text(store.l10n.noOlderMessages)
-                                        .font(.googleSans(size: 12))
-                                        .foregroundStyle(.tertiary)
-                                        .frame(height: 24)
-                                } else if !store.hasMoreCachedHistory && store.historyHasMoreBefore == false {
-                                    Text(store.l10n.beginningOfHistory)
-                                        .font(.googleSans(size: 11))
-                                        .foregroundStyle(.tertiary)
-                                        .frame(height: 24)
-                                } else {
-                                    Color.clear
-                                        .frame(height: 24)
-                                        .accessibilityHidden(true)
-                                }
-                            }
-                            .animation(.easeOut(duration: 0.16), value: store.isLoadingOlderMessages)
-                        }
-
-                        ForEach(IndexedMessages(rows: messages), id: \.element.id) { idx, msg in
-                            let item = store.messageGroupingInfo(for: msg.id)
-
-                            MessageBubbleView(
-                                message: msg,
-                                groupPosition: item.position,
-                                isThreadFinal: item.isThreadFinal,
-                                showSenderLabel: group && !item.samePrev,
-                                topSpacing: idx == 0 ? 0 : (item.samePrev ? 2 : 10),
-                                maxBubbleWidth: maxBubbleWidth,
-                                incomingAvatarURL: headerAvatar,
-                                incomingTitle: headerTitle,
-                                accentColor: theme?.color(theme?.outgoing) ?? accent,
-                                themeGradient: theme?.gradientColors ?? [],
-                                themeIncoming: theme?.color(theme?.incoming),
-                                themeOutgoingText: theme?.color(theme?.outgoingText) ?? theme?.contrastingText(on: theme?.gradientColors.count ?? 0 >= 2 ? (theme?.gradient ?? []) : [theme?.outgoing].compactMap { $0 }),
-                                themeIncomingText: theme?.color(theme?.incomingText),
-                                fontSize: store.messageFontSize,
-                                fontID: AppFontManager.shared.activeFontID,
-                                cornerRadius: max(store.bubbleCornerRadius, 14),
-                                isCompact: store.bubbleDensity == .compact,
-                                l10n: store.l10n,
-                                capabilities: store.capabilities,
-                                isReplyHighlighted: highlightedMessageID == msg.id,
-                                onNavigateToReply: { id, unavailable in navigateToReply(id, unavailable: unavailable, using: proxy) },
-                                onReply: { store.startReply(to: msg) },
-                                onReact: { emoji in store.react(to: msg, emoji: emoji) },
-                                onPreviewImage: { url in store.previewImageURL = url },
-                                onOpenAttachment: { attachment in store.openAttachment(attachment) },
-                                onRetry: msg.id.hasPrefix("failed_") ? { store.retryFailedMessage(msg) } : nil,
-                                onDelete: (msg.id.hasPrefix("failed_") || msg.id.hasPrefix("uncertain_")) ? { store.deleteFailedMessage(msg) } : nil,
-                                onShowReactionDetails: { store.openReactionDetails(for: msg) },
-                                onEdit: (store.capabilities.contains(.editing) && msg.isOutgoing && !msg.text.isEmpty) ? { store.startEditingMessage(msg) } : nil,
-                                onUnsend: (store.capabilities.contains(.unsending) && msg.isOutgoing) ? { store.pendingUnsendMessage = msg } : nil,
-                                onForward: (store.capabilities.contains(.forwarding) && msg.canForward) ? { store.forwardingMessage = msg } : nil,
-                                onVotePoll: (store.capabilities.contains(.polls) && msg.poll != nil) ? { option in store.voteOnPoll(msg, option: option) } : nil
-                            )
-                            .equatable()
-                            .id(msg.id)
-                            .onGeometryChange(for: CGRect.self) { geometry in
-                                geometry.frame(in: .named(viewportSpace))
-                            } action: { frame in
-                                scroll.rowFrameChanged(msg.id, frame: frame)
-                            }
-                            .onDisappear { scroll.rowDisappeared(msg.id) }
-                            .zIndex(highlightedMessageID == msg.id ? 1 : 0)
-                        }
-
-                        if store.isOtherTyping {
-                            TypingIndicatorBubble(avatarURL: headerAvatar, title: headerTitle, accent: accent)
-                                .id("typing_indicator")
-                        }
-                        Color.clear
-                            .frame(height: 1)
-                            .id("chat_bottom")
-                    }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
-                        if isNearLatest && !store.isLoadingOlderMessages && !isPanelAnimating {
-                            scrollToLatest(using: proxy)
-                        }
-                    }
-                    .environment(\.chatMoving, scroll.moving || isPanelAnimating)
-                    .scrollTargetLayout()
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                }
-                .coordinateSpace(name: viewportSpace)
-                .scrollPosition(id: $visibleMessageID, anchor: .top)
-                .onChange(of: store.selectedThreadID, initial: true) { _, _ in
-                    cancelReplyNavigation()
-                    visibleMessageID = nil
-                    scroll.reset()
-                    scrollToLatest(using: proxy)
-                    if store.activeHeader?.threadId == store.selectedThreadID { store.jumpToLatest() }
-                    if let threadID = store.selectedThreadID {
-                        Task { @MainActor in
-                            await Task.yield()
-                            NativeResponsivenessMetrics.shared.finishConversationViewUpdate(threadID: threadID)
-                        }
+            NativeMessageTableView(
+                store: store,
+                scroll: scroll,
+                rows: tableRows,
+                config: renderConfig,
+                isPanelAnimating: isPanelAnimating,
+                actions: tableActions
+            )
+            .overlay(alignment: .trailing) {
+                CustomScrollbarOverlay(model: scroll.metrics)
+            }
+            .onChange(of: store.selectedThreadID, initial: true) { _, _ in
+                cancelReplyNavigation()
+                imagePreloadTask?.cancel()
+                scroll.reset()
+                if store.activeHeader?.threadId == store.selectedThreadID { store.jumpToLatest() }
+                if let threadID = store.selectedThreadID {
+                    Task { @MainActor in
+                        await Task.yield()
+                        NativeResponsivenessMetrics.shared.finishConversationViewUpdate(threadID: threadID)
                     }
                 }
-                .onChange(of: store.activeHeader?.threadId) { _, id in
-                    if id == store.selectedThreadID && isNearLatest { store.jumpToLatest() }
-                }
-                .onChange(of: store.outgoingSendRevision) { _, _ in
-                    guard store.outgoingSendThreadID == store.selectedThreadID else { return }
-                    cancelReplyNavigation()
-                    scroll.stop()
-                    scroll.clearAnchor()
-                    scroll.unread = 0
-                    scroll.phase = .followingLatest
-                    scrollToLatest(using: proxy)
-                }
-                .onChange(of: store.latestRevision) { _, _ in
-                    if isNearLatest { scrollToLatest(using: proxy) }
-                    if let messageID = messages.last?.id {
-                        Task { @MainActor in
-                            await Task.yield()
-                            NativeResponsivenessMetrics.shared.finishOptimisticSendViewUpdate(messageID: messageID)
-                        }
+            }
+            .onChange(of: store.activeHeader?.threadId) { _, id in
+                if id == store.selectedThreadID && isNearLatest { store.jumpToLatest() }
+            }
+            .onChange(of: store.outgoingSendRevision) { _, _ in
+                guard store.outgoingSendThreadID == store.selectedThreadID else { return }
+                cancelReplyNavigation()
+                scroll.stop()
+                scroll.unread = 0
+                scroll.phase = .followingLatest
+                scroll.onScrollToBottom?(false)
+            }
+            .onChange(of: store.latestRevision) { _, _ in
+                if isNearLatest { scroll.onScrollToBottom?(false) }
+                if let messageID = messages.last?.id {
+                    Task { @MainActor in
+                        await Task.yield()
+                        NativeResponsivenessMetrics.shared.finishOptimisticSendViewUpdate(messageID: messageID)
                     }
                 }
-                .onChange(of: messages.last?.id) { old, new in
-                    if !isNearLatest, let old, new != nil, let index = messages.lastIndex(where: { $0.id == old }) {
-                        scroll.unread += messages[(index + 1)...].filter { !$0.isOutgoing }.count
-                    }
-                    if isNearLatest { scrollToLatest(using: proxy) }
-                    if let messageID = messages.last?.id {
-                        Task { @MainActor in
-                            await Task.yield()
-                            NativeResponsivenessMetrics.shared.finishOptimisticSendViewUpdate(messageID: messageID)
-                        }
-                    }
+            }
+            .onChange(of: messages.last?.id) { old, new in
+                if !isNearLatest, let old, new != nil, let index = messages.lastIndex(where: { $0.id == old }) {
+                    scroll.unread += messages[(index + 1)...].filter { !$0.isOutgoing }.count
                 }
-                .task(id: visibleMessageID) {
-                    let allMessages = store.activeMessages
-                    guard let id = visibleMessageID, !scroll.following,
-                          let i = store.indexForVisibleMessage(id), allMessages.indices.contains(i),
-                          allMessages[i].id == id else { return }
-                    try? await Task.sleep(for: .milliseconds(55))
-                    guard !Task.isCancelled else { return }
-                    let photos = allMessages[..<i].suffix(10).reversed().flatMap(\.attachments)
-                    for photo in photos.filter({ $0.kind == "image" || $0.kind == "sticker" }).prefix(3) {
-                        guard !Task.isCancelled else { return }
-                        _ = await NativeMediaCache.shared.loadImage(from: photo.url,
-                            maxPixelSize: photo.kind == "sticker" ? 192 : min(280, maxBubbleWidth) * 2)
+                if isNearLatest { scroll.onScrollToBottom?(false) }
+                if let messageID = messages.last?.id {
+                    Task { @MainActor in
+                        await Task.yield()
+                        NativeResponsivenessMetrics.shared.finishOptimisticSendViewUpdate(messageID: messageID)
                     }
                 }
-                .onChange(of: store.isLoadingOlderMessages) { _, loading in
-                    if !loading && scroll.phase == .loadingOlder { scroll.phase = .readingHistory }
+            }
+            .onChange(of: store.isLoadingOlderMessages) { _, loading in
+                if !loading && scroll.phase == .loadingOlder { scroll.phase = .readingHistory }
+            }
+            .onChange(of: isPanelAnimating) { wasAnimating, animating in
+                if wasAnimating && !animating && isNearLatest && !store.isLoadingOlderMessages {
+                    scroll.onScrollToBottom?(false)
                 }
-                .onChange(of: scroll.phase) { _, phase in
-                    if phase == .settling { scrollToLatest(using: proxy) }
-                }
-                .onChange(of: isPanelAnimating) { wasAnimating, animating in
-                    if wasAnimating && !animating && isNearLatest && !store.isLoadingOlderMessages {
-                        scrollToLatest(using: proxy)
-                    }
-                }
-                .background {
-                    ReadWindowActivity { windowIsActive = $0 }
-                        .frame(width: 0, height: 0)
-                }
-                .task(id: readVisibility) {
-                    guard let target = readVisibility else {
-                        store.setReadVisibility(threadID: nil, messageID: nil, timestamp: 0)
-                        return
-                    }
+            }
+            .background {
+                ReadWindowActivity { windowIsActive = $0 }
+                    .frame(width: 0, height: 0)
+            }
+            .task(id: readVisibility) {
+                guard let target = readVisibility else {
                     store.setReadVisibility(threadID: nil, messageID: nil, timestamp: 0)
-                    // Let scrolling and layout settle before acknowledging the latest message.
-                    do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-                    guard !Task.isCancelled, readVisibility == target else { return }
-                    store.setReadVisibility(threadID: target.threadID, messageID: target.messageID, timestamp: target.timestamp)
+                    return
                 }
-                .onDisappear {
-                    store.setReadVisibility(threadID: nil, messageID: nil, timestamp: 0)
-                    latestScrollTask?.cancel(); cancelReplyNavigation(); scroll.reset()
+                store.setReadVisibility(threadID: nil, messageID: nil, timestamp: 0)
+                // Let scrolling and layout settle before acknowledging the latest message.
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                guard !Task.isCancelled, readVisibility == target else { return }
+                store.setReadVisibility(threadID: target.threadID, messageID: target.messageID, timestamp: target.timestamp)
+            }
+            .onDisappear {
+                store.setReadVisibility(threadID: nil, messageID: nil, timestamp: 0)
+                imagePreloadTask?.cancel(); cancelReplyNavigation(); scroll.reset()
+            }
+            .onChange(of: store.isOtherTyping) { _, typing in
+                if typing && isNearLatest {
+                    scroll.onScrollToBottom?(false)
                 }
-                .onChange(of: store.isOtherTyping) { _, typing in
-                    if typing && isNearLatest {
-                        scrollToLatest(using: proxy)
-                    }
-                }
-                .overlay(alignment: .bottom) {
-                    Group {
+            }
+            .overlay(alignment: .bottom) {
+                Group {
                     if !isNearLatest && !messages.isEmpty {
                         Button {
                             scroll.jump(store)
@@ -310,25 +270,23 @@ struct MessageListView: View {
                         .help(store.l10n.scrollToLatest)
                         .accessibilityLabel(store.l10n.scrollToLatest)
                     }
-                    }.animation(.easeOut(duration: 0.14), value: isNearLatest)
+                }.animation(.easeOut(duration: 0.14), value: isNearLatest)
+            }
+            .overlay(alignment: .top) {
+                if let replyNotice {
+                    Text(replyNotice)
+                        .font(.googleSans(size: 12))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .liquidGlassSurface(cornerRadius: 16, tint: accent, shadowRadius: 8, shadowY: 3)
+                        .padding(.top, 8)
+                        .allowsHitTesting(false)
                 }
-                .overlay(alignment: .top) {
-                    if let replyNotice {
-                        Text(replyNotice)
-                            .font(.googleSans(size: 12))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .liquidGlassSurface(cornerRadius: 16, tint: accent, shadowRadius: 8, shadowY: 3)
-                            .padding(.top, 8)
-                            .allowsHitTesting(false)
-                    }
+            }
+            .overlay {
+                if messages.isEmpty {
+                    emptyThreadStateOverlay
                 }
-                .overlay {
-                    if messages.isEmpty {
-                        emptyThreadStateOverlay
-                    }
-                }
-
             }
         }
     }
@@ -445,12 +403,32 @@ struct MessageListView: View {
         replyNotice = nil
     }
 
-    private func navigateToReply(_ targetID: String, unavailable: Bool, using proxy: ScrollViewProxy) {
+    private func scheduleUpcomingImagePreload(topMessageIndex: Int, maxBubbleWidth: CGFloat) {
+        imagePreloadTask?.cancel()
+        let allMessages = store.activeMessages
+        guard !scroll.following, topMessageIndex > 0, topMessageIndex <= allMessages.count else { return }
+        let photos = allMessages[..<topMessageIndex].suffix(10).reversed().flatMap(\.attachments)
+            .filter { $0.kind == "image" || $0.kind == "sticker" }
+            .prefix(3)
+        guard !photos.isEmpty else { return }
+        let items = Array(photos)
+        imagePreloadTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(55))
+            guard !Task.isCancelled else { return }
+            for photo in items {
+                guard !Task.isCancelled else { return }
+                _ = await NativeMediaCache.shared.loadImage(
+                    from: photo.url,
+                    maxPixelSize: photo.kind == "sticker" ? 192 : min(280, maxBubbleWidth) * 2
+                )
+            }
+        }
+    }
+
+    private func navigateToReply(_ targetID: String, unavailable: Bool) {
         guard let threadID = store.selectedThreadID else { return }
         cancelReplyNavigation()
-        latestScrollTask?.cancel()
         scroll.stop()
-        scroll.clearAnchor()
         scroll.phase = .readingHistory
         let navigationID = replyNavigationID
         replyNavigationTask = Task { @MainActor in
@@ -466,7 +444,6 @@ struct MessageListView: View {
                 guard await store.loadOlderPage(for: threadID) else { break }
             }
             guard isCurrent() else { return }
-            scroll.clearAnchor()
             guard !unavailable, store.activeMessages.contains(where: { $0.id == targetID }) else {
                 replyNotice = store.l10n.text("Không thể tìm thấy tin nhắn gốc", "Original message unavailable")
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
@@ -475,10 +452,7 @@ struct MessageListView: View {
             }
             await Task.yield()
             guard isCurrent() else { return }
-            visibleMessageID = nil
-            withAnimation(.easeInOut(duration: 0.25)) {
-                proxy.scrollTo(targetID, anchor: .center)
-            }
+            scroll.onScrollToMessage?(targetID, true)
             do { try await Task.sleep(for: .milliseconds(260)) } catch { return }
             guard isCurrent() else { return }
             withAnimation(.easeOut(duration: 0.18)) { highlightedMessageID = targetID }
@@ -487,24 +461,9 @@ struct MessageListView: View {
             withAnimation(.easeInOut(duration: 0.2)) { highlightedMessageID = nil }
         }
     }
-
-    private func scrollToLatest(using proxy: ScrollViewProxy) {
-        guard scroll.phase != .jumpingToLatest else { return }
-        latestScrollTask?.cancel()
-        let threadID = store.selectedThreadID ?? store.activeHeader?.threadId
-        latestScrollTask = Task { @MainActor in
-            await Task.yield()
-            guard !Task.isCancelled,
-                  isNearLatest,
-                  threadID == (store.selectedThreadID ?? store.activeHeader?.threadId) else { return }
-            scroll.phase = .followingLatest
-            visibleMessageID = nil
-            proxy.scrollTo("chat_bottom", anchor: .bottom)
-        }
-    }
 }
 
-private struct TypingIndicatorBubble: View {
+struct TypingIndicatorBubble: View {
     let avatarURL: String?
     let title: String
     let accent: Color

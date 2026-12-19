@@ -160,7 +160,7 @@ struct CustomScrollView<Content: View>: View {
 }
 
 /// Minimal floating capsule scrollbar thumb without any background track or container.
-private struct CustomScrollbarOverlay: View {
+struct CustomScrollbarOverlay: View {
     @Bindable var model: ScrollMetricsModel
     @State private var dragStartOffset: CGFloat?
     @State private var dragGestureID = UUID()

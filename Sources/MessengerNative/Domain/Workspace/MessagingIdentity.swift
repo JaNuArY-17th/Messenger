@@ -21,6 +21,7 @@ struct MessagingAccountID: Hashable, Codable, Sendable {
 struct WorkspaceConversationID: Hashable, Codable, Sendable {
     let account: MessagingAccountID
     let value: String
+    var storageKey: String { "\(account.provider.rawValue):\(account.value):\(value)" }
 }
 
 struct WorkspaceConversation: Identifiable, Hashable, Sendable {

@@ -161,7 +161,7 @@ extension MessageBubbleView {
     }
 
     func hoverTimestampBox(_ text: String) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
         return Text(text)
             .font(.googleSans(size: 11, weight: .medium))
             .foregroundStyle(
@@ -172,37 +172,10 @@ extension MessageBubbleView {
             .lineLimit(1)
             .padding(.horizontal, 9)
             .frame(maxHeight: .infinity)
-            .background {
-                if liquidGlassEnabled {
-                    shape
-                        .fill(.ultraThinMaterial)
-                        .overlay {
-                            shape.fill(
-                                colorScheme == .dark
-                                    ? Color.black.opacity(0.32)
-                                    : Color.white.opacity(0.45)
-                            )
-                        }
-                } else {
-                    shape.fill(
-                        colorScheme == .dark
-                            ? Color(red: 0.20, green: 0.20, blue: 0.22)
-                            : MessengerSolidPalette.input(for: colorScheme)
-                    )
-                }
-            }
-            .overlay {
-                shape.strokeBorder(
-                    liquidGlassEnabled
-                        ? Color.white.opacity(colorScheme == .dark ? 0.18 : 0.50)
-                        : Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08),
-                    lineWidth: liquidGlassEnabled ? 0.75 : 0.5
-                )
-            }
-            .shadow(
-                color: .black.opacity(liquidGlassEnabled ? (colorScheme == .dark ? 0.26 : 0.10) : 0.08),
-                radius: liquidGlassEnabled ? 6 : 3,
-                y: 1
+            .messengerFloatingPanel(
+                shape,
+                shadowRadius: liquidGlassEnabled ? 6 : 3,
+                shadowY: 1
             )
     }
 }

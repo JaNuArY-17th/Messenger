@@ -32,6 +32,7 @@ type state struct {
 	connection     string
 	authMu         sync.Mutex
 	preloadWake    chan struct{}
+	cloudWake      chan struct{}
 	diagnostics    syncDiagnostics
 	attempt        int64
 	mu             sync.RWMutex
@@ -140,6 +141,7 @@ func (s *state) disconnect() {
 	s.listener = nil
 	s.history = nil
 	s.preloadWake = nil
+	s.cloudWake = nil
 	s.syncStatus = ""
 	s.hydrated.Clear()
 	s.client = nil

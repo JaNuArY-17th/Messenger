@@ -207,8 +207,41 @@ extension InstagramStore {
             threadLoadState = .idle
             return
         }
-        threadLoadState = .loading(threadID: thread.id)
-        Task { await loadMessages(thread.id) }
+        let hasCached = !(messageCache[thread.id] ?? []).isEmpty
+        if hasCached {
+            threadLoadState = .idle
+            historyHasMoreBefore = messageCursors[thread.id] != nil
+            hasMoreCachedHistory = messageCursors[thread.id] != nil
+            Task { await loadMessages(thread.id, refresh: true) }
+        } else {
+            threadLoadState = .loading(threadID: thread.id)
+            Task { await loadMessages(thread.id) }
+        }
+    }
+
+    func setInstagramMessages(_ messages: [Message], for threadID: String) {
+        if messageCache[threadID] == messages {
+            return
+        }
+        messageCache[threadID] = messages
+        let generation = (groupingGenerationByThread[threadID] ?? 0) &+ 1
+        groupingGenerationByThread[threadID] = generation
+        let cache = groupingByThread[threadID] ?? MessageGroupingCache()
+        groupingByThread[threadID] = cache
+        if messages.count <= 250 {
+            cache.replace(with: MessageGrouping.indexByMessageID(for: messages))
+            groupingRevisionByThread[threadID] = (groupingRevisionByThread[threadID] ?? 0) &+ 1
+            return
+        }
+        Task { [weak self] in
+            guard let self, self.groupingGenerationByThread[threadID] == generation else { return }
+            let index = await Task.detached(priority: .utility) {
+                MessageGrouping.indexByMessageID(for: messages)
+            }.value
+            guard self.groupingGenerationByThread[threadID] == generation else { return }
+            cache.replace(with: index)
+            self.groupingRevisionByThread[threadID] = (self.groupingRevisionByThread[threadID] ?? 0) &+ 1
+        }
     }
 
     func loadMessages(_ id: String, refresh: Bool = false) async {
@@ -216,18 +249,23 @@ extension InstagramStore {
         messageLoadSequence[id, default: 0] &+= 1
         let sequence = messageLoadSequence[id]
         do {
-            let page = try await api.messages(id)
+            let page = try await api.messages(id, refresh: refresh)
             guard self.account == account, messageLoadSequence[id] == sequence else { return }
-            let incoming = InstagramMessage.orderedMessages(page.messages)
-            if refresh, let existing = messageCache[id], !existing.isEmpty {
-                let fresh = Array(incoming)
-                let ids = Set(fresh.map(\.id))
-                let oldest = fresh.first?.timestampMs ?? Int64.min
-                messageCache[id] = existing.filter { !ids.contains($0.id) && ($0.timestampMs ?? 0) < oldest } + fresh
-            } else {
-                messageCache[id] = Array(incoming)
+            let existing = messageCache[id] ?? []
+            let combined = await Task.detached(priority: .userInitiated) {
+                let incoming = InstagramMessage.orderedMessages(page.messages)
+                if refresh, !existing.isEmpty {
+                    let ids = Set(incoming.map(\.id))
+                    let oldest = incoming.first?.timestampMs ?? Int64.min
+                    return existing.filter { !ids.contains($0.id) && ($0.timestampMs ?? 0) < oldest } + incoming
+                }
+                return incoming
+            }.value
+            guard self.account == account, messageLoadSequence[id] == sequence else { return }
+            if !refresh {
                 messageCursors[id] = page.hasMore && !page.nextCursor.isEmpty ? page.nextCursor : nil
             }
+            setInstagramMessages(combined, for: id)
             if selectedThreadID == id {
                 threadLoadState = .idle
                 historyHasMoreBefore = messageCursors[id] != nil
@@ -235,8 +273,10 @@ extension InstagramStore {
             }
         } catch {
             if selectedThreadID == id, self.account == account, messageLoadSequence[id] == sequence {
-                threadLoadState = .emptyTimeout(threadID: id)
-                historyLoadNeedsRetry = true
+                if !refresh && (messageCache[id] ?? []).isEmpty {
+                    threadLoadState = .emptyTimeout(threadID: id)
+                    historyLoadNeedsRetry = true
+                }
             }
         }
     }
@@ -259,15 +299,36 @@ extension InstagramStore {
             let page = try await api.messages(threadID, cursor: cursor)
             guard !Task.isCancelled, generation == currentGeneration, selectedThreadID == threadID,
                   olderHistoryRequestID == requestID else { return false }
-            let older = InstagramMessage.orderedMessages(page.messages)
             let existing = messageCache[threadID] ?? []
-            let known = Set(existing.map(\.id))
-            messageCache[threadID] = older.filter { !known.contains($0.id) } + existing
+            let initialGen = groupingGenerationByThread[threadID]
+            let (older, combined) = await Task.detached(priority: .userInitiated) {
+                let mapped = InstagramMessage.orderedMessages(page.messages)
+                let merged = MessageSectionSeam.prepend(mapped, to: existing)
+                return (mapped, merged)
+            }.value
+            guard !Task.isCancelled, generation == currentGeneration, selectedThreadID == threadID,
+                  olderHistoryRequestID == requestID else { return false }
+            let current = messageCache[threadID] ?? []
+            let finalMessages = groupingGenerationByThread[threadID] == initialGen
+                ? combined
+                : MessageSectionSeam.prepend(older, to: current)
+            if let existingFirst = current.first,
+               finalMessages.count == older.count + current.count,
+               let cache = groupingByThread[threadID],
+               let existingFirstGrouping = cache.info(for: existingFirst.id),
+               let updates = MessageGrouping.prependedPageUpdates(older, existing: current, existingFirstGrouping: existingFirstGrouping) {
+                groupingGenerationByThread[threadID] = (groupingGenerationByThread[threadID] ?? 0) &+ 1
+                messageCache[threadID] = finalMessages
+                cache.merge(updates)
+                groupingRevisionByThread[threadID] = (groupingRevisionByThread[threadID] ?? 0) &+ 1
+            } else {
+                setInstagramMessages(finalMessages, for: threadID)
+            }
             messageCursors[threadID] = page.hasMore && !page.nextCursor.isEmpty && page.nextCursor != cursor ? page.nextCursor : nil
             historyHasMoreBefore = messageCursors[threadID] != nil
             hasMoreCachedHistory = historyHasMoreBefore == true
             historyLoadNeedsRetry = false
-            return true
+            return !older.isEmpty
         } catch {
             if !Task.isCancelled, generation == currentGeneration, olderHistoryRequestID == requestID {
                 historyLoadNeedsRetry = true
@@ -285,7 +346,22 @@ extension InstagramStore {
     }
     func indexForVisibleMessage(_ id: String) -> Int? { renderedMessages.firstIndex { $0.id == id } }
     func messageGroupingInfo(for messageID: String) -> MessageGroupInfo {
-        MessageGrouping.indexByMessageID(for: renderedMessages)[messageID]
+        guard let tid = selectedThreadID else {
+            return MessageGroupInfo(position: .single, samePrev: false, sameNext: false, isThreadFinal: true)
+        }
+        _ = groupingRevisionByThread[tid]
+        if let info = groupingByThread[tid]?.info(for: messageID) {
+            return info
+        }
+        // Populate cache lazily if messages were injected directly (e.g. unit tests).
+        let messages = messageCache[tid] ?? []
+        guard !messages.isEmpty else {
+            return MessageGroupInfo(position: .single, samePrev: false, sameNext: false, isThreadFinal: true)
+        }
+        let cache = groupingByThread[tid] ?? MessageGroupingCache()
+        cache.replace(with: MessageGrouping.indexByMessageID(for: messages))
+        groupingByThread[tid] = cache
+        return cache.info(for: messageID)
             ?? MessageGroupInfo(position: .single, samePrev: false, sameNext: false, isThreadFinal: true)
     }
 
@@ -375,6 +451,7 @@ extension InstagramStore {
         eventTask = nil
         account = nil
         threads = []; messageCache = [:]; messageCursors = [:]; groupIDs = []
+        groupingByThread = [:]; groupingRevisionByThread = [:]; groupingGenerationByThread = [:]
         selectedThreadID = nil; activeHeader = nil; profile = nil
         inboxCursor = nil; hasMoreThreads = false; currentDraft = ""; draftThreadIDs = []; drafts = [:]; hasLoadedMoreThreads = false; savedCookies = [:]; pinnedThreadIDs = []
         chatThreads = []; chatCursor = nil; chatHasLoadedMore = false; selectedFolder = .chats

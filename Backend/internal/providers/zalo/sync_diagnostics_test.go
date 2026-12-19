@@ -115,3 +115,24 @@ func TestListenerDetailsOnlyExposeKnownFields(t *testing.T) {
 		t.Fatalf("%s %s", stage, field)
 	}
 }
+
+func TestEvaluatePreloadOutcome(t *testing.T) {
+	if err := evaluatePreloadOutcome(preloadResult{}, 0); err != nil {
+		t.Fatalf("empty valid preload should not fail: %v", err)
+	}
+	partial := preloadResult{
+		Messages: []preloadMessage{{Message: model.TMessage{MsgID: "1"}}},
+		Received: 3,
+		Rejected: 2,
+	}
+	if err := evaluatePreloadOutcome(partial, 0); err != nil {
+		t.Fatalf("partial non-chat rejections should not fail preload: %v", err)
+	}
+	allRejected := preloadResult{Received: 2, Rejected: 2}
+	if err := evaluatePreloadOutcome(allRejected, 0); err == nil {
+		t.Fatal("all rejected preload must report error")
+	}
+	if err := evaluatePreloadOutcome(partial, 1); err == nil {
+		t.Fatal("database save error must report error")
+	}
+}

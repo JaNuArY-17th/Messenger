@@ -1,0 +1,167 @@
+import AppKit
+import Foundation
+
+/// Deterministic, O(1)-cached row height engine for `NativeMessageTableView`.
+/// Eliminates AppKit `usesAutomaticRowHeights` mid-scroll height re-estimation
+/// so 120Hz trackpad momentum is never interrupted by document height drift.
+@MainActor
+final class ChatRowHeightCache {
+    struct Key: Hashable {
+        let messageID: String
+        let textHash: Int
+        let widthBucket: Int
+        let fontSize: Int
+        let fontID: String
+        let isCompact: Bool
+        let hasSectionTimestamp: Bool
+        let showSenderLabel: Bool
+        let topSpacing: Int
+        let isThreadFinal: Bool
+        let reactionCount: Int
+        let attachmentCount: Int
+        let hasReply: Bool
+        let hasPoll: Bool
+        let hasDeliveryOrReceipts: Bool
+    }
+
+    private var cache: [Key: CGFloat] = [:]
+    private let maxEntries = 6000
+
+    func invalidateAll() {
+        cache.removeAll(keepingCapacity: true)
+    }
+
+    func height(for row: ChatTableRow, config: ChatTableRenderConfig) -> CGFloat {
+        switch row {
+        case .historyHeader(let state):
+            return state == .loading ? OlderMessagesSkeletonView.height : 36
+        case .typingIndicator:
+            return 46
+        case .bottomSpacer:
+            return 14
+        case .message(_, let msg, let grouping, let isFirstMessage, _):
+            let showSender = config.isGroup && !msg.isOutgoing && !grouping.samePrev && !msg.senderName.isEmpty
+            let topSpacing: CGFloat = isFirstMessage ? 0 : (grouping.samePrev ? 2 : 10)
+            let hasDeliveryOrReceipts = (msg.isOutgoing && grouping.isThreadFinal && (!(msg.deliveryStatus ?? "").isEmpty || msg.isOptimistic))
+                || !msg.readReceipts.isEmpty
+            let key = Key(
+                messageID: msg.id,
+                textHash: msg.text.hashValue,
+                widthBucket: Int(config.maxBubbleWidth.rounded()),
+                fontSize: Int((config.fontSize * 10).rounded()),
+                fontID: config.fontID,
+                isCompact: config.isCompact,
+                hasSectionTimestamp: !(msg.sectionTimestamp ?? "").isEmpty,
+                showSenderLabel: showSender,
+                topSpacing: Int(topSpacing),
+                isThreadFinal: grouping.isThreadFinal,
+                reactionCount: msg.reactions.count,
+                attachmentCount: msg.attachments.count,
+                hasReply: msg.replyTo != nil,
+                hasPoll: msg.poll != nil,
+                hasDeliveryOrReceipts: hasDeliveryOrReceipts
+            )
+            if let cached = cache[key] {
+                return cached
+            }
+            let measured = Self.measureMessageHeight(
+                msg,
+                showSenderLabel: showSender,
+                topSpacing: topSpacing,
+                hasDeliveryOrReceipts: hasDeliveryOrReceipts,
+                config: config
+            )
+            if cache.count >= maxEntries {
+                cache.removeAll(keepingCapacity: true)
+            }
+            cache[key] = measured
+            return measured
+        }
+    }
+
+    static func measureMessageHeight(
+        _ msg: Message,
+        showSenderLabel: Bool,
+        topSpacing: CGFloat,
+        hasDeliveryOrReceipts: Bool,
+        config: ChatTableRenderConfig
+    ) -> CGFloat {
+        var total: CGFloat = topSpacing
+
+        if let section = msg.sectionTimestamp, !section.isEmpty {
+            total += 34
+        }
+        if showSenderLabel {
+            total += 18
+        }
+        if let reply = msg.replyTo {
+            let replyFont = GoogleSansFont.nsFont(size: 13, weight: .regular)
+            let replyText = reply.snippet.isEmpty ? "Quote unavailable" : reply.snippet
+            let maxReplyW = max(80, config.maxBubbleWidth - 24)
+            let rect = (replyText as NSString).boundingRect(
+                with: CGSize(width: maxReplyW, height: 34),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: replyFont]
+            )
+            // header (15) + spacing (4) + quote padding (14) - bubble overlap (3) = 30
+            total += 30 + min(34, ceil(rect.height))
+        }
+
+        // Attachments
+        var hasLinks = false
+        for att in msg.attachments {
+            switch att.kind {
+            case "image":
+                let maxW = min(280, config.maxBubbleWidth)
+                let ratio = att.aspectRatio.map { max(0.25, CGFloat($0)) }
+                let h = min(280, (ratio == nil ? min(180, maxW) : maxW) / max(0.01, ratio ?? 1.5))
+                total += ceil(h) + 4
+            case "sticker":
+                let ratio = att.aspectRatio.map { max(0.25, CGFloat($0)) } ?? 1.0
+                let h = min(112, max(56, 96 / ratio))
+                total += ceil(h) + 4
+            case "video":
+                total += 184
+            case "audio":
+                total += 56
+            case "link":
+                hasLinks = true
+                total += att.previewURL != nil ? 168 : 74
+            default:
+                total += 54
+            }
+        }
+
+        if let poll = msg.poll {
+            total += 52 + CGFloat(poll.options.count) * 44
+        }
+
+        let trimmed = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let suppressLinkPlaceholder = hasLinks && (trimmed == "..." || trimmed == "…")
+        if !msg.text.isEmpty && msg.poll == nil && !suppressLinkPlaceholder {
+            if msg.isStandaloneBigEmoji {
+                total += 48
+            } else {
+                let hPad: CGFloat = config.isCompact ? 24 : 28
+                let vPad: CGFloat = config.isCompact ? 14 : 18
+                let font = GoogleSansFont.nsFont(size: config.fontSize, weight: .regular)
+                let textWidth = max(44, config.maxBubbleWidth - hPad)
+                let rect = (msg.text as NSString).boundingRect(
+                    with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading],
+                    attributes: [.font: font]
+                )
+                total += max(config.isCompact ? 30 : 34, ceil(rect.height) + vPad)
+            }
+        }
+
+        if !msg.reactions.isEmpty {
+            total += 16
+        }
+        if hasDeliveryOrReceipts {
+            total += 18
+        }
+
+        return max(config.isCompact ? 30 : 34, ceil(total))
+    }
+}

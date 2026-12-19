@@ -9,6 +9,8 @@ struct UnifiedInboxView: View {
     @State private var blocking: WorkspaceConversation?
     @State private var menuConversationID: WorkspaceConversationID?
     @Environment(AppActionMenuController.self) private var actionMenu
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
 
     var body: some View {
         VStack(spacing: 0) {
@@ -16,10 +18,21 @@ struct UnifiedInboxView: View {
                 HStack(alignment: .center, spacing: 8) {
                     Text(store.allInboxTitle)
                         .font(.googleSans(size: 20, weight: .bold))
-                    Spacer()
-                    UnifiedNewChatButton(store: store)
-                    if store.selectedConversationID != nil, let onCollapseChatList {
-                        InboxCollapseButton(action: onCollapseChatList)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
+                    Spacer(minLength: 8)
+                    HStack(spacing: 6) {
+                        InboxSyncButton(
+                            state: store.unifiedRecoveryState,
+                            l10n: store.l10n,
+                            onSync: { store.syncConnectedProviders() },
+                            onReconnectExpired: { store.signOutExpiredProviders() }
+                        )
+                        UnifiedNewChatButton(store: store)
+                        if store.selectedConversationID != nil, let onCollapseChatList {
+                            InboxCollapseButton(action: onCollapseChatList)
+                        }
                     }
                 }
                 HStack(spacing: 7) {
@@ -66,56 +79,25 @@ struct UnifiedInboxView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                CustomScrollView(metrics: scrollMetrics, onUserScrollOffsetChange: { offset, _ in
-                    store.rememberInboxScroll(offset, for: .unified)
-                }) {
-                    LazyVStack(spacing: 6) {
-                        ForEach(store.unifiedConversations) { item in
-                            ZStack(alignment: .trailing) {
-                                Button {
-                                    store.selectConversation(item)
-                                } label: {
-                                    ThreadRowView(
-                                        thread: item.conversation,
-                                        isSelected: store.selectedConversationID == item.id,
-                                        accentColor: store.accentTheme.color,
-                                        isCompact: store.bubbleDensity == .compact,
-                                        tapToOpenText: store.l10n.tapToOpen,
-                                        provider: item.id.account.provider
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                                .contextMenu {
-                                    ForEach(actions(for: item)) { action in
-                                        if action.startsSection { Divider() }
-                                        Button(role: action.destructive ? .destructive : nil) {
-                                            action.action()
-                                        } label: {
-                                            Text(action.title)
-                                        }
-                                    }
-                                }
-                            }
-                            .modifier(UnifiedChatHoverActions(
-                                isSelected: store.selectedConversationID == item.id,
-                                selectionColor: item.id.account.provider.inboxThemeColor,
-                                isMenuOpen: menuConversationID == item.id,
-                                onOpen: { point in showActions(for: item, at: point) }
-                            ))
-                        }
-                        if store.hasMoreUnified && store.unifiedSearch.isEmpty && !store.unifiedUnreadOnly {
-                            Button(store.l10n.text("Tải thêm", "Load more")) { store.loadMoreUnified() }
-                                .buttonStyle(.plain)
-                                .padding(8)
-                        }
-                    }
-                    .padding(.leading, 10)
-                    .padding(.trailing, 17)
-                    .padding(.vertical, 8)
-                }
-                .task {
-                    do { try await Task.sleep(for: .milliseconds(35)) } catch { return }
-                    scrollMetrics.scrollTo(offset: store.inboxScrollOffset(for: .unified) ?? 0)
+                let isCompact = store.bubbleDensity == .compact
+                let rows = buildUnifiedRows(isCompact: isCompact)
+                let config = InboxTableRenderConfig(
+                    routeKey: "unified",
+                    isCompact: isCompact,
+                    colorScheme: colorScheme,
+                    liquidGlassEnabled: liquidGlassEnabled,
+                    accentColor: store.accentTheme.color
+                )
+                let tableActions = makeUnifiedTableActions()
+                NativeInboxTableView(
+                    rows: rows,
+                    config: config,
+                    scrollMetrics: scrollMetrics,
+                    restoredOffset: store.inboxScrollOffset(for: .unified),
+                    actions: tableActions
+                )
+                .overlay(alignment: .trailing) {
+                    CustomScrollbarOverlay(model: scrollMetrics)
                 }
             }
         }
@@ -146,6 +128,71 @@ struct UnifiedInboxView: View {
             Button(store.l10n.cancel, role: .cancel) { blocking = nil }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func makeUnifiedTableActions() -> InboxTableActions {
+        InboxTableActions(
+            onSelectRow: { model in
+                if let item = store.unifiedConversations.first(where: { $0.id.storageKey == model.stableID }) {
+                    store.selectConversation(item)
+                }
+            },
+            onSelectRemoteResult: { _ in },
+            onOpenMenu: { model, point in
+                if let item = store.unifiedConversations.first(where: { $0.id.storageKey == model.stableID }) {
+                    showActions(for: item, at: point)
+                }
+            },
+            onContextMenu: { model in
+                guard let item = store.unifiedConversations.first(where: { $0.id.storageKey == model.stableID }) else { return nil }
+                let menu = NSMenu()
+                for act in actions(for: item) {
+                    if act.startsSection { menu.addItem(.separator()) }
+                    let mi = NSMenuItem(title: act.title, action: #selector(InboxMenuTarget.invoke(_:)), keyEquivalent: "")
+                    mi.representedObject = InboxMenuActionBox(act.action)
+                    mi.target = InboxMenuTarget.shared
+                    menu.addItem(mi)
+                }
+                return menu
+            },
+            onLoadMore: {
+                if store.hasMoreUnified && store.unifiedSearch.isEmpty && !store.unifiedUnreadOnly {
+                    store.loadMoreUnified()
+                }
+            },
+            onScrollOffsetChanged: { offset in
+                store.rememberInboxScroll(offset, for: .unified)
+            }
+        )
+    }
+
+    private func buildUnifiedRows(isCompact: Bool) -> [InboxTableRow] {
+        var rows: [InboxTableRow] = []
+        let list = store.unifiedConversations
+        rows.reserveCapacity(list.count + 1)
+        for item in list {
+            let provider = item.id.account.provider
+            rows.append(.thread(InboxRowModel(
+                stableID: item.id.storageKey,
+                thread: item.conversation,
+                isSelected: store.selectedConversationID == item.id,
+                accentColor: store.accentTheme.color,
+                selectionColor: provider.inboxThemeColor,
+                isCompact: isCompact,
+                tapToOpenText: store.l10n.tapToOpen,
+                hasUncertainSend: false,
+                uncertainSendHelp: "",
+                isPinned: store.isPinned(item),
+                isSelecting: false,
+                isChecked: false,
+                isMenuOpen: menuConversationID == item.id,
+                provider: provider
+            )))
+        }
+        if store.hasMoreUnified && store.unifiedSearch.isEmpty && !store.unifiedUnreadOnly {
+            rows.append(.loadMoreUnifiedButton(store.l10n.text("Tải thêm", "Load more")))
+        }
+        return rows
     }
 
     private func showActions(for item: WorkspaceConversation, at point: CGPoint) {

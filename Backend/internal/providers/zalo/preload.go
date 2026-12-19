@@ -147,6 +147,7 @@ func preload(ctx context.Context, c zcago.API, local map[string]string) (preload
 	q.Set("params", encrypted)
 	q.Set("zpw_ver", strconv.FormatUint(uint64(sc.APIVersion()), 10))
 	q.Set("zpw_type", strconv.FormatUint(uint64(sc.APIType()), 10))
+	q.Set("nretry", "0")
 	base.RawQuery = q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), nil)
 	if err != nil {
@@ -379,8 +380,11 @@ func (s *state) preloadConversations(ctx context.Context, c zcago.API, account s
 					m = model.NewUserMessage(account, item.Message)
 				}
 				inserted, saveErr := s.saveMessage(account, m, item.Group, true)
+				skipped := errors.Is(saveErr, errInvalidMessage) || errors.Is(saveErr, errInvalidThread)
 				s.updateCounts("preload", func(c *messageCounts) {
-					if saveErr != nil {
+					if skipped {
+						c.Rejected++
+					} else if saveErr != nil {
 						c.SaveErrors++
 					} else if inserted {
 						c.Inserted++
@@ -388,16 +392,11 @@ func (s *state) preloadConversations(ctx context.Context, c zcago.API, account s
 						c.Duplicates++
 					}
 				})
-				if saveErr != nil {
+				if saveErr != nil && !skipped {
 					saveErrors++
 				}
 			}
-			switch {
-			case saveErrors > 0 || result.Rejected > 0:
-				err = errors.New("partial preload")
-			case len(result.Messages) == 0:
-				err = errors.New("empty preload unconfirmed")
-			}
+			err = evaluatePreloadOutcome(result, saveErrors)
 		}
 		s.mu.Lock()
 		if err == nil {
@@ -429,6 +428,16 @@ func (s *state) preloadConversations(ctx context.Context, c zcago.API, account s
 			delay = min(delay*2, time.Minute)
 		}
 	}
+}
+
+func evaluatePreloadOutcome(result preloadResult, saveErrors int) error {
+	if saveErrors > 0 {
+		return errors.New("partial preload")
+	}
+	if result.Received > 0 && len(result.Messages) == 0 {
+		return errors.New("partial preload")
+	}
+	return nil
 }
 
 func preloadErrorCategory(err error) string {

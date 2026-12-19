@@ -8,6 +8,9 @@ final class InstagramStore: MessagingSession {
     @ObservationIgnored var inboxCursor: String?
     @ObservationIgnored var messageCursors: [String: String] = [:]
     var messageCache: [String: [Message]] = [:]
+    @ObservationIgnored var groupingByThread: [String: MessageGroupingCache] = [:]
+    var groupingRevisionByThread: [String: Int] = [:]
+    @ObservationIgnored var groupingGenerationByThread: [String: Int] = [:]
     var groupIDs: Set<String> = []
     var account: String?
     @ObservationIgnored var generation = UUID()

@@ -3,45 +3,80 @@ import SwiftUI
 import os
 
 enum MessageHistoryPage {
-    static let size = 40
+    static let size = 60
 }
 
-/// A page is loaded once per visit to the top. Layout changes cannot rearm it.
-struct HistoryScrollGate {
+/// Distance-based continuous prefetch gate that triggers older-page loads ahead
+/// of the top edge (including trackpad momentum) while preventing runaway loops
+/// when the user rests near the top.
+struct HistoryPrefetchController {
     private(set) var armed = true
-    private var consumedGesture: UUID?
+    private var lastTriggerOffset: CGFloat?
 
-    mutating func observe(offset: CGFloat, gesture: UUID, upward: Bool, canLoad: Bool) -> Bool {
-        guard canLoad else { return false }
-        if offset > 1 { armed = true }
-        guard armed, consumedGesture != gesture, upward, offset <= 1 else { return false }
-        armed = false
-        consumedGesture = gesture
-        return true
+    static func threshold(visibleHeight: CGFloat) -> CGFloat {
+        max(450, visibleHeight * 1.25)
     }
 
-    mutating func consume() { armed = false }
+    mutating func observe(
+        offset: CGFloat,
+        visibleHeight: CGFloat,
+        upward: Bool,
+        canLoad: Bool
+    ) -> Bool {
+        guard canLoad else { return false }
+        let limit = Self.threshold(visibleHeight: visibleHeight)
+        if offset > limit {
+            armed = true
+            lastTriggerOffset = nil
+            return false
+        }
+        guard upward || offset <= 2 else { return false }
+        if armed {
+            armed = false
+            lastTriggerOffset = offset
+            return true
+        }
+        if offset <= 2 {
+            if let last = lastTriggerOffset, last <= 2 {
+                return false
+            }
+            lastTriggerOffset = offset
+            return true
+        }
+        if let last = lastTriggerOffset, last - offset >= 48 {
+            lastTriggerOffset = offset
+            return true
+        }
+        return false
+    }
+
+    mutating func didFinishLoad(didPrepend: Bool, currentOffset: CGFloat, visibleHeight: CGFloat) {
+        let limit = Self.threshold(visibleHeight: visibleHeight)
+        if currentOffset > limit {
+            armed = true
+            lastTriggerOffset = nil
+        } else {
+            armed = false
+            lastTriggerOffset = didPrepend ? currentOffset : min(currentOffset, lastTriggerOffset ?? currentOffset)
+        }
+    }
+
+    mutating func consume(at offset: CGFloat) {
+        armed = false
+        lastTriggerOffset = offset
+    }
+
+    mutating func reset() {
+        armed = true
+        lastTriggerOffset = nil
+    }
 }
 
-struct HistoryRowAnchor {
-    let id: String
-    private(set) var y: CGFloat
-    private var scrollOffset: CGFloat
-
-    init(id: String, y: CGFloat, scrollOffset: CGFloat) {
-        self.id = id
-        self.y = y
-        self.scrollOffset = scrollOffset
-    }
-
-    mutating func userScrolled(to offset: CGFloat) {
-        y -= offset - scrollOffset
-        scrollOffset = offset
-    }
-
-    mutating func didCorrectScroll(to offset: CGFloat) { scrollOffset = offset }
-
-    func correction(for frame: CGRect) -> CGFloat { frame.minY - y }
+/// Lightweight observable model passed into NSTableView cells so toggling
+/// scroll motion suppresses hover toolbars without reloading table rows.
+@MainActor @Observable
+final class ChatMotionModel {
+    var isMoving = false
 }
 
 @MainActor @Observable
@@ -50,22 +85,31 @@ final class ChatScrollCoordinator: NSObject {
     var phase = Phase.openingThread
     var following: Bool { phase != .readingHistory && phase != .loadingOlder }
     var unread = 0
-    var moving = false
+    var isNearBottomForRead = true
+    var isUpwardScrollLocked = false
+    var isSettlingPrepend = false
+    var shouldGateUpwardScroll: Bool { phase == .loadingOlder || isSettlingPrepend }
+    var moving = false {
+        didSet {
+            if motion.isMoving != moving {
+                motion.isMoving = moving
+            }
+        }
+    }
+    let motion = ChatMotionModel()
     let metrics = ScrollMetricsModel()
+
+    @ObservationIgnored var onScrollToBottom: ((Bool) -> Void)?
+    @ObservationIgnored var onScrollToMessage: ((String, Bool) -> Void)?
     @ObservationIgnored private var link: CADisplayLink?
     @ObservationIgnored private var start = 0.0
     @ObservationIgnored private var duration = 0.0
     @ObservationIgnored private var origin: CGFloat = 0
-    @ObservationIgnored private var idle: Task<Void,Never>?
+    @ObservationIgnored private var idle: Task<Void, Never>?
     @ObservationIgnored private var lastOffset = CGFloat.infinity
-    @ObservationIgnored private var historyGate = HistoryScrollGate()
-    @ObservationIgnored private var rowFrames: [String: CGRect] = [:]
-    @ObservationIgnored private var anchors: [String: HistoryRowAnchor] = [:]
-    @ObservationIgnored private var anchoring = false
-    @ObservationIgnored private var anchorDocumentHeight: CGFloat?
-    @ObservationIgnored private var correctionScheduled = false
+    @ObservationIgnored private var prefetch = HistoryPrefetchController()
     @ObservationIgnored private var historyTask: Task<Void, Never>?
-    @ObservationIgnored private var anchorRelease: Task<Void, Never>?
+    @ObservationIgnored private var settleFallbackTask: Task<Void, Never>?
 
     static func seconds(pages: CGFloat) -> Double {
         pages < 1 ? 0.18 : pages < 3 ? 0.24 : pages < 8 ? 0.30 : 0.36
@@ -75,12 +119,22 @@ final class ChatScrollCoordinator: NSObject {
         stop()
         historyTask?.cancel()
         historyTask = nil
-        clearAnchor()
-        rowFrames.removeAll()
-        historyGate = HistoryScrollGate()
+        settleFallbackTask?.cancel()
+        settleFallbackTask = nil
+        prefetch.reset()
         lastOffset = .infinity
         phase = .openingThread
         unread = 0
+        isNearBottomForRead = true
+        isUpwardScrollLocked = false
+        isSettlingPrepend = false
+    }
+
+    func finishPrependSettlement() {
+        settleFallbackTask?.cancel()
+        settleFallbackTask = nil
+        isSettlingPrepend = false
+        isUpwardScrollLocked = false
     }
 
     func stop() {
@@ -90,131 +144,128 @@ final class ChatScrollCoordinator: NSObject {
         moving = false
     }
 
-    func userScroll(_ offset: CGFloat, _ maximum: CGFloat, store: WorkspaceStore) {
-        let upward = offset < lastOffset || offset <= 1
-        lastOffset = offset
-        if link != nil { stop() }
-        idle?.cancel()
-        for id in Array(anchors.keys) { anchors[id]?.userScrolled(to: offset) }
-        moving = true
-        idle = Task {
-            try? await Task.sleep(for: .milliseconds(130))
-            if !Task.isCancelled { moving = false }
-        }
-        if maximum - offset > 110 || (upward && offset <= 1) {
-            if following { store.readHistory() }
-            phase = .readingHistory
-        } else if maximum - offset < 50 && !upward && !following {
-            jump(store, animated: false)
+    func updateReadProximity(offset: CGFloat, maximum: CGFloat, visibleHeight: CGFloat) {
+        let near = visibleHeight > 0 && (maximum - offset) <= 48
+        if isNearBottomForRead != near {
+            isNearBottomForRead = near
         }
     }
 
-    func historyScrollIntent(offset: CGFloat, gesture: UUID, upward: Bool, store: WorkspaceStore) {
-        let canLoad = historyTask == nil && !store.isLoadingOlderMessages && !store.historyReachedBeginning && !store.historyLoadNeedsRetry
-        if historyGate.observe(offset: offset, gesture: gesture, upward: upward, canLoad: canLoad) { load(store) }
+    func userScroll(_ offset: CGFloat, _ maximum: CGFloat, store: WorkspaceStore) {
+        handleScroll(
+            offset: offset,
+            maximum: maximum,
+            visibleHeight: metrics.visibleHeight,
+            userInitiated: true,
+            store: store
+        )
+    }
+
+    func handleScroll(
+        offset: CGFloat,
+        maximum: CGFloat,
+        visibleHeight: CGFloat,
+        userInitiated: Bool,
+        store: WorkspaceStore
+    ) {
+        updateReadProximity(offset: offset, maximum: maximum, visibleHeight: visibleHeight)
+        let upward = offset < lastOffset - 0.5 || offset <= 1
+        lastOffset = offset
+
+        if userInitiated {
+            if link != nil { stop() }
+            idle?.cancel()
+            moving = true
+            idle = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(130))
+                if !Task.isCancelled { self?.moving = false }
+            }
+            if maximum - offset > 110 || (upward && offset <= 1) {
+                if following { store.readHistory() }
+                if phase != .loadingOlder {
+                    phase = .readingHistory
+                }
+            } else if maximum - offset < 50 && !upward && !following {
+                jump(store, animated: false)
+                return
+            }
+        }
+
+        guard phase == .readingHistory || (userInitiated && upward) else { return }
+        let canLoad = historyTask == nil
+            && !store.isLoadingOlderMessages
+            && !store.historyReachedBeginning
+            && !store.historyLoadNeedsRetry
+        if prefetch.observe(offset: offset, visibleHeight: visibleHeight, upward: upward, canLoad: canLoad) {
+            load(store)
+        }
+    }
+
+    func handleTopEdgeWheel(offset: CGFloat, upward: Bool, store: WorkspaceStore) {
+        guard upward, offset <= 2 else { return }
+        let canLoad = historyTask == nil
+            && !store.isLoadingOlderMessages
+            && !store.historyReachedBeginning
+            && !store.historyLoadNeedsRetry
+        guard canLoad else { return }
+        prefetch.reset()
+        if prefetch.observe(offset: offset, visibleHeight: metrics.visibleHeight, upward: true, canLoad: true) {
+            load(store)
+        }
     }
 
     func load(_ store: WorkspaceStore, retry: Bool = false) {
         guard !store.isLoadingOlderMessages, !store.historyReachedBeginning,
               retry || !store.historyLoadNeedsRetry,
               historyTask == nil, let threadID = store.selectedThreadID else { return }
-        historyGate.consume()
+        prefetch.consume(at: metrics.scrollOffset)
         if following { stop() }
         phase = .loadingOlder
-        captureAnchor()
         historyTask = Task { @MainActor [weak self] in
-            _ = await store.loadOlderPage(for: threadID)
+            let didPrepend = await store.loadOlderPage(for: threadID)
             guard !Task.isCancelled, let self else { return }
             self.historyTask = nil
             if self.phase == .loadingOlder { self.phase = .readingHistory }
-            self.anchorRelease = Task { @MainActor [weak self] in
-                do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
-                self?.clearAnchor()
+            self.prefetch.didFinishLoad(
+                didPrepend: didPrepend,
+                currentOffset: self.metrics.scrollOffset,
+                visibleHeight: self.metrics.visibleHeight
+            )
+            if didPrepend {
+                self.isSettlingPrepend = true
+                self.settleFallbackTask?.cancel()
+                self.settleFallbackTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(180))
+                    guard !Task.isCancelled else { return }
+                    self?.finishPrependSettlement()
+                }
+            } else {
+                self.finishPrependSettlement()
             }
         }
-    }
-
-    func rowFrameChanged(_ id: String, frame: CGRect) {
-        rowFrames[id] = frame
-        guard anchoring else { return }
-        if anchors.isEmpty { captureVisibleRows() }
-        guard anchors[id] != nil, !correctionScheduled else { return }
-        correctionScheduled = true
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.correctionScheduled = false
-            guard self.anchoring,
-                  let anchor = self.anchors.values.filter({ candidate in
-                      guard let frame = self.rowFrames[candidate.id] else { return false }
-                      return frame.maxY > 0 && frame.minY < self.metrics.visibleHeight
-                  }).min(by: { $0.y < $1.y }),
-                  let frame = self.rowFrames[anchor.id] else { return }
-            let delta = anchor.correction(for: frame)
-            if abs(delta) > 1 {
-                self.metrics.adjustScroll(by: delta)
-                self.updateAnchorScrollOffsets()
-            }
-        }
-    }
-
-    func rowDisappeared(_ id: String) {
-        rowFrames.removeValue(forKey: id)
-    }
-
-    private func captureAnchor() {
-        anchorRelease?.cancel()
-        anchorRelease = nil
-        anchoring = true
-        anchorDocumentHeight = metrics.scrollView?.documentView?.bounds.height
-        metrics.onDocumentHeightChange = { [weak self] height in
-            self?.documentHeightChanged(height)
-        }
-        anchors.removeAll()
-        captureVisibleRows()
-    }
-
-    private func documentHeightChanged(_ height: CGFloat) {
-        guard anchoring, let oldHeight = anchorDocumentHeight else { return }
-        let delta = height - oldHeight
-        guard abs(delta) > 1 else { return }
-        anchorDocumentHeight = height
-        metrics.adjustScroll(by: delta)
-        updateAnchorScrollOffsets()
-    }
-
-    private func captureVisibleRows() {
-        for (id, frame) in rowFrames where frame.maxY > 0 && frame.minY < metrics.visibleHeight {
-            anchors[id] = HistoryRowAnchor(id: id, y: frame.minY, scrollOffset: metrics.scrollOffset)
-        }
-    }
-
-    private func updateAnchorScrollOffsets() {
-        for id in Array(anchors.keys) { anchors[id]?.didCorrectScroll(to: metrics.scrollOffset) }
-    }
-
-    func clearAnchor() {
-        anchorRelease?.cancel()
-        anchorRelease = nil
-        anchoring = false
-        anchors.removeAll()
-        anchorDocumentHeight = nil
-        metrics.onDocumentHeightChange = nil
     }
 
     func jump(_ store: WorkspaceStore, animated: Bool = true) {
         guard phase != .jumpingToLatest else { return }
         stop()
-        clearAnchor()
+        finishPrependSettlement()
         phase = .jumpingToLatest
         unread = 0
         store.jumpToLatest()
         guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               let view = metrics.scrollView, metrics.visibleHeight > 0 else {
             metrics.scrollTo(offset: metrics.maxOffset)
-            phase = .settling
+            onScrollToBottom?(false)
+            phase = .followingLatest
+            updateReadProximity(offset: metrics.maxOffset, maximum: metrics.maxOffset, visibleHeight: metrics.visibleHeight)
             return
         }
         let distance = metrics.maxOffset - metrics.scrollOffset
+        if distance <= 2 {
+            phase = .followingLatest
+            updateReadProximity(offset: metrics.maxOffset, maximum: metrics.maxOffset, visibleHeight: metrics.visibleHeight)
+            return
+        }
         duration = Self.seconds(pages: distance / metrics.visibleHeight)
         origin = max(metrics.scrollOffset, metrics.maxOffset - 3 * metrics.visibleHeight)
         start = CACurrentMediaTime()
@@ -226,10 +277,13 @@ final class ChatScrollCoordinator: NSObject {
 
     @objc private func frame() {
         let t = min(1, (CACurrentMediaTime() - start) / duration)
-        metrics.scrollTo(offset: origin + (metrics.maxOffset - origin) * (1 - pow(1 - t, 3)))
+        let target = origin + (metrics.maxOffset - origin) * (1 - pow(1 - t, 3))
+        metrics.scrollTo(offset: target)
         if t >= 1 {
             stop()
-            phase = .settling
+            phase = .followingLatest
+            onScrollToBottom?(false)
+            updateReadProximity(offset: metrics.maxOffset, maximum: metrics.maxOffset, visibleHeight: metrics.visibleHeight)
         }
     }
 }

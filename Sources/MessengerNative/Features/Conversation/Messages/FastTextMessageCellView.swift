@@ -1,0 +1,479 @@
+import AppKit
+import SwiftUI
+
+private final class FlippedBubbleView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+/// Pure AppKit/CALayer cell for standard text messages (~85% of chat rows).
+/// Reuses lightweight AppKit subviews with direct frame layout (~0.08ms/reuse)
+/// instead of SwiftUI `NSHostingView` (~3-5ms/reuse) to sustain locked 120fps scrolling.
+@MainActor
+final class FastTextMessageCellView: NSTableCellView {
+    override var isFlipped: Bool { true }
+
+    struct BubbleCornerRadii: Equatable {
+        let topLeft: CGFloat
+        let topRight: CGFloat
+        let bottomLeft: CGFloat
+        let bottomRight: CGFloat
+    }
+
+    static func bubbleCornerRadii(
+        isOutgoing: Bool,
+        position: BubbleGroupPosition,
+        fullRadius: CGFloat,
+        bounds: CGRect
+    ) -> BubbleCornerRadii {
+        let full = min(fullRadius, bounds.height * 0.5, bounds.width * 0.5)
+        let tight = min(CGFloat(4), full)
+        if isOutgoing {
+            switch position {
+            case .single: return BubbleCornerRadii(topLeft: full, topRight: full, bottomLeft: full, bottomRight: full)
+            case .top: return BubbleCornerRadii(topLeft: full, topRight: full, bottomLeft: full, bottomRight: tight)
+            case .middle: return BubbleCornerRadii(topLeft: full, topRight: tight, bottomLeft: full, bottomRight: tight)
+            case .bottom: return BubbleCornerRadii(topLeft: full, topRight: tight, bottomLeft: full, bottomRight: full)
+            }
+        } else {
+            switch position {
+            case .single: return BubbleCornerRadii(topLeft: full, topRight: full, bottomLeft: full, bottomRight: full)
+            case .top: return BubbleCornerRadii(topLeft: full, topRight: full, bottomLeft: tight, bottomRight: full)
+            case .middle: return BubbleCornerRadii(topLeft: tight, topRight: full, bottomLeft: tight, bottomRight: full)
+            case .bottom: return BubbleCornerRadii(topLeft: tight, topRight: full, bottomLeft: full, bottomRight: full)
+            }
+        }
+    }
+
+    static func canRender(_ message: Message) -> Bool {
+        !message.text.isEmpty
+            && message.attachments.isEmpty
+            && message.poll == nil
+            && message.replyTo == nil
+            && !message.isStandaloneBigEmoji
+            && !message.id.hasPrefix("failed_")
+            && !message.id.hasPrefix("uncertain_")
+            && message.readReceipts.isEmpty
+    }
+
+    private let sectionLabel = NSTextField(labelWithString: "")
+    private let senderLabel = NSTextField(labelWithString: "")
+    private let avatarView = NSImageView()
+    private let bubbleContainer = FlippedBubbleView()
+    private let bubbleMaskLayer = CAShapeLayer()
+    private let bubbleGradientLayer = CAGradientLayer()
+    private let messageLabel = NSTextField(wrappingLabelWithString: "")
+    private let reactionButton = NSButton(title: "", target: nil, action: nil)
+    private let statusLabel = NSTextField(labelWithString: "")
+
+    private var currentMessage: Message?
+    private var currentGrouping: MessageGroupInfo?
+    private var currentIsFirst = false
+    private var currentIsHighlighted = false
+    private var currentConfig: ChatTableRenderConfig?
+    private var currentActions: ChatTableActions?
+    private var avatarTask: Task<Void, Never>?
+    private var lastAvatarURL: String?
+
+    init(identifier: NSUserInterfaceItemIdentifier) {
+        super.init(frame: .zero)
+        self.identifier = identifier
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+
+        sectionLabel.alignment = .center
+        sectionLabel.textColor = .secondaryLabelColor
+        sectionLabel.lineBreakMode = .byTruncatingTail
+        sectionLabel.maximumNumberOfLines = 1
+        addSubview(sectionLabel)
+
+        senderLabel.alignment = .left
+        senderLabel.textColor = .secondaryLabelColor
+        senderLabel.lineBreakMode = .byTruncatingTail
+        senderLabel.maximumNumberOfLines = 1
+        addSubview(senderLabel)
+
+        avatarView.wantsLayer = true
+        avatarView.imageScaling = .scaleProportionallyUpOrDown
+        avatarView.layer?.cornerRadius = 13
+        avatarView.layer?.masksToBounds = true
+        avatarView.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
+        addSubview(avatarView)
+
+        bubbleContainer.wantsLayer = true
+        bubbleContainer.layer?.masksToBounds = true
+        bubbleGradientLayer.startPoint = CGPoint(x: 0.5, y: 0)
+        bubbleGradientLayer.endPoint = CGPoint(x: 0.5, y: 1)
+        bubbleContainer.layer?.addSublayer(bubbleGradientLayer)
+        bubbleContainer.layer?.mask = bubbleMaskLayer
+        addSubview(bubbleContainer)
+
+        messageLabel.isEditable = false
+        messageLabel.isSelectable = true
+        messageLabel.isBordered = false
+        messageLabel.drawsBackground = false
+        messageLabel.lineBreakMode = .byWordWrapping
+        messageLabel.usesSingleLineMode = false
+        messageLabel.maximumNumberOfLines = 0
+        messageLabel.allowsEditingTextAttributes = false
+        bubbleContainer.addSubview(messageLabel)
+
+        reactionButton.isBordered = false
+        reactionButton.wantsLayer = true
+        reactionButton.layer?.cornerRadius = 10
+        reactionButton.layer?.masksToBounds = true
+        reactionButton.target = self
+        reactionButton.action = #selector(handleReactionTap)
+        addSubview(reactionButton)
+
+        statusLabel.alignment = .right
+        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.maximumNumberOfLines = 1
+        addSubview(statusLabel)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        avatarTask?.cancel()
+        avatarTask = nil
+    }
+
+    func configure(
+        message: Message,
+        grouping: MessageGroupInfo,
+        isFirstMessage: Bool,
+        isHighlighted: Bool,
+        config: ChatTableRenderConfig,
+        actions: ChatTableActions
+    ) {
+        currentMessage = message
+        currentGrouping = grouping
+        currentIsFirst = isFirstMessage
+        currentIsHighlighted = isHighlighted
+        currentConfig = config
+        currentActions = actions
+
+        if let section = message.sectionTimestamp, !section.isEmpty {
+            sectionLabel.isHidden = false
+            sectionLabel.stringValue = section
+            sectionLabel.font = GoogleSansFont.nsFont(size: 11.5, weight: .medium)
+        } else {
+            sectionLabel.isHidden = true
+        }
+
+        let showSender = config.isGroup && !message.isOutgoing && !grouping.samePrev && !message.senderName.isEmpty
+        if showSender {
+            senderLabel.isHidden = false
+            senderLabel.stringValue = message.senderName
+            senderLabel.font = GoogleSansFont.nsFont(size: 11, weight: .medium)
+        } else {
+            senderLabel.isHidden = true
+        }
+
+        let showAvatar = !message.isOutgoing && (grouping.position == .single || grouping.position == .bottom)
+        avatarView.isHidden = !showAvatar
+        if showAvatar {
+            let url = message.senderAvatarURL ?? config.headerAvatarURL
+            loadAvatarIfNeeded(urlString: url)
+        } else {
+            avatarTask?.cancel()
+            avatarTask = nil
+        }
+
+        let font = GoogleSansFont.nsFont(size: config.fontSize, weight: .regular)
+        messageLabel.font = font
+        messageLabel.stringValue = message.text
+
+        let isDark = config.colorScheme == .dark
+        if message.isOutgoing {
+            let textColor = config.themeOutgoingText.map { NSColor($0) } ?? NSColor.white
+            messageLabel.textColor = textColor
+            if config.themeGradient.count >= 2 {
+                bubbleGradientLayer.isHidden = false
+                bubbleGradientLayer.colors = config.themeGradient.map { NSColor($0).cgColor }
+                bubbleContainer.layer?.backgroundColor = NSColor.clear.cgColor
+            } else {
+                bubbleGradientLayer.isHidden = true
+                bubbleContainer.layer?.backgroundColor = NSColor(config.accentColor).cgColor
+            }
+        } else {
+            let textColor = config.themeIncomingText.map { NSColor($0) } ?? NSColor.labelColor
+            messageLabel.textColor = textColor
+            bubbleGradientLayer.isHidden = true
+            if let incoming = config.themeIncoming {
+                bubbleContainer.layer?.backgroundColor = NSColor(incoming).cgColor
+            } else {
+                bubbleContainer.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.14 : 0.08).cgColor
+            }
+        }
+        bubbleContainer.alphaValue = message.isOptimistic ? 0.7 : 1.0
+        if isHighlighted {
+            bubbleContainer.layer?.borderWidth = 2
+            bubbleContainer.layer?.borderColor = NSColor(config.accentColor).cgColor
+        } else {
+            bubbleContainer.layer?.borderWidth = 0
+            bubbleContainer.layer?.borderColor = nil
+        }
+
+        if !message.reactions.isEmpty {
+            reactionButton.isHidden = false
+            let summary = message.reactions.prefix(3).map { r in
+                r.count > 1 ? "\(r.emoji)\(r.count)" : r.emoji
+            }.joined(separator: " ")
+            reactionButton.title = " \(summary) "
+            reactionButton.font = NSFont.systemFont(ofSize: 11.5)
+            reactionButton.layer?.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(isDark ? 0.9 : 0.95).cgColor
+            reactionButton.layer?.borderWidth = 0.5
+            reactionButton.layer?.borderColor = NSColor.separatorColor.cgColor
+        } else {
+            reactionButton.isHidden = true
+        }
+
+        if let statusText = DeliveryStatusPresentation.text(
+            raw: message.deliveryStatus,
+            isOptimistic: message.isOptimistic,
+            isOutgoing: message.isOutgoing,
+            isThreadFinal: grouping.isThreadFinal,
+            hasReadReceipts: !message.readReceipts.isEmpty,
+            l10n: actions.l10n
+        ) {
+            statusLabel.isHidden = false
+            statusLabel.stringValue = statusText
+            statusLabel.font = GoogleSansFont.nsFont(size: 10.5, weight: .regular)
+        } else {
+            statusLabel.isHidden = true
+        }
+
+        needsLayout = true
+    }
+
+    private func loadAvatarIfNeeded(urlString: String?) {
+        guard let urlString, !urlString.isEmpty else {
+            lastAvatarURL = nil
+            avatarView.image = nil
+            return
+        }
+        if let cached = NativeMediaCache.shared.cachedImage(for: urlString, maxPixelSize: 52) {
+            lastAvatarURL = urlString
+            avatarView.image = cached
+            avatarTask?.cancel()
+            avatarTask = nil
+            return
+        }
+        if lastAvatarURL == urlString && avatarTask != nil {
+            return
+        }
+        lastAvatarURL = urlString
+        avatarView.image = nil
+        avatarTask?.cancel()
+        avatarTask = Task { @MainActor [weak self] in
+            let loaded = await NativeMediaCache.shared.loadImage(from: urlString, maxPixelSize: 52)
+            guard !Task.isCancelled, let self, self.lastAvatarURL == urlString else { return }
+            self.avatarView.image = loaded
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        guard let message = currentMessage,
+              let grouping = currentGrouping,
+              let config = currentConfig else { return }
+
+        let width = bounds.width
+        guard width > 40 else { return }
+        let sideInset: CGFloat = 16
+        let topSpacing: CGFloat = currentIsFirst ? 0 : (grouping.samePrev ? 2 : 10)
+        var y = topSpacing
+
+        if !sectionLabel.isHidden {
+            sectionLabel.frame = CGRect(x: sideInset, y: y + 9, width: width - sideInset * 2, height: 16)
+            y += 34
+        }
+
+        let avatarSlotWidth: CGFloat = message.isOutgoing ? 0 : 34 // 26 avatar + 8 spacing
+
+        if !senderLabel.isHidden {
+            senderLabel.frame = CGRect(
+                x: sideInset + avatarSlotWidth + 4,
+                y: y,
+                width: max(40, width - sideInset * 2 - avatarSlotWidth - 4),
+                height: 15
+            )
+            y += 18
+        }
+
+        let hPad: CGFloat = config.isCompact ? 12 : 14
+        let vPad: CGFloat = config.isCompact ? 7 : 9
+        let maxTextW = max(44, config.maxBubbleWidth - hPad * 2)
+        messageLabel.preferredMaxLayoutWidth = maxTextW
+        let fitted = messageLabel.sizeThatFits(NSSize(width: maxTextW, height: .greatestFiniteMagnitude))
+        let textW = min(maxTextW, ceil(fitted.width))
+        let font = messageLabel.font ?? GoogleSansFont.nsFont(size: config.fontSize, weight: .regular)
+        let measuredH = ceil((message.text as NSString).boundingRect(
+            with: CGSize(width: maxTextW, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]
+        ).height)
+        let textH = min(ceil(fitted.height), measuredH)
+        let bubbleW = max(36, textW + hPad * 2)
+        let bubbleH = max(config.isCompact ? 30 : 34, textH + vPad * 2)
+
+        let bubbleX: CGFloat = message.isOutgoing
+            ? max(sideInset, width - sideInset - bubbleW)
+            : (sideInset + avatarSlotWidth)
+
+        bubbleContainer.frame = CGRect(x: bubbleX, y: y, width: bubbleW, height: bubbleH)
+        messageLabel.frame = CGRect(x: hPad, y: (bubbleH - textH) * 0.5, width: textW, height: textH)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bubbleGradientLayer.frame = bubbleContainer.bounds
+        bubbleMaskLayer.frame = bubbleContainer.bounds
+        bubbleMaskLayer.path = makeBubblePath(
+            bounds: bubbleContainer.bounds,
+            isOutgoing: message.isOutgoing,
+            position: grouping.position,
+            fullRadius: max(config.cornerRadius, 18)
+        )
+        CATransaction.commit()
+
+        if !avatarView.isHidden {
+            avatarView.frame = CGRect(x: sideInset, y: y + bubbleH - 26, width: 26, height: 26)
+        }
+
+        y += bubbleH
+
+        if !reactionButton.isHidden {
+            reactionButton.sizeToFit()
+            let rW = max(28, reactionButton.frame.width + 6)
+            let rX = message.isOutgoing ? (bubbleX + bubbleW - rW - 4) : (bubbleX + 4)
+            reactionButton.frame = CGRect(x: rX, y: y - 4, width: rW, height: 20)
+            y += 20
+        }
+
+        if !statusLabel.isHidden {
+            statusLabel.frame = CGRect(x: sideInset, y: y + 2, width: width - sideInset * 2, height: 14)
+        }
+    }
+
+    private func makeBubblePath(
+        bounds: CGRect,
+        isOutgoing: Bool,
+        position: BubbleGroupPosition,
+        fullRadius: CGFloat
+    ) -> CGPath {
+        let radii = Self.bubbleCornerRadii(
+            isOutgoing: isOutgoing,
+            position: position,
+            fullRadius: fullRadius,
+            bounds: bounds
+        )
+        let tl = radii.topLeft
+        let tr = radii.topRight
+        let bl = radii.bottomLeft
+        let br = radii.bottomRight
+
+        let path = CGMutablePath()
+        let minX = bounds.minX, maxX = bounds.maxX, minY = bounds.minY, maxY = bounds.maxY
+        path.move(to: CGPoint(x: minX + tl, y: minY))
+        path.addLine(to: CGPoint(x: maxX - tr, y: minY))
+        path.addArc(tangent1End: CGPoint(x: maxX, y: minY), tangent2End: CGPoint(x: maxX, y: minY + tr), radius: tr)
+        path.addLine(to: CGPoint(x: maxX, y: maxY - br))
+        path.addArc(tangent1End: CGPoint(x: maxX, y: maxY), tangent2End: CGPoint(x: maxX - br, y: maxY), radius: br)
+        path.addLine(to: CGPoint(x: minX + bl, y: maxY))
+        path.addArc(tangent1End: CGPoint(x: minX, y: maxY), tangent2End: CGPoint(x: minX, y: maxY - bl), radius: bl)
+        path.addLine(to: CGPoint(x: minX, y: minY + tl))
+        path.addArc(tangent1End: CGPoint(x: minX, y: minY), tangent2End: CGPoint(x: minX + tl, y: minY), radius: tl)
+        path.closeSubpath()
+        return path
+    }
+
+    var bubbleFrameInCell: CGRect {
+        bubbleContainer.frame
+    }
+
+    // MARK: - Native Context Menu & Actions
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let msg = currentMessage, let actions = currentActions, let config = currentConfig else { return nil }
+        let menu = NSMenu()
+        let copyItem = NSMenuItem(title: actions.l10n.text("Sao chép", "Copy"), action: #selector(handleCopy), keyEquivalent: "")
+        copyItem.target = self
+        menu.addItem(copyItem)
+
+        if config.capabilities.contains(.replies) {
+            let replyItem = NSMenuItem(title: actions.l10n.text("Trả lời", "Reply"), action: #selector(handleReply), keyEquivalent: "")
+            replyItem.target = self
+            menu.addItem(replyItem)
+        }
+        if config.capabilities.contains(.reactions) {
+            let reactMenu = NSMenu()
+            for emoji in ["❤️", "😆", "😮", "😢", "😠", "👍"] {
+                let item = NSMenuItem(title: emoji, action: #selector(handleQuickReact(_:)), keyEquivalent: "")
+                item.representedObject = emoji
+                item.target = self
+                reactMenu.addItem(item)
+            }
+            let reactRoot = NSMenuItem(title: actions.l10n.text("Thả cảm xúc", "React"), action: nil, keyEquivalent: "")
+            reactRoot.submenu = reactMenu
+            menu.addItem(reactRoot)
+        }
+        if config.capabilities.contains(.forwarding) && msg.canForward {
+            let forwardItem = NSMenuItem(title: actions.l10n.text("Chuyển tiếp", "Forward"), action: #selector(handleForward), keyEquivalent: "")
+            forwardItem.target = self
+            menu.addItem(forwardItem)
+        }
+        if config.capabilities.contains(.editing) && msg.isOutgoing {
+            let editItem = NSMenuItem(title: actions.l10n.text("Chỉnh sửa", "Edit"), action: #selector(handleEdit), keyEquivalent: "")
+            editItem.target = self
+            menu.addItem(editItem)
+        }
+        if config.capabilities.contains(.unsending) && msg.isOutgoing {
+            menu.addItem(.separator())
+            let unsendItem = NSMenuItem(title: actions.l10n.unsend, action: #selector(handleUnsend), keyEquivalent: "")
+            unsendItem.target = self
+            menu.addItem(unsendItem)
+        }
+        return menu
+    }
+
+    @objc private func handleCopy() {
+        guard let text = currentMessage?.text else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    @objc private func handleReply() {
+        guard let msg = currentMessage else { return }
+        currentActions?.onReply(msg)
+    }
+
+    @objc private func handleQuickReact(_ sender: NSMenuItem) {
+        guard let msg = currentMessage, let emoji = sender.representedObject as? String else { return }
+        currentActions?.onReact(msg, emoji)
+    }
+
+    @objc private func handleForward() {
+        guard let msg = currentMessage else { return }
+        currentActions?.onForward(msg)
+    }
+
+    @objc private func handleEdit() {
+        guard let msg = currentMessage else { return }
+        currentActions?.onEdit(msg)
+    }
+
+    @objc private func handleUnsend() {
+        guard let msg = currentMessage else { return }
+        currentActions?.onUnsend(msg)
+    }
+
+    @objc private func handleReactionTap() {
+        guard let msg = currentMessage else { return }
+        currentActions?.onShowReactionDetails(msg)
+    }
+}

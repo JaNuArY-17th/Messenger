@@ -66,6 +66,62 @@ func zaloMediaURLs(c model.Content) (full, preview string) {
 	return full, preview
 }
 
+func zaloMediaAspectRatio(c model.Content) float64 {
+	var root map[string]any
+	if c.Other != nil {
+		root = map[string]any(c.Other)
+	} else if c.String != nil {
+		_ = json.Unmarshal([]byte(*c.String), &root)
+	} else if c.Attachment != nil {
+		root = map[string]any{"params": c.Attachment.Params}
+	}
+	var objects []map[string]any
+	var collect func(map[string]any, int)
+	collect = func(m map[string]any, depth int) {
+		if m == nil || depth > 2 {
+			return
+		}
+		objects = append(objects, m)
+		for _, key := range []string{"params", "data"} {
+			switch v := m[key].(type) {
+			case map[string]any:
+				collect(v, depth+1)
+			case string:
+				var nested map[string]any
+				if json.Unmarshal([]byte(v), &nested) == nil {
+					collect(nested, depth+1)
+				}
+			}
+		}
+	}
+	collect(root, 0)
+	asFloat := func(v any) float64 {
+		switch n := v.(type) {
+		case float64:
+			return n
+		case int:
+			return float64(n)
+		case int64:
+			return float64(n)
+		case json.Number:
+			f, _ := n.Float64()
+			return f
+		}
+		return 0
+	}
+	pairs := [][2]string{{"width", "height"}, {"oriWidth", "oriHeight"}, {"w", "h"}}
+	for _, obj := range objects {
+		for _, pair := range pairs {
+			w := asFloat(obj[pair[0]])
+			h := asFloat(obj[pair[1]])
+			if w > 0 && h > 0 {
+				return w / h
+			}
+		}
+	}
+	return 0
+}
+
 // Repair cached messages when their stored metadata still contains a usable URL.
 // Pages are closed before writes because the database uses a single connection.
 func (s *state) repairStoredMedia(ctx context.Context, account string) {

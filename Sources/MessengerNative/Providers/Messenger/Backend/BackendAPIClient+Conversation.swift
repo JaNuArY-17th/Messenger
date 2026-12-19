@@ -15,7 +15,7 @@ extension BackendAPIClient {
         return result.state
     }
 
-    func messages(threadID: String, before: Int64? = nil, beforeMessageID: String? = nil, limit: Int = 50) async throws -> BackendMessagesPage {
+    func messages(threadID: String, before: Int64? = nil, beforeMessageID: String? = nil, limit: Int = 50, fetchRemote: Bool = false) async throws -> BackendMessagesPage {
         guard (1...100).contains(limit) else { throw BackendTransportError.invalidResponse }
         var path = "/v1/threads/\(threadID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? threadID)/messages?limit=\(limit)"
         if let before { path += "&before=\(before)" }
@@ -23,6 +23,7 @@ extension BackendAPIClient {
             let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
             path += "&beforeID=\(beforeMessageID.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")"
         }
+        if fetchRemote { path += "&fetchRemote=1" }
         return try await get(path)
     }
 

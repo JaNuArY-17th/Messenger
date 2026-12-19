@@ -37,6 +37,15 @@ func newHistorySync(ctx context.Context, ln listener.Listener) *historySync {
 }
 func (h *historySync) stop()  { h.cancel() }
 func (h *historySync) ready() { h.keyOnce.Do(func() { close(h.keyReady) }) }
+func (h *historySync) isExhausted(typ model.ThreadType) bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	p := h.pages[typ]
+	return p != nil && p.exhausted
+}
 
 // Requests are shared across views because the SDK pages the whole account.
 func (h *historySync) request(ctx context.Context, typ model.ThreadType) (*historyRequest, bool) {
@@ -142,14 +151,27 @@ func (h *historySync) waitNext(ctx context.Context, typ model.ThreadType) (bool,
 	}
 }
 
-// Retry the first history page while this socket generation is alive.
+// Warm up to a few initial history pages while this socket generation is alive.
 // The HTTP preload can still populate the inbox while history is unavailable.
-func (h *historySync) warm(typ model.ThreadType) {
+func (h *historySync) warm(typ model.ThreadType, onError func(error)) {
+	const maxWarmPages = 3
 	delay := 5 * time.Second
-	for h.ctx.Err() == nil {
-		_, err := h.waitNext(h.ctx, typ)
+	pages := 0
+	for h.ctx.Err() == nil && pages < maxWarmPages {
+		more, err := h.waitNext(h.ctx, typ)
 		if err == nil {
-			return
+			if onError != nil {
+				onError(nil)
+			}
+			if !more {
+				return
+			}
+			pages++
+			delay = 5 * time.Second
+			continue
+		}
+		if onError != nil {
+			onError(err)
 		}
 		select {
 		case <-h.ctx.Done():
@@ -157,6 +179,24 @@ func (h *historySync) warm(typ model.ThreadType) {
 		case <-time.After(delay):
 		}
 		delay = min(delay*2, time.Minute)
+	}
+}
+
+func (s *state) triggerSync() {
+	s.wakePreload()
+	s.wakeCloud()
+	s.mu.RLock()
+	h := s.history
+	s.mu.RUnlock()
+	if h != nil {
+		for _, typ := range []model.ThreadType{model.ThreadTypeUser, model.ThreadTypeGroup} {
+			threadType := typ
+			go func() {
+				if _, err := h.waitNext(h.ctx, threadType); err != nil {
+					s.recordHistoryError(err)
+				}
+			}()
+		}
 	}
 }
 

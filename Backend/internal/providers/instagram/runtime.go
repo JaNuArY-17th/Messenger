@@ -60,6 +60,9 @@ func (Runtime) Run(cfg provider.Config) {
 	if _, err = db.Exec("CREATE TABLE IF NOT EXISTS instagram_sends (account TEXT NOT NULL, request_id TEXT NOT NULL, thread_id TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL, message_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(account,request_id))"); err != nil {
 		log.Fatal(err)
 	}
+	if err = initInstagramMessageSchema(db); err != nil {
+		log.Fatal(err)
+	}
 	var hasCreatedAt int
 	if err = db.QueryRow("SELECT count(*) FROM pragma_table_info('instagram_sends') WHERE name='created_at'").Scan(&hasCreatedAt); err != nil {
 		log.Fatal(err)
@@ -144,6 +147,7 @@ type runtimeState struct {
 	countAt       time.Time
 	countBaseline map[string]unreadSnapshot
 	typingUntil   map[string]map[int64]time.Time
+	historyCache  instagramHistoryCache
 	db            *sql.DB
 	ctx           context.Context
 }
@@ -182,6 +186,7 @@ func (s *runtimeState) disconnect() {
 	s.unread = nil
 	s.typingUntil = nil
 	s.mu.Unlock()
+	s.historyCache.Clear()
 	if cancel != nil {
 		cancel()
 	}

@@ -35,10 +35,11 @@ type avatarMember struct {
 	AvatarURL string `json:"avatarURL"`
 }
 type attachment struct {
-	ID         string `json:"id"`
-	Kind       string `json:"kind"`
-	URL        string `json:"url"`
-	PreviewURL string `json:"previewURL,omitempty"`
+	ID          string  `json:"id"`
+	Kind        string  `json:"kind"`
+	URL         string  `json:"url"`
+	PreviewURL  string  `json:"previewURL,omitempty"`
+	AspectRatio float64 `json:"aspectRatio,omitempty"`
 }
 type reply struct {
 	SenderName string `json:"senderName"`
@@ -65,6 +66,7 @@ func initSchema(db *sql.DB) error {
  CREATE TABLE IF NOT EXISTS zalo_group_avatars(account TEXT NOT NULL,id TEXT NOT NULL,members TEXT NOT NULL,PRIMARY KEY(account,id));
  CREATE TABLE IF NOT EXISTS zalo_messages(account TEXT NOT NULL,thread TEXT NOT NULL,id TEXT NOT NULL,sender TEXT NOT NULL,name TEXT NOT NULL,body TEXT NOT NULL,ts INTEGER NOT NULL,outgoing INTEGER NOT NULL,PRIMARY KEY(account,thread,id));
  CREATE INDEX IF NOT EXISTS zalo_message_time ON zalo_messages(account,thread,ts);
+ CREATE INDEX IF NOT EXISTS zalo_message_time_desc ON zalo_messages(account,thread,ts DESC,id DESC);
  CREATE TABLE IF NOT EXISTS zalo_message_meta(account TEXT NOT NULL,thread TEXT NOT NULL,message TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(account,thread,message));
  CREATE TABLE IF NOT EXISTS zalo_message_replies(account TEXT NOT NULL,thread TEXT NOT NULL,message TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(account,thread,message));
  CREATE TABLE IF NOT EXISTS zalo_message_media(account TEXT NOT NULL,thread TEXT NOT NULL,message TEXT NOT NULL,attachments TEXT NOT NULL,PRIMARY KEY(account,thread,message));
@@ -178,7 +180,8 @@ func mapMessage(m model.Message, group bool, account string) (string, message, b
 		}
 		full, preview := zaloMediaURLs(d.Content)
 		if full != "" {
-			out.Attachments = append(out.Attachments, attachment{ID: d.MsgID, Kind: kind, URL: full, PreviewURL: preview})
+			ratio := zaloMediaAspectRatio(d.Content)
+			out.Attachments = append(out.Attachments, attachment{ID: d.MsgID, Kind: kind, URL: full, PreviewURL: preview, AspectRatio: ratio})
 			out.Body = ""
 		} else {
 			out.Body = "[Photo]"
@@ -210,13 +213,18 @@ func messageData(m model.Message) (model.TMessage, bool) {
 		return model.TMessage{}, false
 	}
 }
+var (
+	errInvalidMessage = errors.New("invalid message")
+	errInvalidThread  = errors.New("invalid thread")
+)
+
 func (s *state) saveMessage(account string, m model.Message, group bool, historical bool) (bool, error) {
 	key, v, ok := mapMessage(m, group, account)
 	if !ok || v.Timestamp <= 0 {
-		return false, errors.New("invalid message")
+		return false, errInvalidMessage
 	}
 	if _, _, valid := parseThread(key); !valid {
-		return false, errors.New("invalid thread")
+		return false, errInvalidThread
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -378,8 +386,8 @@ func (s *state) listen(ctx context.Context, c zcago.API, account string) {
 		s.listener = ln
 		s.history = h
 		s.mu.Unlock()
-		go h.warm(model.ThreadTypeUser)
-		go h.warm(model.ThreadTypeGroup)
+		go h.warm(model.ThreadTypeUser, s.recordHistoryError)
+		go h.warm(model.ThreadTypeGroup, s.recordHistoryError)
 		errorWindow := time.Now()
 		errorCount := 0
 		keyTimer := time.NewTimer(25 * time.Second)
@@ -415,6 +423,11 @@ func (s *state) listen(ctx context.Context, c zcago.API, account string) {
 				var oldest, oldestID string
 				var oldestTime int64
 				saveFailed := batch.Invalid
+				s.updateCounts("history", func(c *messageCounts) {
+					if batch.Invalid {
+						c.Rejected++
+					}
+				})
 				for _, m := range batch.Messages {
 					if s.recordMessage(account, m, group, true, "history") != nil {
 						saveFailed = true
@@ -432,8 +445,10 @@ func (s *state) listen(ctx context.Context, c zcago.API, account string) {
 					oldest = batch.Cursor
 				}
 				if saveFailed {
+					s.recordHistoryError(errors.New("history save failed"))
 					h.failedResponse(batch.ThreadType)
 				} else {
+					s.recordHistoryError(nil)
 					h.received(batch.ThreadType, oldest, batch.More)
 				}
 			case info := <-ln.Closed():

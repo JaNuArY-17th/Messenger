@@ -58,7 +58,7 @@ func (s *state) routes(m *http.ServeMux) {
 	m.HandleFunc("POST /v1/zalo/phone-sync", s.startPhoneSync)
 	m.HandleFunc("POST /v1/zalo/phone-sync/cancel", s.cancelPhoneSync)
 	m.HandleFunc("POST /v1/zalo/sync", func(w http.ResponseWriter, r *http.Request) {
-		s.wakePreload()
+		s.triggerSync()
 		httpapi.WriteJSON(w, map[string]string{"state": "requested"})
 	})
 	m.HandleFunc("POST /v1/zalo/flags/{id}", s.flags)
@@ -123,12 +123,14 @@ func (s *state) inbox(w http.ResponseWriter, r *http.Request) {
 }
 func (s *state) messages(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("id")
-	if _, _, ok := parseThread(key); !ok {
+	_, typ, ok := parseThread(key)
+	if !ok {
 		http.Error(w, "Invalid thread", 400)
 		return
 	}
 	account := httpapi.AccountID(r.Context())
 	before := int64(9223372036854775807)
+	hasBefore := false
 	if raw := r.URL.Query().Get("before"); raw != "" {
 		n, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || n <= 0 {
@@ -136,36 +138,98 @@ func (s *state) messages(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		before = n
+		hasBefore = true
 	}
 	// A composite cursor preserves messages sharing a timestamp.
 	beforeID := r.URL.Query().Get("beforeID")
-	rows, err := s.db.QueryContext(r.Context(), `SELECT m.id,m.sender,m.name,m.body,m.ts,m.outgoing,coalesce(v.attachments,'[]'),coalesce(z.data,'null') FROM zalo_messages m LEFT JOIN zalo_message_media v ON v.account=m.account AND v.thread=m.thread AND v.message=m.id LEFT JOIN zalo_message_replies z ON z.account=m.account AND z.thread=m.thread AND z.message=m.id WHERE m.account=? AND m.thread=? AND (m.ts<? OR (m.ts=? AND m.id<?)) ORDER BY m.ts DESC,m.id DESC LIMIT 41`, account, key, before, before, beforeID)
+	fetchRemote := r.URL.Query().Get("fetchRemote") == "1"
+
+	const zaloPageSize = 60
+	queryPage := func() ([]message, bool, error) {
+		rows, err := s.db.QueryContext(r.Context(), `SELECT m.id,m.sender,m.name,m.body,m.ts,m.outgoing,coalesce(v.attachments,'[]'),coalesce(z.data,'null') FROM zalo_messages m LEFT JOIN zalo_message_media v ON v.account=m.account AND v.thread=m.thread AND v.message=m.id LEFT JOIN zalo_message_replies z ON z.account=m.account AND z.thread=m.thread AND z.message=m.id WHERE m.account=? AND m.thread=? AND (m.ts<? OR (m.ts=? AND m.id<?)) ORDER BY m.ts DESC,m.id DESC LIMIT ?`, account, key, before, before, beforeID, zaloPageSize+1)
+		if err != nil {
+			return nil, false, err
+		}
+		defer rows.Close()
+		out := []message{}
+		for rows.Next() {
+			var v message
+			var media, meta string
+			if scanErr := rows.Scan(&v.ID, &v.SenderID, &v.SenderName, &v.Body, &v.Timestamp, &v.Outgoing, &media, &meta); scanErr != nil {
+				return nil, false, scanErr
+			}
+			_ = json.Unmarshal([]byte(media), &v.Attachments)
+			_ = json.Unmarshal([]byte(meta), &v.ReplyTo)
+			out = append(out, v)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, false, err
+		}
+		more := len(out) > zaloPageSize
+		if more {
+			out = out[:zaloPageSize]
+		}
+		return out, more, nil
+	}
+
+	result, more, err := queryPage()
 	if err != nil {
 		http.Error(w, "Database unavailable", 500)
 		return
 	}
-	defer rows.Close()
-	result := []message{}
-	for rows.Next() {
-		var v message
-		var media, meta string
-		if rows.Scan(&v.ID, &v.SenderID, &v.SenderName, &v.Body, &v.Timestamp, &v.Outgoing, &media, &meta) != nil {
-			http.Error(w, "Database unavailable", 500)
-			return
+
+	s.mu.RLock()
+	h := s.history
+	s.mu.RUnlock()
+
+	historyState := "unavailable"
+	if h != nil {
+		if h.isExhausted(typ) {
+			historyState = "exhausted"
+		} else {
+			historyState = "more"
 		}
-		_ = json.Unmarshal([]byte(media), &v.Attachments)
-		_ = json.Unmarshal([]byte(meta), &v.ReplyTo)
-		result = append(result, v)
 	}
-	if rows.Err() != nil {
-		http.Error(w, "Database unavailable", 500)
-		return
+
+	if fetchRemote && len(result) == 0 && historyState == "more" {
+		fetchBefore := int64(0)
+		if hasBefore {
+			fetchBefore = before
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		st, fetchErr := s.fetchHistory(ctx, account, key, typ, fetchBefore, beforeID)
+		cancel()
+		if fetchErr != nil {
+			historyState = "unavailable"
+		} else {
+			historyState = st
+			if st == "loaded" {
+				result, more, err = queryPage()
+				if err != nil {
+					http.Error(w, "Database unavailable", 500)
+					return
+				}
+				if h.isExhausted(typ) {
+					historyState = "exhausted"
+				} else {
+					historyState = "more"
+				}
+			}
+		}
 	}
-	more := len(result) > 40
-	if more {
-		result = result[:40]
+
+	// Proactively warm the next account history batch when local cache runs dry.
+	if !more && h != nil && !h.isExhausted(typ) && historyState != "unavailable" {
+		_, _ = h.request(h.ctx, typ)
 	}
-	httpapi.WriteJSON(w, map[string]any{"messages": result, "hasMore": more})
+
+	hasMoreRemote := historyState == "more" || historyState == "loaded"
+	httpapi.WriteJSON(w, map[string]any{
+		"messages":      result,
+		"hasMore":       more,
+		"hasMoreRemote": hasMoreRemote,
+		"historyState":  historyState,
+	})
 }
 func (s *state) search(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))

@@ -75,6 +75,8 @@ type messengerRuntime struct {
 	// reactionTaskExecutor overrides the live client for the Lightspeed
 	// reaction routes in tests; nil means use state.client.
 	reactionTaskExecutor unsendTaskExecutor
+	// historyFetchOverride overrides upstream Lightspeed/E2EE history fetches in tests.
+	historyFetchOverride func(ctx context.Context, threadID string, beforeTimestamp int64, beforeMessageID string) (int, bool, error)
 }
 
 type historyState struct {
@@ -83,6 +85,7 @@ type historyState struct {
 	historyMu         sync.Mutex
 	historyPreviewMu  sync.Mutex
 	historyRunMu      sync.Mutex
+	historyPrefetch   historyPrefetcher
 }
 
 type hydrationState struct {

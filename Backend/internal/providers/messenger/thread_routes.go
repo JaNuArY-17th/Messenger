@@ -127,89 +127,25 @@ func registerThreadHistoryRoute(mux *http.ServeMux, state *messengerRuntime, db 
 				return
 			}
 		}
-		var isE2EE, isGroup bool
-		_ = db.QueryRowContext(r.Context(), `SELECT is_e2ee, is_group FROM threads WHERE id=?`, threadIDStr).Scan(&isE2EE, &isGroup)
-		var openThreadIDStr string
-		if hasCutovers, tblErr := msgstore.TableExistsInDB(r.Context(), db, "thread_cutovers"); tblErr == nil && hasCutovers {
-			_ = db.QueryRowContext(r.Context(), `SELECT open_thread_id FROM thread_cutovers WHERE e2ee_thread_id=?`, threadIDStr).Scan(&openThreadIDStr)
-		}
-		openThreadKey, _ := strconv.ParseInt(openThreadIDStr, 10, 64)
 
 		ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 		defer cancel()
 
-		messageCount := 0
-		if isE2EE {
-			state.historyMu.Lock()
-			device, devErr := readHistoryDevice(ctx, db, userID)
-			state.historyMu.Unlock()
-			if devErr != nil {
-				http.Error(w, "encrypted history state unavailable", http.StatusInternalServerError)
-				return
-			}
-			if device == nil || device.ID == "" {
-				if openThreadKey > 0 {
-					var exhausted bool
-					messageCount, exhausted, err = executeLightspeedHistoryFetch(ctx, state, client, openThreadKey, timestamp, command.BeforeMessageID, threadID)
-					if err != nil {
-						http.Error(w, "Messenger history fetch failed", http.StatusBadGateway)
-						return
-					}
-					if exhausted {
-						_, _ = db.ExecContext(ctx, `INSERT INTO thread_message_ranges (thread_id, has_more_before, updated_at) VALUES (?, 0, ?) ON CONFLICT(thread_id) DO UPDATE SET has_more_before=0, updated_at=excluded.updated_at`, threadIDStr, time.Now().UnixMilli())
-					}
-				} else {
-					writeJSON(w, map[string]any{"state": "restore_required", "historyState": "restore_required", "hasMoreBefore": false, "messagesFetched": 0})
-					return
-				}
-			} else {
-				var cursor encryptedBackfillCursor
-				var rawCursor string
-				_ = db.QueryRowContext(ctx, `SELECT value FROM backend_meta WHERE key=?`, encryptedBackfillStateKey(userID, threadIDStr)).Scan(&rawCursor)
-				if rawCursor != "" {
-					_ = json.Unmarshal([]byte(rawCursor), &cursor)
-				}
-				hasMoreEncrypted := !cursor.Complete
-				if hasMoreEncrypted || (command.BeforeMessageID == "" && messageCount == 0) {
-					var fetchErr error
-					messageCount, hasMoreEncrypted, fetchErr = fetchEncryptedThreadPage(ctx, state, client, userID, threadIDStr, isGroup, timestamp, scrollArchivePageSize)
-					if fetchErr != nil {
-						http.Error(w, "Encrypted Messenger history fetch failed", http.StatusBadGateway)
-						return
-					}
-				}
-				if !hasMoreEncrypted && messageCount == 0 && openThreadKey > 0 {
-					var exhausted bool
-					messageCount, exhausted, err = executeLightspeedHistoryFetch(ctx, state, client, openThreadKey, timestamp, command.BeforeMessageID, threadID)
-					if err != nil {
-						http.Error(w, "Messenger history fetch failed", http.StatusBadGateway)
-						return
-					}
-					if exhausted {
-						_, _ = db.ExecContext(ctx, `INSERT INTO thread_message_ranges (thread_id, has_more_before, updated_at) VALUES (?, 0, ?) ON CONFLICT(thread_id) DO UPDATE SET has_more_before=0, updated_at=excluded.updated_at`, threadIDStr, time.Now().UnixMilli())
-					}
-				}
-			}
-		} else {
-			var exhausted bool
-			messageCount, exhausted, err = executeLightspeedHistoryFetch(ctx, state, client, threadID, timestamp, command.BeforeMessageID, 0)
-			if err != nil {
-				http.Error(w, "Messenger history fetch failed", http.StatusBadGateway)
-				return
-			}
-			if exhausted {
-				if _, err := db.ExecContext(r.Context(), `INSERT INTO thread_message_ranges (thread_id, has_more_before, updated_at) VALUES (?, 0, ?) ON CONFLICT(thread_id) DO UPDATE SET has_more_before=0, updated_at=excluded.updated_at`, threadIDStr, time.Now().UnixMilli()); err != nil {
-					http.Error(w, "history was empty but its boundary could not be saved", http.StatusInternalServerError)
-					return
-				}
-			}
+		res := ensureThreadHistoryFetch(ctx, state, db, threadIDStr, command.BeforeMessageID, timestamp)
+		if res.err != nil {
+			http.Error(w, "Messenger history fetch failed", http.StatusBadGateway)
+			return
+		}
+		if res.restoreRequired {
+			writeJSON(w, map[string]any{"state": "restore_required", "historyState": "restore_required", "hasMoreBefore": false, "messagesFetched": 0})
+			return
 		}
 		availability, err := msgstore.ReadMessageHistoryAvailability(r.Context(), db, threadIDStr)
 		if err != nil {
 			http.Error(w, "history loaded but status could not be read", http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, map[string]any{"state": "loaded", "historyState": availability.State, "hasMoreBefore": availability.HasMoreBefore, "messagesFetched": messageCount})
+		writeJSON(w, map[string]any{"state": "loaded", "historyState": availability.State, "hasMoreBefore": availability.HasMoreBefore, "messagesFetched": res.messageCount})
 	})
 }
 

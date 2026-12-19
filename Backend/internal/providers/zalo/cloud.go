@@ -13,10 +13,11 @@ import (
 )
 
 // Group cloud history supplements the account's short offline queue.
-func (s *state) syncGroupCloud(ctx context.Context, c zcago.API, account string) {
+func (s *state) syncGroupCloud(ctx context.Context, c zcago.API, account string, wake <-chan struct{}) {
 	delay := 5 * time.Second
 	for ctx.Err() == nil {
 		err := s.loadGroupCloud(ctx, c, account)
+		s.recordCloudError(err)
 		if err == nil {
 			delay = 5 * time.Second
 		} else {
@@ -30,6 +31,7 @@ func (s *state) syncGroupCloud(ctx context.Context, c zcago.API, account string)
 		select {
 		case <-ctx.Done():
 			return
+		case <-wake:
 		case <-time.After(wait):
 		}
 	}
@@ -78,13 +80,31 @@ func (s *state) loadGroupCloud(ctx context.Context, c zcago.API, account string)
 				obj["idTo"], _ = json.Marshal(id)
 				encoded, _ := json.Marshal(obj)
 				list := append(append([]byte{'['}, encoded...), ']')
-				msgs, _, _, e := decodePreloadMessages(list)
+				msgs, received, rejected, e := decodePreloadMessages(list)
 				if e != nil {
+					s.updateCounts("cloud", func(c *messageCounts) { c.Received++; c.Rejected++ })
 					continue
 				}
+				s.updateCounts("cloud", func(c *messageCounts) {
+					c.Received += int64(received)
+					c.Decoded += int64(len(msgs))
+					c.Rejected += int64(rejected)
+				})
 				for _, m := range msgs {
 					inserted, e := s.saveMessage(account, model.NewGroupMessage(account, model.TGroupMessage{TMessage: m}), true, true)
-					if e != nil {
+					skipped := errors.Is(e, errInvalidMessage) || errors.Is(e, errInvalidThread)
+					s.updateCounts("cloud", func(c *messageCounts) {
+						if skipped {
+							c.Rejected++
+						} else if e != nil {
+							c.SaveErrors++
+						} else if inserted {
+							c.Inserted++
+						} else {
+							c.Duplicates++
+						}
+					})
+					if e != nil && !skipped {
 						return errors.New("group cloud save failed")
 					}
 					if inserted {

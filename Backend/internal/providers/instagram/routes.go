@@ -342,7 +342,7 @@ func validSendID(id string) bool {
 	return validID(id)
 }
 
-const messageHistoryPageSize = 40
+const messageHistoryPageSize = 50
 
 func (s *runtimeState) messages(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -350,41 +350,92 @@ func (s *runtimeState) messages(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid thread", 400)
 		return
 	}
-	client, _, _, _, _ := s.snapshot()
+	client, accountID, _, _, _ := s.snapshot()
 	if client == nil {
 		http.Error(w, "Not signed in", 401)
 		return
 	}
-	var list *slidetypes.SlideMessages
-	if cursor := r.URL.Query().Get("cursor"); cursor != "" {
-		resp, err := client.PaginateMessages(r.Context(), &slidetypes.PaginateMessagesRequest{AfterCursor: &cursor, ThreadID: id, FirstN: messageHistoryPageSize, InitialMessagePageCount: messageHistoryPageSize})
-		if err != nil || resp == nil || resp.ThreadInfo.AsIGDirectThread == nil {
-			fail(w)
-			return
+	mapSlidePage := func(list *slidetypes.SlideMessages) instagramPageResult {
+		out := instagramPageResult{messages: []message{}}
+		if list == nil {
+			return out
 		}
-		list = resp.ThreadInfo.AsIGDirectThread.Messages
-	} else {
-		resp, err := client.GetThread(r.Context(), slidetypes.MakeGetThreadInfoRequest(id))
-		if err != nil || resp == nil || resp.ThreadInfo.AsIGDirectThread == nil {
-			fail(w)
-			return
-		}
-		s.rememberThreadID(id, resp.ThreadInfo.AsIGDirectThread.ThreadID)
-		list = resp.ThreadInfo.AsIGDirectThread.SlideMessages
-	}
-	result := []message{}
-	cursor := ""
-	more := false
-	if list != nil {
-		cursor = list.PageInfo.EndCursor
-		more = list.PageInfo.HasNextPage
+		out.nextCursor = list.PageInfo.EndCursor
+		out.hasMore = list.PageInfo.HasNextPage
 		for _, edge := range list.Edges {
 			if edge.Node != nil && edge.Node.MessageID != "" {
-				result = append(result, mapMessage(edge.Node, id, client.GetOwnFBID()))
+				out.messages = append(out.messages, mapMessage(edge.Node, id, client.GetOwnFBID()))
 			}
 		}
+		return out
 	}
-	httpapi.WriteJSON(w, map[string]any{"messages": result, "nextCursor": cursor, "hasMore": more})
+	fetchCursorPage := func(fetchCursor string) func(context.Context) (instagramPageResult, error) {
+		return func(ctx context.Context) (instagramPageResult, error) {
+			c := fetchCursor
+			resp, err := client.PaginateMessages(ctx, &slidetypes.PaginateMessagesRequest{
+				AfterCursor:             &c,
+				ThreadID:                id,
+				FirstN:                  messageHistoryPageSize,
+				InitialMessagePageCount: messageHistoryPageSize,
+			})
+			if err != nil || resp == nil || resp.ThreadInfo.AsIGDirectThread == nil {
+				if err == nil {
+					err = context.Canceled
+				}
+				return instagramPageResult{}, err
+			}
+			return mapSlidePage(resp.ThreadInfo.AsIGDirectThread.Messages), nil
+		}
+	}
+
+	var page instagramPageResult
+	reqCursor := r.URL.Query().Get("cursor")
+	if reqCursor != "" {
+		res, err := s.historyCache.GetOrFetch(r.Context(), accountID, id, reqCursor, fetchCursorPage(reqCursor))
+		if err != nil {
+			fail(w)
+			return
+		}
+		page = res
+		go saveInstagramPage(context.Background(), s.db, accountID, id, page, false)
+	} else {
+		forceRefresh := r.URL.Query().Get("refresh") == "1"
+		if !forceRefresh {
+			if cached, ok := loadInstagramCachedInitialPage(r.Context(), s.db, accountID, id, messageHistoryPageSize); ok {
+				page = cached
+				// Refresh latest messages in the background so opening a cached thread is instant (<2ms).
+				go func() {
+					bgCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					defer cancel()
+					resp, err := client.GetThread(bgCtx, slidetypes.MakeGetThreadInfoRequest(id))
+					if err != nil || resp == nil || resp.ThreadInfo.AsIGDirectThread == nil {
+						return
+					}
+					s.rememberThreadID(id, resp.ThreadInfo.AsIGDirectThread.ThreadID)
+					fresh := mapSlidePage(resp.ThreadInfo.AsIGDirectThread.SlideMessages)
+					saveInstagramPage(bgCtx, s.db, accountID, id, fresh, true)
+					if fresh.hasMore && fresh.nextCursor != "" {
+						s.historyCache.PrefetchNext(s.ctx, accountID, id, fresh.nextCursor, fetchCursorPage(fresh.nextCursor))
+					}
+					s.revision.Add(1)
+				}()
+			}
+		}
+		if len(page.messages) == 0 {
+			resp, err := client.GetThread(r.Context(), slidetypes.MakeGetThreadInfoRequest(id))
+			if err != nil || resp == nil || resp.ThreadInfo.AsIGDirectThread == nil {
+				fail(w)
+				return
+			}
+			s.rememberThreadID(id, resp.ThreadInfo.AsIGDirectThread.ThreadID)
+			page = mapSlidePage(resp.ThreadInfo.AsIGDirectThread.SlideMessages)
+			go saveInstagramPage(context.Background(), s.db, accountID, id, page, true)
+		}
+	}
+	if page.hasMore && page.nextCursor != "" {
+		s.historyCache.PrefetchNext(s.ctx, accountID, id, page.nextCursor, fetchCursorPage(page.nextCursor))
+	}
+	httpapi.WriteJSON(w, map[string]any{"messages": page.messages, "nextCursor": page.nextCursor, "hasMore": page.hasMore})
 }
 
 func (s *runtimeState) send(w http.ResponseWriter, r *http.Request) {

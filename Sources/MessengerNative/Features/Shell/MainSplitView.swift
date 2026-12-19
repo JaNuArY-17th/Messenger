@@ -11,6 +11,9 @@ struct MainSplitView: View {
     @AppStorage("messenger.navigationRailExpanded") private var isNavRailExpanded = true
     @State private var sidebarWidth: CGFloat = 300
     @State private var sidebarDragStartWidth: CGFloat?
+    @State private var isResizingSidebar = false
+    @State private var frozenBubbleWidth: CGFloat?
+    @State private var isHoveringResizeHandle = false
     @State private var isChatListCollapsed = false
     @State private var isPanelAnimating = false
     @State private var panelAnimationTask: Task<Void, Never>?
@@ -35,11 +38,31 @@ struct MainSplitView: View {
                         .ignoresSafeArea(.container, edges: .top)
 
                     GeometryReader { splitGeo in
-                        let showInfo = store.showThreadInfo
-                            && (store.selectedThreadID != nil || store.activeHeader != nil)
+                        let hasSelectedChat = store.selectedThreadID != nil || store.activeHeader != nil
+                        let showInfo = store.showThreadInfo && hasSelectedChat
+                        let _ = AppFontManager.shared.activeFontID
+                        let isUnified = store.route == .unified
+                        let activeHeaderTitle = isUnified
+                            ? store.allInboxTitle
+                            : store.l10n.folderTitle(store.selectedFolder)
+                        let hasCollapseButton = isUnified
+                            ? (store.selectedConversationID != nil)
+                            : hasSelectedChat
+                        let minSidebarWidth = SidebarLayoutMetrics.minimumWidth(
+                            title: activeHeaderTitle,
+                            showsChevron: !isUnified,
+                            trailingButtonCount: hasCollapseButton ? 3 : 2
+                        )
                         let targetRailWidth: CGFloat = isNavRailExpanded ? 190 : 50
-                        let targetSidebarWidth: CGFloat = isChatListCollapsed ? 0 : sidebarWidth
                         let targetInfoWidth: CGFloat = showInfo ? 296 : 0
+                        let maxSidebarWidth = SidebarLayoutMetrics.maximumWidth(
+                            availableWidth: splitGeo.size.width,
+                            railWidth: targetRailWidth,
+                            infoWidth: targetInfoWidth,
+                            minWidth: minSidebarWidth
+                        )
+                        let effectiveSidebarWidth = min(maxSidebarWidth, max(minSidebarWidth, sidebarWidth))
+                        let targetSidebarWidth: CGFloat = isChatListCollapsed ? 0 : effectiveSidebarWidth
                         let totalGaps: CGFloat = 24 + (isChatListCollapsed ? 0 : 12) + 12 + (showInfo ? 12 : 0)
                         let targetChatWidth = max(320, splitGeo.size.width - targetRailWidth - targetSidebarWidth - targetInfoWidth - totalGaps)
                         let stabilizedMaxBubbleWidth = max(220, min(((targetChatWidth - 32) * 0.52 / 4).rounded() * 4, 560))
@@ -87,19 +110,28 @@ struct MainSplitView: View {
 
 
                             }
-                            .frame(width: sidebarWidth)
+                            .frame(width: effectiveSidebarWidth)
                             .platformSwitchMotion(store.route, forward: store.headerMovingForward)
                             .clipped()
                             .liquidGlassSurface(cornerRadius: 14)
-                            .frame(width: isChatListCollapsed ? 0 : sidebarWidth, alignment: .leading)
+                            .frame(width: isChatListCollapsed ? 0 : effectiveSidebarWidth, alignment: .leading)
                             .clipped()
                             .opacity(isChatListCollapsed ? 0 : 1)
                             .allowsHitTesting(!isChatListCollapsed)
+                            .animation(
+                                isResizingSidebar ? nil : .spring(duration: 0.24, bounce: 0.0),
+                                value: effectiveSidebarWidth
+                            )
                             .overlay(alignment: .trailing) {
                                 if !isChatListCollapsed {
-                                    sidebarResizeHandle
-                                        .offset(x: 4)
-                                        .zIndex(2)
+                                    sidebarResizeHandle(
+                                        minWidth: minSidebarWidth,
+                                        maxWidth: maxSidebarWidth,
+                                        currentEffectiveWidth: effectiveSidebarWidth,
+                                        currentBubbleWidth: stabilizedMaxBubbleWidth
+                                    )
+                                    .offset(x: 4)
+                                    .zIndex(2)
                                 }
                             }
 
@@ -111,8 +143,8 @@ struct MainSplitView: View {
                                     ChatView(
                                         store: store,
                                         isChatListCollapsed: isChatListCollapsed,
-                                        stabilizedMaxBubbleWidth: stabilizedMaxBubbleWidth,
-                                        isPanelAnimating: isPanelAnimating,
+                                        stabilizedMaxBubbleWidth: frozenBubbleWidth ?? stabilizedMaxBubbleWidth,
+                                        isPanelAnimating: isPanelAnimating || isResizingSidebar,
                                         onExpandChatList: {
                                             animatePanelChange {
                                                 isChatListCollapsed = false
@@ -194,11 +226,6 @@ struct MainSplitView: View {
                             }
                         }
                     }
-                    .safeAreaInset(edge: .top, spacing: 0) {
-                        if store.recoveryState == .offline || store.recoveryState == .failed || store.recoveryState == .expired {
-                            recoveryBanner
-                        }
-                    }
                 }
                 .padding(.top, Self.headerHeight)
                 .transition(.opacity)
@@ -238,9 +265,6 @@ struct MainSplitView: View {
                             ? store.allInboxTitle : store.activeProviderTitle,
                         movingForward: store.headerMovingForward
                     )
-                }
-                if store.recoveryState == .reconnecting || store.recoveryState == .syncing {
-                    HeaderRecoveryIndicator(label: recoveryTitle)
                 }
             }
             .frame(height: Self.headerHeight)
@@ -406,39 +430,11 @@ struct MainSplitView: View {
         .environment(actionMenu)
     }
 
-    private var recoveryBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: store.recoveryState == .offline ? "wifi.slash" : "exclamationmark.triangle")
-            Text(recoveryTitle)
-                .font(.caption.weight(.medium))
-            Spacer()
-            if store.recoveryState == .failed {
-                Button(store.l10n.text("Thử lại", "Retry")) { store.forceSync() }
-            } else if store.recoveryState == .expired {
-                Button(store.l10n.text("Đăng nhập lại", "Sign in again")) { store.signOut() }
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(.regularMaterial)
-    }
-
     private func openConnectModal() {
         guard let first = store.availableProviders.first(where: { !store.connectedProviders.contains($0) }) else { return }
         modalProvider = first
         modalMovingForward = true
         withAnimation(.easeInOut(duration: 0.18)) { showConnectModal = true }
-    }
-
-    private var recoveryTitle: String {
-        switch store.recoveryState {
-        case .online: ""
-        case .offline: store.l10n.text("Mất kết nối mạng", "Network offline")
-        case .reconnecting: store.l10n.text("Đang kết nối lại", "Reconnecting")
-        case .syncing: store.l10n.text("Đang đồng bộ", "Synchronizing")
-        case .failed: store.l10n.text("Không thể đồng bộ", "Unable to synchronize")
-        case .expired: store.l10n.text("Phiên đăng nhập đã hết hạn", "Session expired")
-        }
     }
 
     private func animatePanelChange(_ mutation: () -> Void) {
@@ -454,21 +450,45 @@ struct MainSplitView: View {
         }
     }
 
-    private var sidebarResizeHandle: some View {
-        HorizontalResizeCursorRegion()
-        .background(Color.clear)
+    private func sidebarResizeHandle(
+        minWidth: CGFloat,
+        maxWidth: CGFloat,
+        currentEffectiveWidth: CGFloat,
+        currentBubbleWidth: CGFloat
+    ) -> some View {
+        ZStack {
+            HorizontalResizeCursorRegion()
+                .background(Color.clear)
+
+            Capsule()
+                .fill(Color.primary.opacity(isResizingSidebar ? 0.32 : (isHoveringResizeHandle ? 0.18 : 0)))
+                .frame(width: 2.5, height: isResizingSidebar ? 44 : 32)
+                .animation(.easeOut(duration: 0.14), value: isHoveringResizeHandle || isResizingSidebar)
+        }
         .contentShape(Rectangle())
+        .onHover { hovering in
+            isHoveringResizeHandle = hovering
+        }
         .gesture(
             DragGesture(minimumDistance: 0, coordinateSpace: .global)
                 .onChanged { value in
                     if sidebarDragStartWidth == nil {
-                        sidebarDragStartWidth = sidebarWidth
+                        sidebarDragStartWidth = currentEffectiveWidth
+                        frozenBubbleWidth = currentBubbleWidth
+                        isResizingSidebar = true
                     }
-                    let startWidth = sidebarDragStartWidth ?? sidebarWidth
-                    sidebarWidth = min(400, max(200, startWidth + value.translation.width))
+                    let startWidth = sidebarDragStartWidth ?? currentEffectiveWidth
+                    let clamped = min(maxWidth, max(minWidth, startWidth + value.translation.width))
+                    var transaction = Transaction()
+                    transaction.animation = nil
+                    withTransaction(transaction) {
+                        sidebarWidth = clamped
+                    }
                 }
                 .onEnded { _ in
                     sidebarDragStartWidth = nil
+                    isResizingSidebar = false
+                    frozenBubbleWidth = nil
                 }
         )
         .help("Drag to resize chat list")
@@ -488,23 +508,6 @@ struct MainSplitView: View {
                 .multilineTextAlignment(.center)
         }
         .padding(16)
-    }
-}
-
-private struct HeaderRecoveryIndicator: View {
-    let label: String
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var rotating = false
-
-    var body: some View {
-        Image(systemName: "arrow.triangle.2.circlepath")
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(.secondary)
-            .rotationEffect(.degrees(rotating && !reduceMotion ? 360 : 0))
-            .animation(reduceMotion ? nil : .linear(duration: 1.2).repeatForever(autoreverses: false), value: rotating)
-            .onAppear { rotating = true }
-            .accessibilityLabel(label)
-            .help(label)
     }
 }
 

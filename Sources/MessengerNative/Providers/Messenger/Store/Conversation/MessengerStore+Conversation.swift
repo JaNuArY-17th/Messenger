@@ -148,7 +148,7 @@ extension MessengerStore {
         return MessageReconciler.reconcileMessages(existing: existing, incoming: merged)
     }
 
-    func loadNativeMessages(threadID: String, socketPath: String, before: Int64? = nil, beforeMessageID: String? = nil) async throws {
+    func loadNativeMessages(threadID: String, socketPath: String, before: Int64? = nil, beforeMessageID: String? = nil, fetchRemote: Bool = false) async throws {
         if before == nil, (messagesByThread[threadID] ?? []).isEmpty {
             threadLoadState = .loading(threadID: threadID)
         }
@@ -162,7 +162,8 @@ extension MessengerStore {
                 threadID: threadID,
                 before: before,
                 beforeMessageID: beforeMessageID,
-                limit: before == nil ? 50 : MessageHistoryPage.size
+                limit: before == nil ? 50 : MessageHistoryPage.size,
+                fetchRemote: fetchRemote
             )
             guard selectedThreadID == threadID else { return }
             if before == nil,
@@ -259,11 +260,11 @@ extension MessengerStore {
                         poll: row.poll
                     )
                 }
-                // Cursor order is already authoritative. Keep mapping and the O(n)
-                // overlap filter off MainActor so a large history cannot stall SwiftUI.
+                // Cursor order is already authoritative. Keep mapping, seam normalization,
+                // and O(n) overlap filter off MainActor so large histories never stall UI.
                 let combined = before == nil
                     ? Self.mergeLatestPage(fetched, with: existing)
-                    : MessageReconciler.prependOlderPage(fetched, to: existing)
+                    : MessageSectionSeam.prepend(fetched, to: existing)
                 return (fetched, combined, detailsMap)
             }.value
             guard selectedThreadID == threadID, nativeBackendSocketPath == socketPath else { return }
@@ -271,7 +272,7 @@ extension MessengerStore {
             let current = messagesByThread[threadID] ?? []
             let combined = groupingGenerationByThread[threadID] == initialGeneration ? mergedPage : (before == nil
                 ? Self.mergeLatestPage(fetched, with: current)
-                : MessageReconciler.prependOlderPage(fetched, to: current))
+                : MessageSectionSeam.prepend(fetched, to: current))
             for (messageID, details) in reactionDetailsMap {
                 reactionDetailsByMessageID[messageID] = details
             }
@@ -444,21 +445,21 @@ extension MessengerStore {
             }
         }
         do {
-            let timestamp = messageTimestampsByThread[threadID]?.values[oldestID]
-            if !hasMoreCachedHistory {
-                let result = try await BackendAPIClient(socketPath: socketPath).loadOlderMessages(
-                    threadID: threadID, beforeMessageID: oldestID)
-                guard !Task.isCancelled, historyRequest == requestID, selectedThreadID == threadID else { return false }
-                if result.historyState == "restore_required" {
-                    historyAvailability = "restore_required"
-                    historyHasMoreBefore = nil
-                    return false
-                }
+            guard let timestamp = messageTimestampsByThread[threadID]?.values[oldestID] else {
+                throw URLError(.cannotDecodeContentData)
             }
-            guard let timestamp else { throw URLError(.cannotDecodeContentData) }
-            try await loadNativeMessages(threadID: threadID, socketPath: socketPath,
-                                         before: timestamp, beforeMessageID: oldestID)
+            try await loadNativeMessages(
+                threadID: threadID,
+                socketPath: socketPath,
+                before: timestamp,
+                beforeMessageID: oldestID,
+                fetchRemote: !hasMoreCachedHistory
+            )
             guard !Task.isCancelled, historyRequest == requestID, selectedThreadID == threadID else { return false }
+            if historyAvailability == "restore_required" {
+                historyHasMoreBefore = nil
+                return false
+            }
             return activeMessages.first(where: { !$0.isOptimistic })?.id != oldestID
         } catch {
             if historyRequest == requestID && !Task.isCancelled { historyLoadNeedsRetry = true }

@@ -135,7 +135,7 @@ extension MessageBubbleView {
                 ) {
                     onPreviewImage(attachment.url)
                 }
-                .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+                .shadow(color: chatMoving ? .clear : .black.opacity(0.12), radius: chatMoving ? 0 : 8, y: chatMoving ? 0 : 3)
             }
 
             ForEach(grouped.stickers) { attachment in
