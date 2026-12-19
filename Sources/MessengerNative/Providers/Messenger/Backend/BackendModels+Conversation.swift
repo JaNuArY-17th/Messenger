@@ -23,6 +23,7 @@ struct BackendMessage: Decodable, Identifiable, Sendable {
 
 struct BackendMessagesPage: Decodable, Sendable {
     let theme: ConversationTheme?
+    let threadEmoji: ThreadEmojiResponse?
     let messages: [BackendMessage]
     let hasMoreCached: Bool
     let historyState: String

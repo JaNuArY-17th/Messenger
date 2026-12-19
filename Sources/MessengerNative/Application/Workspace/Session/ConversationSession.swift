@@ -42,6 +42,9 @@ protocol ConversationSession: AnyObject {
     func readHistory()
     func refreshProfileAvatar()
     func removeThreadParticipant(_ contactID: String)
+    func setThreadEmoji(_ emoji: String, threadID: String) async throws
+    func threadNicknames(threadID: String, refresh: Bool) async throws -> ThreadNicknames
+    func setThreadNickname(_ nickname: String, contactID: String, threadID: String) async throws
     func renameActiveThread(_ name: String)
     func retryActiveThreadLoad()
     func searchThreadParticipantsToAdd(_ query: String)
@@ -52,5 +55,8 @@ protocol ConversationSession: AnyObject {
 }
 
 extension ConversationSession {
+    func threadNicknames(threadID: String, refresh: Bool) async throws -> ThreadNicknames { throw CocoaError(.featureUnsupported) }
+    func setThreadNickname(_ nickname: String, contactID: String, threadID: String) async throws { throw CocoaError(.featureUnsupported) }
+    func setThreadEmoji(_ emoji: String, threadID: String) async throws { throw CocoaError(.featureUnsupported) }
     func setReadVisibility(threadID: String?, messageID: String?, timestamp: Int64) {}
 }

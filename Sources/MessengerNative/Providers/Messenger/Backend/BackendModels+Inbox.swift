@@ -11,6 +11,8 @@ struct BackendThread: Decodable, Identifiable, Sendable {
     let muted: Bool
     let isGroup: Bool?
     let isE2EE: Bool?
+    let customEmoji: String?
+    let customEmojiImageURL: String?
 
     init(
         id: String,
@@ -22,7 +24,9 @@ struct BackendThread: Decodable, Identifiable, Sendable {
         unread: Bool,
         muted: Bool,
         isGroup: Bool? = nil,
-        isE2EE: Bool? = nil
+        isE2EE: Bool? = nil,
+        customEmoji: String? = nil,
+        customEmojiImageURL: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -34,6 +38,8 @@ struct BackendThread: Decodable, Identifiable, Sendable {
         self.muted = muted
         self.isGroup = isGroup
         self.isE2EE = isE2EE
+        self.customEmoji = customEmoji
+        self.customEmojiImageURL = customEmojiImageURL
     }
 }
 

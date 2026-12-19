@@ -2,10 +2,11 @@ import SwiftUI
 
 struct ThreadInfoView: View {
     @Bindable var store: WorkspaceStore
+    var onCustomizeEmoji: () -> Void = {}
+    var onCustomizeNicknames: () -> Void = {}
 
     @State private var expandedSections: Set<InfoSection> = []
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @State private var hoveredSection: InfoSection?
 
     private enum InfoSection: String, CaseIterable, Identifiable {
         case chatInfo
@@ -74,15 +75,15 @@ struct ThreadInfoView: View {
 
     var body: some View {
         CustomScrollView {
-            VStack(spacing: 18) {
+            VStack(spacing: 22) {
                 // Top Profile Header
                 VStack(spacing: 8) {
-                    ConversationAvatarView(urlString: avatarURL, title: title, members: store.activeThread?.avatarMembers, size: 74)
+                    ConversationAvatarView(urlString: avatarURL, title: title, members: store.activeThread?.avatarMembers, size: 82)
                         .shadow(color: Color.black.opacity(0.18), radius: 10, y: 4)
 
                     VStack(spacing: 2) {
                         Text(title)
-                            .font(.googleSans(size: 16.5, weight: .bold))
+                            .font(.googleSans(size: 18, weight: .bold))
                             .multilineTextAlignment(.center)
                             .lineLimit(2)
 
@@ -110,7 +111,7 @@ struct ThreadInfoView: View {
                 .padding(.top, 22)
 
                 // 3 Circular Quick Action Buttons
-                HStack(spacing: 22) {
+                HStack(spacing: 4) {
                     quickActionButton(
                         icon: .userCircle,
                         label: store.l10n.profileButton
@@ -124,7 +125,8 @@ struct ThreadInfoView: View {
 
                     quickActionButton(
                         icon: store.activeThread?.isMuted == true ? .bellOff : .bell,
-                        label: store.activeThread?.isMuted == true ? store.l10n.unmuteButton : store.l10n.muteButton
+                        label: store.activeThread?.isMuted == true ? store.l10n.unmuteButton : store.l10n.muteButton,
+                        selected: store.activeThread?.isMuted == true
                     ) {
                         store.toggleMuteActiveThread()
                     }
@@ -136,7 +138,10 @@ struct ThreadInfoView: View {
                         store.showQuickSwitcher = true
                     }
                 }
+                .padding(.horizontal, 10)
                 .padding(.bottom, 4)
+
+                Divider().padding(.horizontal, 20)
 
                 // 4 Collapsible Accordion Sections
                 VStack(spacing: 2) {
@@ -150,32 +155,22 @@ struct ThreadInfoView: View {
         }
     }
 
-    private func quickActionButton(icon: SolarIconName, label: String, action: @escaping () -> Void) -> some View {
+    private func quickActionButton(icon: SolarIconName, label: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 6) {
-                SolarIcon(name: icon, size: 15)
-                    .foregroundStyle(.primary)
-                    .frame(width: 36, height: 36)
-                    .background(
-                        Circle().fill(liquidGlassEnabled ? AnyShapeStyle(.thinMaterial) : AnyShapeStyle(Color(nsColor: .controlBackgroundColor)))
-                    )
-                    .overlay {
-                        if liquidGlassEnabled {
-                            Circle()
-                                .strokeBorder(
-                                    Color.white.opacity(colorScheme == .dark ? 0.16 : 0.45),
-                                    lineWidth: 0.75
-                                )
-                        }
-                    }
-
+            VStack(spacing: 8) {
+                SolarIcon(name: icon, size: 16)
+                    .foregroundStyle(selected ? accent : .primary)
+                    .frame(width: 38, height: 38)
+                    .liquidGlassPill(selected: selected, accent: accent)
                 Text(label)
-                    .font(.googleSans(size: 11, weight: .regular))
+                    .font(.googleSans(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
-                    .frame(width: 68)
+                    .frame(maxWidth: .infinity, minHeight: 28, alignment: .top)
             }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -197,21 +192,31 @@ struct ThreadInfoView: View {
                         .font(.googleSans(size: 13.5, weight: .semibold))
                         .foregroundStyle(.primary)
                     Spacer()
-                    SolarIcon(name: .altArrowDown, size: 12)
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(isExpanded ? 180 : 0))
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 11)
+                .padding(.vertical, 12)
+                .background {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color.primary.opacity(hoveredSection == section ? 0.06 : 0))
+                }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .onHover { hovering in
+                if hovering { hoveredSection = section }
+                else if hoveredSection == section { hoveredSection = nil }
+            }
+            .zIndex(1)
 
             if isExpanded {
                 sectionContent(section)
                     .padding(.horizontal, 10)
                     .padding(.bottom, 10)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .transition(.opacity)
+                    .zIndex(0)
             }
         }
     }
@@ -274,6 +279,33 @@ struct ThreadInfoView: View {
 
         case .manage:
             VStack(alignment: .leading, spacing: 10) {
+                if store.activeProviderID == .messenger {
+                    Button(action: onCustomizeEmoji) {
+                        HStack(spacing: 8) {
+                            Text(QuickChatEmoji.resolve(store.activeHeader?.customEmoji))
+                                .font(.system(size: 15))
+                            Text(store.l10n.text("Thay đổi biểu tượng cảm xúc", "Change emoji"))
+                                .font(.googleSans(size: 12, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                if store.activeProviderID == .messenger {
+                    Button(action: onCustomizeNicknames) {
+                        Label {
+                            Text(store.l10n.text("Chỉnh sửa biệt danh", "Edit nicknames"))
+                        } icon: {
+                            SolarIcon(name: .penNewSquare, size: 14)
+                        }
+                        .font(.googleSans(size: 12, weight: .medium))
+                        .foregroundStyle(accent)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
                 if store.activeThreadIsGroup {
                     if isRenaming {
                         HStack(spacing: 6) {
@@ -396,7 +428,7 @@ struct ThreadInfoView: View {
                     CachedAvatarView(
                         urlString: participant.avatarURL.isEmpty ? nil : participant.avatarURL,
                         title: participant.displayName,
-                        size: 30
+                        size: 36
                     )
                     HStack(spacing: 5) {
                         Text(participant.displayName)

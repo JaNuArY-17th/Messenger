@@ -465,36 +465,6 @@ func TestE2EEReactionRequiresE2EESender(t *testing.T) {
 	}
 }
 
-func TestE2EEQuickReactionUsesNewestMessage(t *testing.T) {
-	state, db := newE2EEActionTestState(t)
-	_, _ = db.Exec(`INSERT INTO threads (id, is_e2ee) VALUES ('42', 1)`)
-	_, _ = db.Exec(`INSERT INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, send_status) VALUES
-		('old','42','200','older',900,0,2),
-		('new','42','100','newer',1100,1,2)`)
-	sender := &captureE2EESender{}
-	state.e2eeActionSenderOverride = sender
-	mux := http.NewServeMux()
-	registerReactionRoutes(mux, state)
-
-	recorder := postE2EEAction(t, mux, http.MethodPost, "/v1/threads/42/quick-reaction", ``)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d body=%q", recorder.Code, recorder.Body.String())
-	}
-	if sender.calls != 1 {
-		t.Fatalf("expected 1 stanza, got %d", sender.calls)
-	}
-	reaction := sender.apps[0].GetPayload().GetContent().GetReactionMessage()
-	if reaction == nil {
-		t.Fatal("expected ReactionMessage content")
-	}
-	if got := reaction.GetKey().GetID(); got != "new" {
-		t.Fatalf("quick reaction targeted %q, want newest message", got)
-	}
-	if got := reaction.GetText(); got != "👍" {
-		t.Fatalf("quick reaction emoji = %q", got)
-	}
-}
-
 func TestHybridMappingThreadRoutesToE2EE(t *testing.T) {
 	state, db := newE2EEActionTestState(t)
 	if _, err := db.Exec(`CREATE TABLE hybrid_thread_mappings (fb_thread_key TEXT PRIMARY KEY, wa_thread_jid TEXT NOT NULL, thread_type INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)`); err != nil {

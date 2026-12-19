@@ -14,6 +14,8 @@ struct MainSplitView: View {
     @State private var isChatListCollapsed = false
     @State private var isPanelAnimating = false
     @State private var panelAnimationTask: Task<Void, Never>?
+    @State private var emojiPickerThreadID: String?
+    @State private var nicknameEditorThreadID: String?
     @State private var isSettingsPresented = false
     @State private var showConnectModal = false
     @State private var modalProvider: MessagingProviderID = .messenger
@@ -123,6 +125,22 @@ struct MainSplitView: View {
                                     emptyDetailState
                                 }
 
+                                if let threadID = emojiPickerThreadID,
+                                   threadID == store.selectedThreadID, store.activeProviderID == .messenger {
+                                    ChatEmojiPickerOverlay(store: store, threadID: threadID) {
+                                        emojiPickerThreadID = nil
+                                    }
+                                    .zIndex(10)
+                                }
+
+                                if let threadID = nicknameEditorThreadID,
+                                   threadID == store.selectedThreadID, store.activeProviderID == .messenger {
+                                    ChatNicknameEditorOverlay(store: store, threadID: threadID) {
+                                        nicknameEditorThreadID = nil
+                                    }
+                                    .zIndex(11)
+                                }
+
                                 if
                                    (store.selectedThreadID != nil || store.activeHeader != nil),
                                    store.previewImageURL != nil {
@@ -139,8 +157,18 @@ struct MainSplitView: View {
                                 Color.clear
                                     .frame(width: 12, height: 1)
 
-                                ThreadInfoView(store: store)
+                                ThreadInfoView(
+                                    store: store,
+                                    onCustomizeEmoji: { emojiPickerThreadID = store.selectedThreadID },
+                                    onCustomizeNicknames: { nicknameEditorThreadID = store.selectedThreadID }
+                                )
                                     .frame(width: 296)
+                                    .overlay {
+                                        if emojiPickerThreadID != nil || nicknameEditorThreadID != nil {
+                                            Color.black.opacity(0.65).clipShape(RoundedRectangle(cornerRadius: 14))
+                                        }
+                                    }
+                                    .allowsHitTesting(emojiPickerThreadID == nil && nicknameEditorThreadID == nil)
                                     .frostedSquircleSurface(cornerRadius: 14)
                                     .transition(.move(edge: .trailing).combined(with: .opacity))
                             }
@@ -149,6 +177,8 @@ struct MainSplitView: View {
                         .animation(Self.panelAnimation, value: isNavRailExpanded)
                         .animation(.easeInOut(duration: 0.18), value: isChatListCollapsed)
                         .animation(.easeInOut(duration: 0.18), value: store.showThreadInfo)
+                        .onChange(of: store.selectedThreadID) { _, _ in emojiPickerThreadID = nil; nicknameEditorThreadID = nil }
+                        .onChange(of: store.activeProviderID) { _, _ in emojiPickerThreadID = nil; nicknameEditorThreadID = nil }
                         .onChange(of: store.selectedFolder) { _, _ in
                             if isChatListCollapsed {
                                 animatePanelChange {
@@ -172,6 +202,13 @@ struct MainSplitView: View {
                 }
                 .padding(.top, Self.headerHeight)
                 .transition(.opacity)
+            }
+        }
+        .task(id: "\(store.activeProviderID.rawValue):\(store.selectedThreadID ?? "")") {
+            guard store.activeProviderID == .messenger, let threadID = store.selectedThreadID else { return }
+            while !Task.isCancelled {
+                _ = try? await store.threadNicknames(threadID: threadID, refresh: true)
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
             }
         }
         .ignoresSafeArea(.container, edges: .top)

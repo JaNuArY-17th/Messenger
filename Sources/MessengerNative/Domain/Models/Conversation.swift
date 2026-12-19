@@ -37,6 +37,8 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
     public let isUnread: Bool
     public let isActive: Bool
     public let isE2EE: Bool
+    public let customEmoji: String?
+    public let customEmojiImageURL: String?
     public let isMuted: Bool
     public let lastActivityTimestampMs: Int64?
     public let unreadCount: Int
@@ -56,6 +58,8 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
         isUnread: Bool = false,
         isActive: Bool = false,
         isE2EE: Bool = false,
+        customEmoji: String? = nil,
+        customEmojiImageURL: String? = nil,
         isMuted: Bool = false,
         lastActivityTimestampMs: Int64? = nil,
         unreadCount: Int = 0,
@@ -74,6 +78,8 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
         self.isUnread = isUnread
         self.isActive = isActive
         self.isE2EE = isE2EE
+        self.customEmoji = customEmoji
+        self.customEmojiImageURL = customEmojiImageURL
         self.isMuted = isMuted
         self.lastActivityTimestampMs = lastActivityTimestampMs
         self.unreadCount = unreadCount
@@ -84,7 +90,7 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, href, title, snippet, timestampText, avatarURL, avatarMembers, isUnread, isActive, isE2EE, isMuted
+        case id, href, title, snippet, timestampText, avatarURL, avatarMembers, isUnread, isActive, isE2EE, isMuted, customEmoji, customEmojiImageURL
         case lastActivityTimestampMs, unreadCount, muteExpireTimeMs, participantIDs, folder, dataSource
     }
 
@@ -100,6 +106,8 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
         isUnread = try c.decodeIfPresent(Bool.self, forKey: .isUnread) ?? false
         isActive = try c.decodeIfPresent(Bool.self, forKey: .isActive) ?? false
         isE2EE = try c.decodeIfPresent(Bool.self, forKey: .isE2EE) ?? false
+        customEmoji = try c.decodeIfPresent(String.self, forKey: .customEmoji)
+        customEmojiImageURL = try c.decodeIfPresent(String.self, forKey: .customEmojiImageURL)
         isMuted = try c.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
         lastActivityTimestampMs = try c.decodeIfPresent(Int64.self, forKey: .lastActivityTimestampMs)
         unreadCount = try c.decodeIfPresent(Int.self, forKey: .unreadCount) ?? (isUnread ? 1 : 0)

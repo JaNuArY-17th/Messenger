@@ -227,6 +227,7 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 		}
 		writeJSON(w, map[string]any{
 			"theme":            readThemeResponse(r.Context(), state.db, r.PathValue("threadID")),
+			"threadEmoji":      readThreadEmoji(r.Context(), state.db, r.PathValue("threadID")),
 			"messages":         messages,
 			"hasMoreCached":    hasMoreCached,
 			"historyState":     availability.State,

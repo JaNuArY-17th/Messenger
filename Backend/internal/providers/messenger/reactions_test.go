@@ -40,37 +40,6 @@ func TestLightspeedReactionStillUsesTask(t *testing.T) {
 	}
 }
 
-// TestQuickReactionLightspeedRegression covers the quick-reaction route's
-// Lightspeed branch after the extraction (newest message selection + task).
-func TestQuickReactionLightspeedRegression(t *testing.T) {
-	state, db := newE2EEActionTestState(t)
-	_, _ = db.Exec(`INSERT INTO threads (id) VALUES ('42')`)
-	_, _ = db.Exec(`INSERT INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, send_status) VALUES
-		('old','42','200','older',900,0,2),
-		('new','42','100','newer',1100,1,2)`)
-	executor := &captureEditExecutor{}
-	state.reactionTaskExecutor = executor
-	e2ee := &captureE2EESender{}
-	state.e2eeActionSenderOverride = e2ee
-	mux := http.NewServeMux()
-	registerReactionRoutes(mux, state)
-
-	recorder := postE2EEAction(t, mux, http.MethodPost, "/v1/threads/42/quick-reaction", ``)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d body=%q", recorder.Code, recorder.Body.String())
-	}
-	if len(executor.tasks) != 1 || e2ee.calls != 0 {
-		t.Fatalf("expected Lightspeed task only: tasks=%d e2ee=%d", len(executor.tasks), e2ee.calls)
-	}
-	task, ok := executor.tasks[0].(*socket.SendReactionTask)
-	if !ok {
-		t.Fatalf("task type = %T", executor.tasks[0])
-	}
-	if task.MessageID != "new" || task.Reaction != "👍" {
-		t.Fatalf("unexpected quick reaction payload: %+v", task)
-	}
-}
-
 // TestLightspeedReactionRemoveSendsEmptyReaction covers the removal path on
 // non-E2EE threads: an empty emoji must go upstream as SendReactionTask with
 // Reaction "" — the same payload the connector uses for reaction removal

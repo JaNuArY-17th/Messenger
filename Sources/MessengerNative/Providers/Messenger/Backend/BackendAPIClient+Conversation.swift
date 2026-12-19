@@ -67,10 +67,6 @@ extension BackendAPIClient {
         )
     }
 
-    func quickReact(threadID: String) async throws {
-        let _: BackendMutationResult = try await request("POST", path: "/v1/threads/\(threadID)/quick-reaction", body: Data("{}".utf8))
-    }
-
     func events(after cursor: Int64, limit: Int = 250) async throws -> BackendSyncEventBatch {
         guard limit > 0 && limit <= 1000 else { throw BackendTransportError.invalidResponse }
         return try await get("/v1/events?after=\(max(cursor, 0))&limit=\(limit)&wait=20")

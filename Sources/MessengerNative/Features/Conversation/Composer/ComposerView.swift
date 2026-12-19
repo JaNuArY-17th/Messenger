@@ -24,6 +24,32 @@ struct ComposerView: View {
         theme?.color(theme?.controls) ?? theme?.color(theme?.outgoing) ?? store.accentTheme.color
     }
 
+    private var quickEmoji: String? {
+        guard store.activeHeader?.threadId == store.selectedThreadID,
+              let emoji = store.activeHeader?.customEmoji?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !emoji.isEmpty, emoji != "👍" else { return nil }
+        return emoji
+    }
+
+    @ViewBuilder private var quickEmojiLabel: some View {
+        if let emoji = quickEmoji {
+            if let raw = store.activeHeader?.customEmojiImageURL,
+               let url = URL(string: raw), url.scheme?.lowercased() == "https", url.host != nil {
+                AsyncImage(url: url) { image in
+                    image.resizable().scaledToFit()
+                } placeholder: {
+                    Text(emoji).font(.system(size: 21))
+                }
+                .frame(width: 23, height: 23)
+            } else {
+                Text(emoji).font(.system(size: 21))
+            }
+        } else {
+            SolarIcon(name: .like, size: 19)
+                .foregroundStyle(accent)
+        }
+    }
+
     var body: some View {
         VStack(spacing: 8) {
             if let error = store.fileSendErrorMessage {
@@ -351,8 +377,7 @@ struct ComposerView: View {
                     Button {
                         store.sendQuickReaction()
                     } label: {
-                        SolarIcon(name: .like, size: 19)
-                            .foregroundStyle(accent)
+                        quickEmojiLabel
                     }
                     .buttonStyle(.plain)
                     .help(store.l10n.sendQuickReaction)

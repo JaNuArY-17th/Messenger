@@ -29,6 +29,7 @@ type messengerRuntime struct {
 	mu                  sync.RWMutex
 	loginMu             sync.Mutex
 	clientEventMu       sync.Mutex
+	nicknameMu          sync.Mutex
 	syncCoordinator     syncCoordinator
 	client              *messagix.Client
 	pendingLogin        *messagix.Client

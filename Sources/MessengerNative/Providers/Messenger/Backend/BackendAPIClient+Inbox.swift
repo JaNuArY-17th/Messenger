@@ -20,6 +20,36 @@ extension BackendAPIClient {
         return page.threads
     }
 
+    func threadNicknames(threadID: String) async throws -> ThreadNicknames {
+        try await get("/v1/threads/\(encodedPathSegment(threadID))/nicknames")
+    }
+
+    func refreshThreadNicknames(threadID: String) async throws -> Bool {
+        struct Response: Decodable, Sendable { let changed: Bool }
+        let result: Response = try await request("POST", path: "/v1/threads/\(encodedPathSegment(threadID))/nicknames/refresh", body: Data("{}".utf8))
+        return result.changed
+    }
+
+    func setThreadNickname(threadID: String, contactID: String, nickname: String) async throws {
+        struct Request: Encodable { let nickname: String }
+        struct Response: Decodable, Sendable { let state: String; let nickname: String }
+        let result: Response = try await request("PUT", path: "/v1/threads/\(encodedPathSegment(threadID))/nicknames/\(encodedPathSegment(contactID))",
+            body: JSONEncoder().encode(Request(nickname: nickname)))
+        guard result.state == "updated", result.nickname == nickname else { throw BackendTransportError.invalidResponse }
+    }
+
+    func setThreadEmoji(threadID: String, emoji: String) async throws {
+        struct Request: Encodable { let emoji: String }
+        struct Response: Decodable { let state: String; let emoji: String }
+        let result: Response = try await request("PUT", path: "/v1/threads/\(encodedPathSegment(threadID))/emoji",
+                                                 body: JSONEncoder().encode(Request(emoji: emoji)))
+        guard result.state == "updated", result.emoji == emoji else { throw BackendTransportError.invalidResponse }
+    }
+
+    func refreshThreadEmoji(threadID: String) async throws -> ThreadEmojiResponse {
+        try await request("POST", path: "/v1/threads/\(encodedPathSegment(threadID))/emoji/refresh", body: Data("{}".utf8))
+    }
+
     func directPeer(threadID: String) async throws -> String {
         struct Peer: Decodable { let peerID: String }
         let peer: Peer = try await get("/v1/threads/\(encodedPathSegment(threadID))/peer")
@@ -138,4 +168,9 @@ extension BackendAPIClient {
         let payload = try JSONEncoder().encode(BlockRequest(block: block))
         let _: BackendMutationResult = try await request("POST", path: "/v1/users/\(encodedPathSegment(userID))/block", body: payload)
     }
+}
+
+struct ThreadEmojiResponse: Decodable, Sendable {
+    let customEmoji: String
+    let customEmojiImageURL: String
 }

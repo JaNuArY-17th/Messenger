@@ -68,6 +68,9 @@ private final class EmojiCatalogLoader {
 }
 
 struct EmojiPickerView: View {
+    var width: CGFloat = 322
+    var embedded = false
+    var maxGridHeight: CGFloat = 330
     let onSelect: (String) -> Void
 
     @AppStorage("messenger.emoji.recent") private var recentEmojiText = ""
@@ -84,7 +87,15 @@ struct EmojiPickerView: View {
     @ObservedObject var injection = InjectionObserver.shared
     #endif
 
-    var body: some View {
+    @ViewBuilder var body: some View {
+        if embedded {
+            pickerContent
+        } else {
+            pickerContent.liquidGlassSurface(cornerRadius: 16, shadowRadius: 18, shadowY: 8)
+        }
+    }
+
+    private var pickerContent: some View {
         VStack(spacing: 0) {
             searchField
                 .padding(.horizontal, 12)
@@ -120,7 +131,7 @@ struct EmojiPickerView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 4)
                 }
-                .frame(maxHeight: 330)
+                .frame(maxHeight: maxGridHeight)
                 .onChange(of: selectedCategory) { _, category in
                     guard normalizedQuery.isEmpty else { return }
                     withAnimation(.easeInOut(duration: 0.18)) { proxy.scrollTo(category, anchor: .top) }
@@ -129,8 +140,7 @@ struct EmojiPickerView: View {
 
             categoryBar
         }
-        .frame(width: 322)
-        .liquidGlassSurface(cornerRadius: 16, shadowRadius: 18, shadowY: 8)
+        .frame(width: width)
         .task {
             if groupedEntries.isEmpty {
                 let loaded = await EmojiCatalogLoader.shared.load()

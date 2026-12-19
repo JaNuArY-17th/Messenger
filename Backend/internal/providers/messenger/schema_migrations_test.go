@@ -36,7 +36,7 @@ func TestMigrateDatabaseSchemaUpgradesLegacyDatabaseAndIsRepeatable(t *testing.T
 	if version != schema.CurrentDatabaseSchemaVersion {
 		t.Fatalf("schema version = %d, want %d", version, schema.CurrentDatabaseSchemaVersion)
 	}
-	for _, column := range []string{"folder", "last_read_at", "is_group", "is_e2ee"} {
+	for _, column := range []string{"folder", "last_read_at", "is_group", "is_e2ee", "custom_emoji", "custom_emoji_image_url"} {
 		if !hasThreadColumn(t, db, column) {
 			t.Errorf("thread column %q was not migrated", column)
 		}

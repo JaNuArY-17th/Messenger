@@ -148,7 +148,7 @@ public struct PollContent: Codable, Hashable, Sendable {
 
 public struct Message: Identifiable, Codable, Hashable, Sendable {
     public let id: String
-    public let senderName: String
+    public var senderName: String
     public let senderID: String?
     public var senderAvatarURL: String?
     public let isOutgoing: Bool
@@ -159,7 +159,7 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
     public let sectionTimestamp: String?
     public let attachments: [MessageAttachment]
     public let reactions: [MessageReaction]
-    public let replyTo: ReplyPreview?
+    public var replyTo: ReplyPreview?
     public let deliveryStatus: String?
     public let seenByAvatars: [String]
     public let readReceipts: [MessageReadReceipt]

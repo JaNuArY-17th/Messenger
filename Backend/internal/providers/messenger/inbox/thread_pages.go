@@ -18,16 +18,18 @@ type ThreadPageCursor struct {
 }
 
 type ThreadPageItem struct {
-	ID            string                `json:"id"`
-	Title         string                `json:"title"`
-	Snippet       string                `json:"snippet"`
-	AvatarURL     string                `json:"avatarURL,omitempty"`
-	AvatarMembers []domain.AvatarMember `json:"avatarMembers,omitempty"`
-	UpdatedAt     int64                 `json:"updatedAt"`
-	Unread        bool                  `json:"unread"`
-	Muted         bool                  `json:"muted"`
-	IsGroup       bool                  `json:"isGroup"`
-	IsE2EE        bool                  `json:"isE2EE"`
+	ID                  string                `json:"id"`
+	Title               string                `json:"title"`
+	Snippet             string                `json:"snippet"`
+	AvatarURL           string                `json:"avatarURL,omitempty"`
+	AvatarMembers       []domain.AvatarMember `json:"avatarMembers,omitempty"`
+	UpdatedAt           int64                 `json:"updatedAt"`
+	Unread              bool                  `json:"unread"`
+	Muted               bool                  `json:"muted"`
+	IsGroup             bool                  `json:"isGroup"`
+	IsE2EE              bool                  `json:"isE2EE"`
+	CustomEmoji         string                `json:"customEmoji,omitempty"`
+	CustomEmojiImageURL string                `json:"customEmojiImageURL,omitempty"`
 }
 
 type ThreadPage struct {
@@ -138,7 +140,7 @@ func RegisterThreadPageRoute(mux *http.ServeMux, db *sql.DB) {
 			) AS resolved_title,
 			t.snippet,
 			` + mapping.ResolvedAvatarSQL(hybrid) + ` AS resolved_avatar,
-			t.updated_at, t.unread, COALESCE(m.muted, 0), t.is_group, t.is_e2ee
+			t.updated_at, t.unread, COALESCE(m.muted, 0), t.is_group, t.is_e2ee, t.custom_emoji, t.custom_emoji_image_url
 			FROM threads t
 			LEFT JOIN thread_mutes m ON m.thread_id=t.id
 			LEFT JOIN contacts c ON c.id=t.id
@@ -156,7 +158,7 @@ func RegisterThreadPageRoute(mux *http.ServeMux, db *sql.DB) {
 		defer rows.Close()
 		for rows.Next() {
 			var item ThreadPageItem
-			if err := rows.Scan(&item.ID, &item.Title, &item.Snippet, &item.AvatarURL, &item.UpdatedAt, &item.Unread, &item.Muted, &item.IsGroup, &item.IsE2EE); err != nil {
+			if err := rows.Scan(&item.ID, &item.Title, &item.Snippet, &item.AvatarURL, &item.UpdatedAt, &item.Unread, &item.Muted, &item.IsGroup, &item.IsE2EE, &item.CustomEmoji, &item.CustomEmojiImageURL); err != nil {
 				http.Error(w, "database read failed", http.StatusInternalServerError)
 				return
 			}

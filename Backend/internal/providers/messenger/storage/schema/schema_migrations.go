@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const CurrentDatabaseSchemaVersion = 15
+const CurrentDatabaseSchemaVersion = 16
 
 func CheckDatabaseSchemaVersion(db *sql.DB) error {
 	var version int
@@ -173,6 +173,12 @@ func MigrateDatabaseSchema(ctx context.Context, db *sql.DB) error {
 		case 15:
 			if err := EnsureTableColumn(db, "message_attachments", "link_description", `ALTER TABLE message_attachments ADD COLUMN link_description TEXT NOT NULL DEFAULT ''`); err != nil {
 				return fmt.Errorf("schema migration %d: add link description: %w", next, err)
+			}
+		case 16:
+			for _, col := range []string{"custom_emoji", "custom_emoji_image_url"} {
+				if err := EnsureTableColumn(db, "threads", col, "ALTER TABLE threads ADD COLUMN "+col+" TEXT NOT NULL DEFAULT ''"); err != nil {
+					return fmt.Errorf("schema migration %d: add %s: %w", next, col, err)
+				}
 			}
 		default:
 			return fmt.Errorf("no migration registered for schema version %d", next)

@@ -24,7 +24,9 @@ extension MessengerStore {
                 title: thread.title,
                 avatarURL: thread.avatarURL,
                 isGroup: threadIsGroupByID[thread.id],
-                isE2EE: thread.isE2EE
+                isE2EE: thread.isE2EE,
+                customEmoji: thread.customEmoji,
+                customEmojiImageURL: thread.customEmojiImageURL
             )
             if let accountID = BackendProcess.shared.activeAccountID {
                 loadDraft(accountID: accountID, threadID: thread.id, socketPath: socketPath)
@@ -54,6 +56,7 @@ extension MessengerStore {
                 _ = try? await api.markThreadRead(threadID: thread.id)
                 guard !Task.isCancelled, self.activeThreadSelectionGeneration == selectionGen else { return }
                 try? await self.loadNativeThreads(socketPath: socketPath)
+                await self.refreshSelectedThreadEmoji(threadID: thread.id, socketPath: socketPath, generation: selectionGen)
             }
             return
         }
@@ -81,6 +84,7 @@ extension MessengerStore {
                 try await self.loadNativeMessages(threadID: threadID, socketPath: socketPath)
                 guard !Task.isCancelled, self.activeThreadSelectionGeneration == selectionGen else { return }
                 try await self.loadNativeThreads(socketPath: socketPath)
+                await self.refreshSelectedThreadEmoji(threadID: threadID, socketPath: socketPath, generation: selectionGen)
             } catch is CancellationError {
                 return
             } catch {
@@ -89,6 +93,18 @@ extension MessengerStore {
                 }
             }
         }
+    }
+
+    func refreshSelectedThreadEmoji(threadID: String, socketPath: String, generation: UInt64) async {
+        let accountID = BackendProcess.shared.activeAccountID
+        guard let result = try? await BackendAPIClient(socketPath: socketPath).refreshThreadEmoji(threadID: threadID),
+              !Task.isCancelled, activeThreadSelectionGeneration == generation,
+              BackendProcess.shared.activeAccountID == accountID,
+              nativeBackendSocketPath == socketPath, selectedThreadID == threadID,
+              var header = activeHeader, header.threadId == threadID else { return }
+        header.customEmoji = result.customEmoji.isEmpty ? nil : result.customEmoji
+        header.customEmojiImageURL = result.customEmojiImageURL.isEmpty ? nil : result.customEmojiImageURL
+        activeHeader = header
     }
 
     nonisolated static func confirmText(_ messages: [Message], optimisticID: String, serverID: String) -> [Message] {
@@ -265,6 +281,10 @@ extension MessengerStore {
         }
         hasMoreCachedHistory = page.hasMoreCached
         historyHasMoreBefore = page.hasMoreBefore
+        if before == nil, activeHeader?.threadId == threadID, let emoji = page.threadEmoji {
+            activeHeader?.customEmoji = emoji.customEmoji.isEmpty ? nil : emoji.customEmoji
+            activeHeader?.customEmojiImageURL = emoji.customEmojiImageURL.isEmpty ? nil : emoji.customEmojiImageURL
+        }
         if before == nil, activeHeader?.threadId == threadID, activeHeader?.theme != page.theme {
             activeHeader?.theme = page.theme
         }

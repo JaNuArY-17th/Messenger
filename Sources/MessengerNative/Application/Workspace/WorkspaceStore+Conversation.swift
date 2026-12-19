@@ -141,6 +141,15 @@ extension WorkspaceStore {
     func removeThreadParticipant(_ contactID: String) {
         session.removeThreadParticipant(contactID)
     }
+    func threadNicknames(threadID: String, refresh: Bool = false) async throws -> ThreadNicknames {
+        try await session.threadNicknames(threadID: threadID, refresh: refresh)
+    }
+    func setThreadNickname(_ nickname: String, contactID: String, threadID: String) async throws {
+        try await session.setThreadNickname(nickname, contactID: contactID, threadID: threadID)
+    }
+    func setThreadEmoji(_ emoji: String, threadID: String) async throws {
+        try await session.setThreadEmoji(emoji, threadID: threadID)
+    }
     func renameActiveThread(_ name: String) {
         session.renameActiveThread(name)
     }

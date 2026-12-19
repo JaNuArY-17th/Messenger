@@ -113,3 +113,8 @@ public struct ThreadParticipant: Decodable, Identifiable, Sendable {
         return contactID
     }
 }
+
+struct ThreadNicknames: Decodable, Sendable {
+    let supported: Bool
+    let participants: [ThreadParticipant]
+}

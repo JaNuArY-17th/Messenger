@@ -1,6 +1,6 @@
 package messenger
 
-// Reaction routes: POST /v1/reactions and POST /v1/threads/{threadID}/quick-reaction.
+// Reaction route: POST /v1/reactions.
 //
 // Lightspeed threads use socket.SendReactionTask (connector HandleMatrixReaction
 // FB branch, handlematrix.go:318). E2EE threads use the
@@ -78,58 +78,7 @@ func registerReactionRoutes(mux *http.ServeMux, state *messengerRuntime) {
 		}
 		writeJSON(w, map[string]string{"state": "sent"})
 	})
-	mux.HandleFunc("POST /v1/threads/{threadID}/quick-reaction", func(w http.ResponseWriter, r *http.Request) {
-		threadID := r.PathValue("threadID")
-		threadKey, err := strconv.ParseInt(threadID, 10, 64)
-		if err != nil || threadKey <= 0 {
-			http.Error(w, "invalid thread ID", http.StatusBadRequest)
-			return
-		}
-		isGroup, encrypted, flagsErr := loadThreadRoutingFlags(r.Context(), state.db, threadID)
-		if flagsErr == nil && encrypted {
-			var msg messageActionContext
-			msg.threadID = threadID
-			err := state.db.QueryRowContext(r.Context(),
-				`SELECT id, timestamp, sender_id FROM messages WHERE thread_id=? ORDER BY timestamp DESC, id DESC LIMIT 1`, threadID).
-				Scan(&msg.id, &msg.timestamp, &msg.senderID)
-			if err != nil {
-				http.Error(w, "conversation has no recent message", http.StatusNotFound)
-				return
-			}
-			msg.isGroup = isGroup
-			msg.encrypted = true
-			reactE2EE(w, r, state, &msg, "👍")
-			return
-		}
-		state.mu.RLock()
-		client, status, actorID, executor := state.client, state.status, state.userID, state.reactionTaskExecutor
-		state.mu.RUnlock()
-		if client == nil || status != "connected" {
-			http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
-			return
-		}
-		if executor == nil {
-			executor = client
-		}
-		var messageID string
-		var timestamp int64
-		if err := state.db.QueryRowContext(r.Context(), `SELECT id, timestamp FROM messages WHERE thread_id=? ORDER BY timestamp DESC, id DESC LIMIT 1`, threadID).Scan(&messageID, &timestamp); err != nil {
-			http.Error(w, "conversation has no recent message", http.StatusNotFound)
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-		defer cancel()
-		response, err := executor.ExecuteTasks(ctx, &socket.SendReactionTask{ThreadKey: threadKey, TimestampMs: timestamp, MessageID: messageID, ActorID: actorID, Reaction: "👍", SyncGroup: 1, SendAttribution: table.MESSENGER_INBOX_IN_THREAD})
-		if err != nil {
-			http.Error(w, "Messenger quick reaction failed", http.StatusBadGateway)
-			return
-		}
-		if err := persistTable(ctx, state.db, response, state.events); err != nil {
-			http.Error(w, "reaction sent but local state could not be updated", http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, map[string]string{"state": "sent"})
-	})
+
 }
 
 // reactE2EE sends a reaction for a message in an E2EE thread over the whatsmeow

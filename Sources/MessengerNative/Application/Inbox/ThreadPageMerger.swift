@@ -30,6 +30,8 @@ enum ThreadPageMerger {
             avatarMembers: row.isGroup == true ? row.avatarMembers : nil,
             isUnread: row.unread,
             isE2EE: row.isE2EE ?? false,
+            customEmoji: row.customEmoji,
+            customEmojiImageURL: row.customEmojiImageURL,
             isMuted: row.muted,
             lastActivityTimestampMs: row.updatedAt > 0 ? row.updatedAt : nil
         )

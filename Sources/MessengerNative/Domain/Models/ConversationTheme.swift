@@ -18,6 +18,8 @@ public struct ActiveThreadHeader: Codable, Equatable, Sendable {
     public let avatarURL: String?
     public let isGroup: Bool?
     public let isE2EE: Bool
+    public internal(set) var customEmoji: String?
+    public internal(set) var customEmojiImageURL: String?
     public internal(set) var theme: ConversationTheme?
 
     public init(
@@ -28,6 +30,8 @@ public struct ActiveThreadHeader: Codable, Equatable, Sendable {
         avatarURL: String? = nil,
         isGroup: Bool? = nil,
         isE2EE: Bool = false,
+        customEmoji: String? = nil,
+        customEmojiImageURL: String? = nil,
         theme: ConversationTheme? = nil
     ) {
         self.threadId = threadId
@@ -37,6 +41,8 @@ public struct ActiveThreadHeader: Codable, Equatable, Sendable {
         self.avatarURL = avatarURL
         self.isGroup = isGroup
         self.isE2EE = isE2EE
+        self.customEmoji = customEmoji
+        self.customEmojiImageURL = customEmojiImageURL
         self.theme = theme
     }
 }

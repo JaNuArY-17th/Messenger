@@ -31,7 +31,7 @@ func TestPersistTableStoresAvatarsBlobStickerAttachmentsRepliesAndReadReceipts(t
 	for _, stmt := range []string{
 		`CREATE TABLE backend_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
 		`INSERT INTO backend_meta (key, value) VALUES ('messenger_user_id', '7')`,
-		`CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT NOT NULL, snippet TEXT NOT NULL DEFAULT '', avatar_url TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 0, folder TEXT NOT NULL DEFAULT 'inbox', last_read_at INTEGER NOT NULL DEFAULT 0, is_group INTEGER NOT NULL DEFAULT 0, is_e2ee INTEGER NOT NULL DEFAULT 0, unread_message_count INTEGER, unread_snapshot_at INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT NOT NULL, snippet TEXT NOT NULL DEFAULT '', avatar_url TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 0, folder TEXT NOT NULL DEFAULT 'inbox', last_read_at INTEGER NOT NULL DEFAULT 0, is_group INTEGER NOT NULL DEFAULT 0, is_e2ee INTEGER NOT NULL DEFAULT 0, unread_message_count INTEGER, unread_snapshot_at INTEGER NOT NULL DEFAULT 0, custom_emoji TEXT NOT NULL DEFAULT '', custom_emoji_image_url TEXT NOT NULL DEFAULT '')`,
 		`CREATE TABLE thread_mutes (thread_id TEXT PRIMARY KEY, muted INTEGER NOT NULL)`,
 		`CREATE TABLE contacts (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', avatar_url TEXT NOT NULL DEFAULT '')`,
 		`CREATE TABLE thread_participants (thread_id TEXT NOT NULL, contact_id TEXT NOT NULL, nickname TEXT NOT NULL DEFAULT '', PRIMARY KEY(thread_id, contact_id))`,
@@ -51,6 +51,8 @@ func TestPersistTableStoresAvatarsBlobStickerAttachmentsRepliesAndReadReceipts(t
 		LSDeleteThenInsertThread: []*table.LSDeleteThenInsertThread{{
 			ThreadKey:               2001,
 			ThreadName:              "Design Team",
+			CustomEmoji:             "🍄",
+			CustomEmojiImageUrl:     "https://scontent.fbcdn.net/emoji.png",
 			ThreadPictureUrl:        "https://scontent.fbcdn.net/group.jpg",
 			Snippet:                 "Ship it",
 			LastActivityTimestampMs: 9000,
@@ -116,7 +118,7 @@ func TestPersistTableStoresAvatarsBlobStickerAttachmentsRepliesAndReadReceipts(t
 	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Threads) != 1 || page.Threads[0].AvatarURL != "https://scontent.fbcdn.net/group.jpg" || !page.Threads[0].IsGroup {
+	if len(page.Threads) != 1 || page.Threads[0].AvatarURL != "https://scontent.fbcdn.net/group.jpg" || !page.Threads[0].IsGroup || page.Threads[0].CustomEmoji != "🍄" || page.Threads[0].CustomEmojiImageURL != "https://scontent.fbcdn.net/emoji.png" {
 		t.Fatalf("unexpected thread page item: %+v", page.Threads)
 	}
 

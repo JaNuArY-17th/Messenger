@@ -98,6 +98,8 @@ extension MessengerStore {
             avatarURL: thread.avatarURL ?? activeHeader?.avatarURL,
             isGroup: threadIsGroupByID[thread.id] ?? activeHeader?.isGroup,
             isE2EE: thread.isE2EE,
+            customEmoji: thread.customEmoji,
+            customEmojiImageURL: thread.customEmojiImageURL,
             theme: activeHeader?.threadId == thread.id ? activeHeader?.theme : nil
         )
         if activeHeader != updated {
@@ -510,21 +512,27 @@ extension MessengerStore {
         fileSendErrorMessage = "The local Messenger backend is not connected."
     }
 
+    func setThreadEmoji(_ emoji: String, threadID: String) async throws {
+        guard selectedThreadID == threadID, let socketPath = nativeBackendSocketPath else {
+            throw BackendTransportError.invalidResponse
+        }
+        let account = BackendProcess.shared.activeAccountID
+        try await BackendAPIClient(socketPath: socketPath).setThreadEmoji(threadID: threadID, emoji: emoji)
+        guard BackendProcess.shared.activeAccountID == account, nativeBackendSocketPath == socketPath else { return }
+        if selectedThreadID == threadID, activeHeader?.threadId == threadID {
+            activeHeader?.customEmoji = emoji
+            activeHeader?.customEmojiImageURL = nil
+        }
+        try? await loadNativeThreads(socketPath: socketPath)
+        if selectedThreadID == threadID {
+            try? await loadNativeMessages(threadID: threadID, socketPath: socketPath)
+        }
+    }
+
     public func sendQuickReaction() {
         guard let threadID = selectedThreadID ?? activeHeader?.threadId else { return }
-        if let socketPath = nativeBackendSocketPath {
-            Task { [weak self] in
-                do {
-                    let api = BackendAPIClient(socketPath: socketPath)
-                    try await api.quickReact(threadID: threadID)
-                    try await self?.loadNativeMessages(threadID: threadID, socketPath: socketPath)
-                } catch {
-                    self?.fileSendErrorMessage = error.localizedDescription
-                }
-            }
-            return
-        }
-        fileSendErrorMessage = "The local Messenger backend is not connected."
+        let header = activeHeader?.threadId == threadID ? activeHeader : nil
+        sendTextMessage(QuickChatEmoji.resolve(header?.customEmoji), clearDraft: false, threadID: threadID)
     }
 
     public func forceSync() {
@@ -781,5 +789,40 @@ extension MessengerStore {
         groupDraftSelections = []
         groupCreateErrorMessage = nil
         if nativeBackendSocketPath != nil { triggerRemoteSearch() }
+    }
+}
+
+extension MessengerStore {
+    func threadNicknames(threadID: String, refresh: Bool) async throws -> ThreadNicknames {
+        guard let socketPath = nativeBackendSocketPath else { throw BackendTransportError.invalidSocketPath }
+        let account = BackendProcess.shared.activeAccountID
+        let api = BackendAPIClient(socketPath: socketPath)
+        var changed = false
+        if refresh {
+            let cached = try await api.threadNicknames(threadID: threadID)
+            if cached.supported { changed = try await api.refreshThreadNicknames(threadID: threadID) }
+        }
+        let result = try await api.threadNicknames(threadID: threadID)
+        guard BackendProcess.shared.activeAccountID == account, nativeBackendSocketPath == socketPath else {
+            throw CancellationError()
+        }
+        if selectedThreadID == threadID {
+            if changed || !result.participants.isEmpty {
+                if let messages = messagesByThread[threadID] {
+                    let updated = ThreadNicknameDisplay.apply(result.participants, to: messages)
+                    if updated != messages { messagesByThread[threadID] = updated }
+                }
+            }
+            if activeThreadIsGroup { threadParticipants = result.participants }
+        }
+        return result
+    }
+
+    func setThreadNickname(_ nickname: String, contactID: String, threadID: String) async throws {
+        guard let socketPath = nativeBackendSocketPath else { throw BackendTransportError.invalidSocketPath }
+        let account = BackendProcess.shared.activeAccountID
+        try await BackendAPIClient(socketPath: socketPath).setThreadNickname(threadID: threadID, contactID: contactID, nickname: nickname)
+        guard BackendProcess.shared.activeAccountID == account, nativeBackendSocketPath == socketPath else { throw CancellationError() }
+        _ = try await threadNicknames(threadID: threadID, refresh: false)
     }
 }

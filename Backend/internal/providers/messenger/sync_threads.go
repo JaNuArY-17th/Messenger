@@ -45,6 +45,9 @@ func persistSyncThreads(ctx context.Context, tx *sql.Tx, batch *table.LSTable, s
 		if err = persistThreadTheme(ctx, tx, threadKey, thread.ThemeFbid, thread.OutgoingBubbleColor); err != nil {
 			return err
 		}
+		if err = persistThreadEmoji(ctx, tx, threadKey, thread.CustomEmoji, thread.CustomEmojiImageUrl, true); err != nil {
+			return err
+		}
 	}
 	for _, thread := range batch.LSUpdateOrInsertThread {
 		threadKey := mapThreadKey(thread.ThreadKey)
@@ -55,6 +58,9 @@ func persistSyncThreads(ctx context.Context, tx *sql.Tx, batch *table.LSTable, s
 			return err
 		}
 		if err = persistThreadTheme(ctx, tx, threadKey, thread.ThemeFbid, thread.OutgoingBubbleColor); err != nil {
+			return err
+		}
+		if err = persistThreadEmoji(ctx, tx, threadKey, thread.CustomEmoji, thread.CustomEmojiImageUrl, false); err != nil {
 			return err
 		}
 	}

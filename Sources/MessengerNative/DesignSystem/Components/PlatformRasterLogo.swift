@@ -20,6 +20,7 @@ struct PlatformRasterLogo: View {
                 .interpolation(.high)
                 .scaledToFit()
                 .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: name == "zalo-logo" ? size * 0.22 : 0, style: .continuous))
                 .accessibilityHidden(true)
         }
     }

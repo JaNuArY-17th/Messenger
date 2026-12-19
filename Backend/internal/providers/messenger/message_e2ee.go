@@ -88,8 +88,7 @@ func loadMessageActionContext(ctx context.Context, db *sql.DB, messageID string)
 }
 
 // loadThreadRoutingFlags resolves the group/encrypted flags for a thread using
-// the same predicate as the text-send route. Used by the quick-reaction route,
-// which picks the newest message before the thread context is known.
+// the same predicate as the text-send route.
 func loadThreadRoutingFlags(ctx context.Context, db *sql.DB, threadID string) (isGroup, encrypted bool, err error) {
 	query := `SELECT COALESCE(is_group, 0), COALESCE(is_e2ee, 0), 0 FROM threads WHERE id = ?`
 	if exists, tblErr := msgstore.TableExistsInDB(ctx, db, "hybrid_thread_mappings"); tblErr == nil && exists {
