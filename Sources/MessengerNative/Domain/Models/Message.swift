@@ -146,6 +146,56 @@ public struct PollContent: Codable, Hashable, Sendable {
     }
 }
 
+public struct MessageMention: Codable, Hashable, Sendable {
+    public let userID: String
+    public let offset: Int
+    public let length: Int
+    public let type: String
+
+    public init(userID: String, offset: Int, length: Int, type: String = "person") {
+        self.userID = userID
+        self.offset = offset
+        self.length = length
+        self.type = type
+    }
+}
+
+public enum MentionKind: String, Codable, Hashable, Sendable {
+    case person
+    case everyone
+}
+
+public struct ComposerMention: Identifiable, Hashable, Sendable {
+    public let id: UUID
+    public let userID: String
+    public let kind: MentionKind
+    public let insertedText: String
+    public var utf16Range: NSRange
+
+    public init(
+        id: UUID = UUID(),
+        userID: String,
+        kind: MentionKind,
+        insertedText: String,
+        utf16Range: NSRange
+    ) {
+        self.id = id
+        self.userID = userID
+        self.kind = kind
+        self.insertedText = insertedText
+        self.utf16Range = utf16Range
+    }
+
+    public var payload: MessageMention {
+        MessageMention(
+            userID: userID,
+            offset: utf16Range.location,
+            length: utf16Range.length,
+            type: kind.rawValue
+        )
+    }
+}
+
 public struct Message: Identifiable, Codable, Hashable, Sendable {
     public let id: String
     public var senderName: String
@@ -169,6 +219,7 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
     public let isPinned: Bool
     public let canForward: Bool
     public let poll: PollContent?
+    public let mentions: [MessageMention]?
     public let optimisticCreatedAt: Date?
     public let optimisticBaselineCount: Int?
 
@@ -206,6 +257,7 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
         case isEdited
         case isPinned, canForward
         case poll
+        case mentions
     }
 
     public init(
@@ -231,6 +283,7 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
         isPinned: Bool = false,
         canForward: Bool = false,
         poll: PollContent? = nil,
+        mentions: [MessageMention]? = nil,
         optimisticCreatedAt: Date? = nil,
         optimisticBaselineCount: Int? = nil
     ) {
@@ -256,6 +309,7 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
         self.isPinned = isPinned
         self.canForward = canForward
         self.poll = poll
+        self.mentions = mentions
         self.optimisticCreatedAt = optimisticCreatedAt
         self.optimisticBaselineCount = optimisticBaselineCount
     }
@@ -284,6 +338,7 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
         isPinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         canForward = try container.decodeIfPresent(Bool.self, forKey: .canForward) ?? false
         poll = try container.decodeIfPresent(PollContent.self, forKey: .poll)
+        mentions = try container.decodeIfPresent([MessageMention].self, forKey: .mentions)
         optimisticCreatedAt = nil
         optimisticBaselineCount = nil
     }

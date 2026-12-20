@@ -343,7 +343,9 @@ extension MessengerStore {
                     if (self.selectedThreadID ?? self.activeHeader?.threadId) == tid {
                         self.threadParticipants = self.threadParticipants.map { participant in
                             guard participant.contactID == contactID else { return participant }
-                            return ThreadParticipant(contactID: participant.contactID, name: participant.name, nickname: participant.nickname, avatarURL: participant.avatarURL, isAdmin: isAdmin, isSelf: participant.isSelf)
+                            var updated = participant
+                            updated.isAdmin = isAdmin
+                            return updated
                         }
                     }
                 }
@@ -813,7 +815,14 @@ extension MessengerStore {
                     if updated != messages { messagesByThread[threadID] = updated }
                 }
             }
-            if activeThreadIsGroup { threadParticipants = result.participants }
+            if !result.participants.isEmpty {
+                let existing = Dictionary(threadParticipants.map { ($0.contactID, $0) }, uniquingKeysWith: { a, _ in a })
+                threadParticipants = result.participants.map { member in
+                    var row = member
+                    row.isAdmin = existing[member.contactID]?.isAdmin ?? member.isAdmin
+                    return row
+                }
+            }
         }
         return result
     }

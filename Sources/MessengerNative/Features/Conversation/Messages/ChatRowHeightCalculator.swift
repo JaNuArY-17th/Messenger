@@ -18,7 +18,7 @@ final class ChatRowHeightCache {
         let topSpacing: Int
         let isThreadFinal: Bool
         let reactionCount: Int
-        let attachmentCount: Int
+        let attachments: [MessageAttachment]
         let hasReply: Bool
         let hasPoll: Bool
         let hasDeliveryOrReceipts: Bool
@@ -56,7 +56,7 @@ final class ChatRowHeightCache {
                 topSpacing: Int(topSpacing),
                 isThreadFinal: grouping.isThreadFinal,
                 reactionCount: msg.reactions.count,
-                attachmentCount: msg.attachments.count,
+                attachments: msg.attachments,
                 hasReply: msg.replyTo != nil,
                 hasPoll: msg.poll != nil,
                 hasDeliveryOrReceipts: hasDeliveryOrReceipts
@@ -126,7 +126,10 @@ final class ChatRowHeightCache {
                 total += 56
             case "link":
                 hasLinks = true
-                total += att.previewURL != nil ? 168 : 74
+                if let layout = LinkPreviewLayout(attachment: att, width: min(280, config.maxBubbleWidth)) {
+                    // messageBodyContent separates attachments with a 3 pt spacing.
+                    total += layout.height + 3
+                }
             default:
                 total += 54
             }

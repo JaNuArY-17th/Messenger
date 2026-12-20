@@ -1,4 +1,64 @@
+import AppKit
 import SwiftUI
+
+/// The card and the table use the same dimensions, including while the image loads.
+@MainActor
+struct LinkPreviewLayout {
+    static let padding: CGFloat = 10
+    static let textSpacing: CGFloat = 4
+
+    let destination: URL
+    let width: CGFloat
+    let imageSize: CGSize
+    let hostHeight: CGFloat
+    let titleHeight: CGFloat
+    let descriptionHeight: CGFloat
+    let title: String
+    let description: String?
+
+    init?(attachment: MessageAttachment, width: CGFloat) {
+        guard let url = URL(string: attachment.url),
+              ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+              url.host != nil else { return nil }
+        destination = url
+        self.width = width
+        let hasImage = !(attachment.previewURL ?? "").isEmpty
+        let rawRatio = attachment.aspectRatio.map { CGFloat($0) } ?? 1.7
+        let ratio = rawRatio.isFinite && rawRatio > 0 ? rawRatio : 1.7
+        let imageHeight = hasImage ? min(280, width / max(0.01, ratio)) : 0
+        imageSize = CGSize(width: min(width, imageHeight * ratio), height: imageHeight)
+        title = attachment.title.flatMap { $0.isEmpty ? nil : $0 } ?? url.absoluteString
+        description = attachment.previewDescription.flatMap { $0.isEmpty ? nil : $0 }
+        let textWidth = max(1, width - Self.padding * 2)
+        hostHeight = Self.textHeight(url.host ?? url.absoluteString, width: textWidth, size: 11, weight: .medium, lines: 1)
+        titleHeight = Self.textHeight(title, width: textWidth, size: 14, weight: .semibold, lines: 3)
+        descriptionHeight = description.map {
+            Self.textHeight($0, width: textWidth, size: 12, weight: .regular, lines: 3)
+        } ?? 0
+    }
+
+    var height: CGFloat {
+        imageSize.height + Self.padding * 2 + hostHeight + titleHeight + Self.textSpacing
+            + (descriptionHeight > 0 ? Self.textSpacing + descriptionHeight : 0)
+    }
+
+    private static func textHeight(_ text: String, width: CGFloat, size: CGFloat, weight: Font.Weight, lines: Int) -> CGFloat {
+        let font: NSFont
+        if AppFontManager.shared.activeFontID == AppFontManager.defaultFontID {
+            let nsWeight: NSFont.Weight = weight == .medium ? .medium : weight == .semibold ? .semibold : .regular
+            font = .systemFont(ofSize: size, weight: nsWeight)
+        } else {
+            font = GoogleSansFont.nsFont(size: size, weight: weight)
+        }
+        let lineHeight = ceil(NSLayoutManager().defaultLineHeight(for: font))
+        let bounds = (text as NSString).boundingRect(
+            with: CGSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]
+        )
+        return min(lineHeight * CGFloat(lines), max(lineHeight, ceil(bounds.height))) + 2
+    }
+}
 
 struct LinkPreviewCard: View {
     let attachment: MessageAttachment
@@ -11,39 +71,36 @@ struct LinkPreviewCard: View {
             : Color(red: 0.89, green: 0.91, blue: 0.94)
     }
 
-    private var destination: URL? {
-        guard let url = URL(string: attachment.url),
-              ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
-              url.host != nil else { return nil }
-        return url
-    }
-
     var body: some View {
-        if let destination {
-            Link(destination: destination) {
+        if let layout = LinkPreviewLayout(attachment: attachment, width: maxWidth) {
+            Link(destination: layout.destination) {
                 VStack(alignment: .leading, spacing: 0) {
-                    if let preview = attachment.previewURL, !preview.isEmpty {
+                    if let preview = attachment.previewURL, layout.imageSize.height > 0 {
                         CachedPhotoView(urlString: preview, maxWidth: maxWidth,
-                                        ratio: attachment.aspectRatio.map { CGFloat($0) } ?? 1.7,
-                                        cornerRadius: 0) {}
+                                        cornerRadius: 0,
+                                        fixedFrame: layout.imageSize) {}
                             .allowsHitTesting(false)
                     }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(destination.host ?? destination.absoluteString)
+                    VStack(alignment: .leading, spacing: LinkPreviewLayout.textSpacing) {
+                        Text(layout.destination.host ?? layout.destination.absoluteString)
                             .font(.googleSans(size: 11, weight: .medium))
                             .foregroundStyle(.secondary)
-                        Text(attachment.title.flatMap { $0.isEmpty ? nil : $0 } ?? destination.absoluteString)
+                            .lineLimit(1)
+                            .frame(height: layout.hostHeight, alignment: .topLeading)
+                        Text(layout.title)
                             .font(.googleSans(size: 14, weight: .semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(3)
-                        if let description = attachment.previewDescription, !description.isEmpty {
+                            .frame(height: layout.titleHeight, alignment: .topLeading)
+                        if let description = layout.description {
                             Text(description)
                                 .font(.googleSans(size: 12, weight: .regular))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(3)
+                                .frame(height: layout.descriptionHeight, alignment: .topLeading)
                         }
                     }
-                    .padding(10)
+                    .padding(LinkPreviewLayout.padding)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(textBackground)
                 }

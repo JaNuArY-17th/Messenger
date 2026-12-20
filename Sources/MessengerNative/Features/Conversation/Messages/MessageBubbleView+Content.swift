@@ -225,7 +225,7 @@ extension MessageBubbleView {
     }
 
     var textBubble: some View {
-        Text(linkedMessageText(message.text))
+        Text(linkedMessageText(message.text, mentions: message.mentions, isOutgoing: message.isOutgoing, fontSize: fontSize))
             .font(.googleSans(size: fontSize, weight: .regular))
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
@@ -279,8 +279,25 @@ extension MessageBubbleView {
     }
 }
 
-private func linkedMessageText(_ text: String) -> AttributedString {
+@MainActor
+private func linkedMessageText(
+    _ text: String,
+    mentions: [MessageMention]? = nil,
+    isOutgoing: Bool = false,
+    fontSize: CGFloat = 14
+) -> AttributedString {
     var result = AttributedString(text)
+    if let mentions, !mentions.isEmpty {
+        let pillColor = isOutgoing ? Color.white.opacity(0.18) : Color.blue.opacity(0.22)
+        for mention in mentions {
+            let nsRange = NSRange(location: mention.offset, length: mention.length)
+            guard let range = Range(nsRange, in: text),
+                  let lower = AttributedString.Index(range.lowerBound, within: result),
+                  let upper = AttributedString.Index(range.upperBound, within: result) else { continue }
+            result[lower..<upper].font = .googleSans(size: fontSize, weight: .semibold)
+            result[lower..<upper].backgroundColor = pillColor
+        }
+    }
     guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return result }
     for match in detector.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
         guard let url = match.url, ["https", "http"].contains(url.scheme?.lowercased() ?? ""),

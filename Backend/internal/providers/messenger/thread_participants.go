@@ -38,7 +38,7 @@ func registerThreadParticipantsRoute(mux *http.ServeMux, state *messengerRuntime
 		}
 		query := fmt.Sprintf(`SELECT p.contact_id,
 			COALESCE(NULLIF(p.nickname, ''), NULLIF(c.name, ''), ''),
-			COALESCE(p.nickname, ''),
+			COALESCE(p.nickname, ''), COALESCE(c.name,''),
 			COALESCE(c.avatar_url, ''),
 			%s
 			FROM thread_participants p
@@ -56,27 +56,28 @@ func registerThreadParticipantsRoute(mux *http.ServeMux, state *messengerRuntime
 		}
 		defer rows.Close()
 		type participantOut struct {
-			ContactID string `json:"contactID"`
-			Name      string `json:"name"`
-			Nickname  string `json:"nickname"`
-			AvatarURL string `json:"avatarURL"`
-			IsAdmin   *bool  `json:"isAdmin"`
-			IsSelf    bool   `json:"isSelf"`
+			ContactID   string `json:"contactID"`
+			Name        string `json:"name"`
+			ProfileName string `json:"profileName"`
+			Nickname    string `json:"nickname"`
+			AvatarURL   string `json:"avatarURL"`
+			IsAdmin     *bool  `json:"isAdmin"`
+			IsSelf      bool   `json:"isSelf"`
 		}
 		participants := make([]participantOut, 0)
 		for rows.Next() {
 			var (
-				contactID, name, nickname, avatarURL string
-				isAdmin                              sql.NullInt64
+				contactID, name, nickname, profileName, avatarURL string
+				isAdmin                                           sql.NullInt64
 			)
-			if err := rows.Scan(&contactID, &name, &nickname, &avatarURL, &isAdmin); err != nil {
+			if err := rows.Scan(&contactID, &name, &nickname, &profileName, &avatarURL, &isAdmin); err != nil {
 				http.Error(w, "database read failed", http.StatusInternalServerError)
 				return
 			}
 			out := participantOut{
 				ContactID: contactID,
 				Name:      name,
-				Nickname:  nickname,
+				Nickname:  nickname, ProfileName: profileName,
 				AvatarURL: avatarURL,
 				IsSelf:    selfID != "" && contactID == selfID,
 			}

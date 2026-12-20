@@ -2,10 +2,13 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -147,4 +150,15 @@ func apiErrorCode(status int) string {
 	default:
 		return "internal_error"
 	}
+}
+
+// WriteSessionVerificationError keeps transient connection failures distinct
+// from a rejected session without returning upstream error details.
+func WriteSessionVerificationError(w http.ResponseWriter, err error, rejection string) {
+	var networkError net.Error
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &networkError) {
+		http.Error(w, "Session verification unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	http.Error(w, rejection, http.StatusUnauthorized)
 }

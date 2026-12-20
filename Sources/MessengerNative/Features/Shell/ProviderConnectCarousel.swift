@@ -47,6 +47,7 @@ struct ProviderConnectCarousel: View {
         ZStack {
             if let form = store.authenticationView(for: selected) {
                 form.environment(\.connectFormUsesSharedBackground, true)
+                    .environment(\.connectLanguage, store.appLanguage)
                     .id(selected)
                     .transition(reduceMotion ? .identity : .asymmetric(
                         insertion: .offset(x: movingForward ? 36 : -36).combined(with: .opacity),

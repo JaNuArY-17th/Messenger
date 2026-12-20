@@ -58,6 +58,15 @@ func PersistMessageStickerID(ctx context.Context, tx *sql.Tx, messageID string, 
 	return err
 }
 
+// PersistMessageMentions stores serialized mention ranges on a persisted message.
+func PersistMessageMentions(ctx context.Context, tx *sql.Tx, messageID, mentionsJSON string) error {
+	if messageID == "" || mentionsJSON == "" {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE messages SET mentions=? WHERE id=? AND mentions=''`, mentionsJSON, messageID)
+	return err
+}
+
 func InferKindFromAttachmentType(attType table.AttachmentType, mimeType, fallback string) string {
 	switch attType {
 	case table.AttachmentTypeSticker, table.AttachmentTypeSelfieSticker, table.AttachmentTypeThirdPartySticker:

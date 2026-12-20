@@ -151,21 +151,7 @@ extension MessengerStore {
         authTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let (api, process, socketPath) = try await ensureBackendReadyForAuth()
-                let login = try await api.login(cookies: cookies, platform: "messenger", nativeSession: nil)
-                guard !Task.isCancelled else { return }
-                let accountID = String(login.userID)
-                try SessionCredentialStore.save(
-                    cookies,
-                    platform: "messenger",
-                    nativeSession: nil,
-                    accountID: accountID
-                )
-                let sessionAPI = api.scoped(to: accountID)
-                process.setActiveAccountID(accountID)
-                let initialEventCursor = try await sessionAPI.currentEventCursor()
-                let threadPage = try await sessionAPI.threadPage()
-                self.activateNativeSession(login: login, page: threadPage, socketPath: socketPath, eventCursor: initialEventCursor)
+                try await self.connectWithCookies(cookies)
             } catch {
                 guard !Task.isCancelled else { return }
                 self.authState = .needsAuth(AuthPromptInfo(
@@ -177,6 +163,20 @@ extension MessengerStore {
             }
             self.finishAuthSubmission()
         }
+    }
+
+    func connectWithCookies(_ cookies: [String: String]) async throws {
+        let (api, _, socketPath) = try await ensureBackendReadyForAuth()
+        try Task.checkCancellation()
+        let login = try await api.login(cookies: cookies, platform: "messenger", nativeSession: nil)
+        try Task.checkCancellation()
+        let accountID = String(login.userID)
+        let sessionAPI = api.scoped(to: accountID)
+        let initialEventCursor = try await sessionAPI.currentEventCursor()
+        let threadPage = try await sessionAPI.threadPage()
+        try Task.checkCancellation()
+        try SessionCredentialStore.save(cookies, platform: "messenger", nativeSession: nil, accountID: accountID)
+        activateNativeSession(login: login, page: threadPage, socketPath: socketPath, eventCursor: initialEventCursor)
     }
 
     public func runBrowserCookieGrabber(mode: String) {
@@ -287,6 +287,7 @@ extension MessengerStore {
         let api = BackendAPIClient(socketPath: socketPath)
         var ready = await waitForBackendReady(api)
         if !ready {
+            try Task.checkCancellation()
             try await process.restart()
             ready = await waitForBackendReady(api)
         }

@@ -1,5 +1,11 @@
 import SwiftUI
 
+enum ConnectFormMetrics {
+    static let controlHeight: CGFloat = 44
+    static let fontSize: CGFloat = 14
+    static let cornerRadius = controlHeight / 2
+}
+
 struct ConnectInputRow<Content: View>: View {
     let icon: SolarIconName
     let accent: Color
@@ -13,10 +19,11 @@ struct ConnectInputRow<Content: View>: View {
                 .frame(width: 18)
             content()
                 .textFieldStyle(.plain)
-                .font(.googleSans(size: 12))
+                .font(.googleSans(size: ConnectFormMetrics.fontSize))
         }
         .padding(.horizontal, 12)
-        .liquidGlassSingleLineInput(cornerRadius: 14, isFocused: isFocused, accent: accent)
+        .frame(height: ConnectFormMetrics.controlHeight)
+        .liquidGlassInputContainer(cornerRadius: ConnectFormMetrics.cornerRadius, cornerStyle: .circular, isFocused: isFocused, accent: accent)
     }
 }
 

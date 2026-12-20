@@ -186,11 +186,11 @@ final class FastTextMessageCellView: NSTableCellView {
 
         let font = GoogleSansFont.nsFont(size: config.fontSize, weight: .regular)
         messageLabel.font = font
-        messageLabel.stringValue = message.text
 
         let isDark = config.colorScheme == .dark
+        let textColor: NSColor
         if message.isOutgoing {
-            let textColor = config.themeOutgoingText.map { NSColor($0) } ?? NSColor.white
+            textColor = config.themeOutgoingText.map { NSColor($0) } ?? NSColor.white
             messageLabel.textColor = textColor
             if config.themeGradient.count >= 2 {
                 bubbleGradientLayer.isHidden = false
@@ -201,7 +201,7 @@ final class FastTextMessageCellView: NSTableCellView {
                 bubbleContainer.layer?.backgroundColor = NSColor(config.accentColor).cgColor
             }
         } else {
-            let textColor = config.themeIncomingText.map { NSColor($0) } ?? NSColor.labelColor
+            textColor = config.themeIncomingText.map { NSColor($0) } ?? NSColor.labelColor
             messageLabel.textColor = textColor
             bubbleGradientLayer.isHidden = true
             if let incoming = config.themeIncoming {
@@ -209,6 +209,26 @@ final class FastTextMessageCellView: NSTableCellView {
             } else {
                 bubbleContainer.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.14 : 0.08).cgColor
             }
+        }
+
+        if let mentions = message.mentions, !mentions.isEmpty {
+            let attr = NSMutableAttributedString(
+                string: message.text,
+                attributes: [.font: font, .foregroundColor: textColor]
+            )
+            let boldFont = GoogleSansFont.nsFont(size: config.fontSize, weight: .semibold)
+            let pillColor = message.isOutgoing
+                ? NSColor.white.withAlphaComponent(0.18)
+                : NSColor.systemBlue.withAlphaComponent(isDark ? 0.28 : 0.16)
+            for mention in mentions {
+                let r = NSRange(location: mention.offset, length: mention.length)
+                if r.location >= 0, r.location + r.length <= attr.length, r.length > 0 {
+                    attr.addAttributes([.font: boldFont, .backgroundColor: pillColor], range: r)
+                }
+            }
+            messageLabel.attributedStringValue = attr
+        } else {
+            messageLabel.stringValue = message.text
         }
         bubbleContainer.alphaValue = message.isOptimistic ? 0.7 : 1.0
         if isHighlighted {

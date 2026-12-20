@@ -119,9 +119,14 @@ extension ZaloStore {
         isLoadingOlderMessages = false
         selectedThreadID = thread.id
         currentDraft = drafts[thread.id] ?? ""
+        pendingDraftMentions = []
+        threadParticipants = []
         showThreadInfo = false
         isOtherTyping = false
         historyLoadNeedsRetry = false
+        if groupIDs.contains(thread.id) {
+            loadZaloThreadParticipants(threadID: thread.id)
+        }
         let hasCached = !(messageCache[thread.id] ?? []).isEmpty
         if hasCached {
             threadLoadState = .idle
@@ -129,6 +134,29 @@ extension ZaloStore {
         } else {
             threadLoadState = .loading(threadID: thread.id)
             Task { await loadMessages(thread.id) }
+        }
+    }
+
+    func loadZaloThreadParticipants(threadID: String) {
+        guard groupIDs.contains(threadID), let api else {
+            threadParticipants = []
+            return
+        }
+        isThreadParticipantsLoading = true
+        let current = generation
+        Task {
+            defer { if selectedThreadID == threadID { isThreadParticipantsLoading = false } }
+            do {
+                let members = try await api.members(threadID)
+                guard generation == current, selectedThreadID == threadID else { return }
+                participantActionErrorMessage = nil
+                threadParticipants = members
+            } catch {
+                if generation == current, selectedThreadID == threadID {
+                    threadParticipants = []
+                    participantActionErrorMessage = error.localizedDescription
+                }
+            }
         }
     }
 
@@ -286,12 +314,13 @@ extension ZaloStore {
         guard let id = selectedThreadID, let api, !currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !hasUncertainSend(threadID: id) else { return }
         let body = currentDraft
+        let mentionsToSend = pendingDraftMentions
         let replyID = replyingToMessage?.id
         let current = generation
-        currentDraft = ""; drafts[id] = nil; replyingToMessage = nil
+        currentDraft = ""; pendingDraftMentions = []; drafts[id] = nil; replyingToMessage = nil
         Task {
             do {
-                let result = try await api.send(body, thread: id, requestID: UUID().uuidString, replyTo: replyID)
+                let result = try await api.send(body, thread: id, requestID: UUID().uuidString, replyTo: replyID, mentions: mentionsToSend)
                 guard generation == current else { return }
                 guard result.state == "sent" else { throw ZaloError.uncertain }
                 draftThreads.remove(id)

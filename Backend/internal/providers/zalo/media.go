@@ -3,13 +3,18 @@ package zalo
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
+	"strconv"
 
 	"github.com/amrakk/zcago/model"
 )
 
 // Zalo returns photo URLs in either an object or a JSON-encoded content string.
 func zaloMediaURLs(c model.Content) (full, preview string) {
+	return attachmentURLs(c, false)
+}
+func attachmentURLs(c model.Content, file bool) (full, preview string) {
 	var root map[string]any
 	if c.Other != nil {
 		root = map[string]any(c.Other)
@@ -54,6 +59,9 @@ func zaloMediaURLs(c model.Content) (full, preview string) {
 			}
 		}
 		return ""
+	}
+	if file {
+		return find([]string{"fileUrl", "fileURL", "href", "url"}), ""
 	}
 	full = find([]string{"hdUrl", "oriUrl", "rawUrl", "normalUrl", "fileUrl", "url", "href"})
 	preview = find([]string{"thumbUrl", "previewUrl", "thumb"})
@@ -177,9 +185,47 @@ func (s *state) repairStoredMedia(ctx context.Context, account string) {
 				continue
 			}
 			if n, _ := res.RowsAffected(); n > 0 {
-				_, _ = s.db.ExecContext(ctx, "UPDATE zalo_messages SET body='' WHERE account=? AND thread=? AND id=?", account, e.thread, e.id)
+				_, _ = s.db.ExecContext(ctx, "UPDATE zalo_messages SET body=? WHERE account=? AND thread=? AND id=?", mapped.Body, account, e.thread, e.id)
 				s.revision.Add(1)
 			}
 		}
 	}
+}
+
+func fileAttachment(id string, c model.Content) attachment {
+	raw, _ := attachmentURLs(c, true)
+	f := attachment{ID: id, Kind: "file", URL: raw}
+	data := map[string]any(c.Other)
+	if c.String != nil {
+		_ = json.Unmarshal([]byte(*c.String), &data)
+	}
+	if c.Attachment != nil {
+		f.Title = c.Attachment.Title
+		if data == nil {
+			data = map[string]any{"params": c.Attachment.Params}
+		}
+	}
+	for i := 0; i < 3 && data != nil; i++ {
+		for _, key := range []string{"fileName", "filename", "title"} {
+			if name, ok := data[key].(string); ok && name != "" {
+				f.Title = name
+				break
+			}
+		}
+		for _, key := range []string{"fileSize", "size"} {
+			if n, e := strconv.ParseInt(fmt.Sprint(data[key]), 10, 64); e == nil && n > 0 {
+				f.FileSize = n
+				break
+			}
+		}
+		nested := data["params"]
+		data = nil
+		switch v := nested.(type) {
+		case string:
+			_ = json.Unmarshal([]byte(v), &data)
+		case map[string]any:
+			data = v
+		}
+	}
+	return f
 }

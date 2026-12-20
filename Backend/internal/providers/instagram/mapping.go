@@ -24,20 +24,28 @@ type thread struct {
 	Folder        string                `json:"folder"`
 	Blocked       *bool                 `json:"blocked,omitempty"`
 }
+type textMention struct {
+	UserID string `json:"userID"`
+	Offset int    `json:"offset"`
+	Length int    `json:"length"`
+	Type   string `json:"type"`
+}
+
 type message struct {
-	ID          string       `json:"id"`
-	ThreadID    string       `json:"threadID"`
-	SenderID    string       `json:"senderID"`
-	SenderName  string       `json:"senderName"`
-	Body        string       `json:"body"`
-	Timestamp   int64        `json:"timestamp"`
-	Outgoing    bool         `json:"outgoing"`
-	Attachments []attachment `json:"attachments"`
-	Reactions   []reaction   `json:"reactions"`
-	ReplyTo     *reply       `json:"replyTo,omitempty"`
-	Edited      bool         `json:"edited"`
-	CanForward  bool         `json:"canForward"`
-	Poll        *poll        `json:"poll,omitempty"`
+	ID          string        `json:"id"`
+	ThreadID    string        `json:"threadID"`
+	SenderID    string        `json:"senderID"`
+	SenderName  string        `json:"senderName"`
+	Body        string        `json:"body"`
+	Timestamp   int64         `json:"timestamp"`
+	Outgoing    bool          `json:"outgoing"`
+	Attachments []attachment  `json:"attachments"`
+	Reactions   []reaction    `json:"reactions"`
+	ReplyTo     *reply        `json:"replyTo,omitempty"`
+	Mentions    []textMention `json:"mentions,omitempty"`
+	Edited      bool          `json:"edited"`
+	CanForward  bool          `json:"canForward"`
+	Poll        *poll         `json:"poll,omitempty"`
 }
 type poll struct {
 	PollID   int64        `json:"pollID"`
@@ -186,7 +194,7 @@ func mapMessage(m *slidetypes.Message, threadID string, ownFBID int64) message {
 		if id == "" {
 			id = a.AttachmentCDNURL
 		}
-		out.Attachments = append(out.Attachments, attachment{ID: id, Kind: kind, URL: a.AttachmentCDNURL, AspectRatio: ratio})
+		out.Attachments = append(out.Attachments, attachment{ID: id, Kind: kind, URL: a.AttachmentCDNURL, PreviewURL: instagramPreviewURL(a.PreviewCDNURL), AspectRatio: ratio})
 	}
 	for _, r := range m.Reactions {
 		if r == nil || r.Reaction == "" {
@@ -204,6 +212,21 @@ func mapMessage(m *slidetypes.Message, threadID string, ownFBID int64) message {
 		if !found {
 			out.Reactions = append(out.Reactions, reaction{Emoji: r.Reaction, Count: 1, ActorIDs: []string{strconv.FormatInt(r.SenderFBID, 10)}})
 		}
+	}
+	for _, mention := range m.Mentions {
+		if mention == nil || mention.Length <= 0 || mention.Offset < 0 {
+			continue
+		}
+		kind := "person"
+		if mention.ProfileRangeType == slidetypes.ProfileRangeTypeThread || mention.ProfileRangeType == slidetypes.ProfileRangeTypeThreadActive {
+			kind = "everyone"
+		}
+		out.Mentions = append(out.Mentions, textMention{
+			UserID: strconv.FormatInt(mention.UserFBID, 10),
+			Offset: mention.Offset,
+			Length: mention.Length,
+			Type:   kind,
+		})
 	}
 	if m.RepliedToMessage != nil {
 		target := m.RepliedToMessage
@@ -268,7 +291,11 @@ func mapMessage(m *slidetypes.Message, threadID string, ownFBID int64) message {
 			add(a, "image")
 		}
 	case *slidetypes.MessageContentFile:
+		before := len(out.Attachments)
 		add(c.Attachment, "file")
+		if len(out.Attachments) > before {
+			out.Attachments[before].Title = c.FileName
+		}
 	case *slidetypes.MessageContentSticker:
 		if c.PreviewURL != "" {
 			out.Attachments = append(out.Attachments, attachment{ID: c.PreviewURL, Kind: "sticker", URL: c.PreviewURL})

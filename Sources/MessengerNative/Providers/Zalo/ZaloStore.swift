@@ -88,6 +88,7 @@ final class ZaloStore: MessagingSession {
     var replyFailed: Bool = false
     var replyFailureMessage: String? = nil
     var replyingToMessage: Message? = nil
+    var pendingDraftMentions: [MessageMention] = []
     var searchFocusTrigger: Int = 0
     var searchQuery: String = ""
     var selectedFolder: InboxFolder = .chats

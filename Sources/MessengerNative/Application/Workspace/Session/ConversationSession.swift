@@ -33,6 +33,7 @@ protocol ConversationSession: AnyObject {
     func closeReactionDetails()
     func indexForVisibleMessage(_ id: String) -> Int?
     func loadOlderMessages()
+    func sharedPage(thread: String, before: SharedCursor) async throws -> SharedPage
     func loadOlderPage(for threadID: String) async -> Bool
     func loadThreadParticipants()
     func messageGroupingInfo(for messageID: String) -> MessageGroupInfo

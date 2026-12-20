@@ -195,6 +195,7 @@ extension MessengerStore {
     func sendTextMessage(_ text: String, clearDraft: Bool, retryReply: ReplyPreview? = nil, threadID: String? = nil) {
         let tid = threadID ?? selectedThreadID ?? activeHeader?.threadId ?? "active"
         let existingMessages = messagesByThread[tid] ?? []
+        let mentionsToSend = clearDraft ? pendingDraftMentions : []
         let replyPreview: ReplyPreview? = clearDraft ? replyingToMessage.map {
             ReplyPreview(senderName: $0.isOutgoing ? "You" : $0.senderName, snippet: $0.replyQuoteSnippet, targetID: $0.id)
         } : retryReply
@@ -210,6 +211,7 @@ extension MessengerStore {
             replyTo: replyPreview,
             deliveryStatus: "Sending",
             isOptimistic: true,
+            mentions: mentionsToSend.isEmpty ? nil : mentionsToSend,
             optimisticCreatedAt: Date()
         )
         NativeResponsivenessMetrics.shared.beginOptimisticSend(messageID: optID)
@@ -217,6 +219,7 @@ extension MessengerStore {
         recordOutgoingSend(in: tid)
         if clearDraft {
             currentDraft = ""
+            pendingDraftMentions = []
             replyingToMessage = nil
         }
 
@@ -234,7 +237,8 @@ extension MessengerStore {
                         threadID: tid,
                         clientRequestID: requestID,
                         body: text,
-                        replyToMessageID: replyToMessageID
+                        replyToMessageID: replyToMessageID,
+                        mentions: mentionsToSend
                     )
                     guard BackendProcess.shared.activeAccountID == accountID else { return }
                     guard result.clientRequestID == requestID else {

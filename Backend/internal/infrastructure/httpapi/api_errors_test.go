@@ -1,7 +1,11 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -87,5 +91,24 @@ func TestErrorEnvelopeHandlerPreservesSuccessAndStructuredErrors(t *testing.T) {
 				t.Fatalf("response = %d %q, want %d %q", response.Code, response.Body.String(), test.code, test.body)
 			}
 		})
+	}
+}
+
+func TestSessionVerificationErrors(t *testing.T) {
+	for _, test := range []struct {
+		err     error
+		status  int
+		message string
+	}{
+		{nil, 401, "Session rejected"},
+		{errors.New("private upstream details"), 401, "Session rejected"},
+		{context.DeadlineExceeded, 503, "Session verification unavailable"},
+		{fmt.Errorf("wrapped: %w", &net.DNSError{Err: "private upstream details"}), 503, "Session verification unavailable"},
+	} {
+		w := httptest.NewRecorder()
+		WriteSessionVerificationError(w, test.err, "Session rejected")
+		if w.Code != test.status || w.Body.String() != test.message+"\n" {
+			t.Errorf("unexpected response: %d %q", w.Code, w.Body.String())
+		}
 	}
 }

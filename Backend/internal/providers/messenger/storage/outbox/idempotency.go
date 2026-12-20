@@ -17,6 +17,7 @@ type PayloadFingerprint struct {
 	ThreadID         string `json:"threadID"`
 	Body             string `json:"body"`
 	ReplyToMessageID string `json:"replyToMessageID,omitempty"`
+	MentionsJSON     string `json:"mentionsJSON,omitempty"`
 	Filename         string `json:"filename,omitempty"`
 	MimeType         string `json:"mimeType,omitempty"`
 	ContentSHA256    string `json:"contentSHA256,omitempty"`

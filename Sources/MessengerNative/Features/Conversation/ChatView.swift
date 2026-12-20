@@ -28,6 +28,7 @@ struct ChatView: View {
             )
 
             ComposerView(store: store)
+                .zIndex(20)
         }
         .background {
             ZStack {

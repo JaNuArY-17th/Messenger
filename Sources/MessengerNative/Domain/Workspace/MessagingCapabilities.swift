@@ -22,11 +22,12 @@ struct MessagingCapabilities: OptionSet, Sendable {
     static let blocking = Self(rawValue: 1 << 15)
     static let outboxResolution = Self(rawValue: 1 << 16)
     static let textRepliesOnly = Self(rawValue: 1 << 17)
-    static let zalo: Self = [.pinning, .outboxResolution, .replies, .textRepliesOnly]
-    static let instagram: Self = [.attachments, .stickers, .replies, .reactions, .editing, .unsending, .forwarding, .groups, .pinning, .groupManagement, .messageRequests, .deletion, .blocking, .outboxResolution]
+    static let mentions = Self(rawValue: 1 << 18)
+    static let zalo: Self = [.pinning, .outboxResolution, .replies, .textRepliesOnly, .mentions]
+    static let instagram: Self = [.attachments, .stickers, .replies, .reactions, .editing, .unsending, .forwarding, .groups, .pinning, .groupManagement, .messageRequests, .deletion, .blocking, .outboxResolution, .mentions]
 
     static let messenger: Self = [
         .attachments, .stickers, .gifs, .replies, .reactions,
-        .editing, .unsending, .forwarding, .polls, .conversationManagement, .groups, .pinning, .groupManagement, .messageRequests, .deletion, .blocking
+        .editing, .unsending, .forwarding, .polls, .conversationManagement, .groups, .pinning, .groupManagement, .messageRequests, .deletion, .blocking, .mentions
     ]
 }

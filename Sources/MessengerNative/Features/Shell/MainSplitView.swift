@@ -19,6 +19,7 @@ struct MainSplitView: View {
     @State private var panelAnimationTask: Task<Void, Never>?
     @State private var emojiPickerThreadID: String?
     @State private var nicknameEditorThreadID: String?
+    @State private var nicknameMember: ThreadParticipant?
     @State private var isSettingsPresented = false
     @State private var showConnectModal = false
     @State private var modalProvider: MessagingProviderID = .messenger
@@ -166,8 +167,8 @@ struct MainSplitView: View {
                                 }
 
                                 if let threadID = nicknameEditorThreadID,
-                                   threadID == store.selectedThreadID, store.activeProviderID == .messenger {
-                                    ChatNicknameEditorOverlay(store: store, threadID: threadID) {
+                                   threadID == store.selectedThreadID, store.activeProviderID == .messenger || store.activeProviderID == .zalo {
+                                    ChatNicknameEditorOverlay(store: store, threadID: threadID, target: nicknameMember) {
                                         nicknameEditorThreadID = nil
                                     }
                                     .zIndex(11)
@@ -192,8 +193,12 @@ struct MainSplitView: View {
                                 ThreadInfoView(
                                     store: store,
                                     onCustomizeEmoji: { emojiPickerThreadID = store.selectedThreadID },
-                                    onCustomizeNicknames: { nicknameEditorThreadID = store.selectedThreadID }
+                                    onCustomizeNicknames: { member in
+                                        nicknameMember = member
+                                        nicknameEditorThreadID = store.selectedThreadID
+                                    }
                                 )
+                                    .id(store.selectedConversationID)
                                     .frame(width: 296)
                                     .overlay {
                                         if emojiPickerThreadID != nil || nicknameEditorThreadID != nil {
@@ -210,6 +215,7 @@ struct MainSplitView: View {
                         .animation(.easeInOut(duration: 0.18), value: isChatListCollapsed)
                         .animation(.easeInOut(duration: 0.18), value: store.showThreadInfo)
                         .onChange(of: store.selectedThreadID) { _, _ in emojiPickerThreadID = nil; nicknameEditorThreadID = nil }
+                        .onChange(of: store.selectedConversationID) { _, _ in nicknameMember = nil; nicknameEditorThreadID = nil }
                         .onChange(of: store.activeProviderID) { _, _ in emojiPickerThreadID = nil; nicknameEditorThreadID = nil }
                         .onChange(of: store.selectedFolder) { _, _ in
                             if isChatListCollapsed {

@@ -5,29 +5,6 @@ struct NativeAuthView: View {
     @Bindable var store: MessengerStore
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
     @Environment(\.connectFormUsesSharedBackground) private var usesSharedBackground
-    @Environment(\.colorScheme) private var colorScheme
-
-    @State private var accountMode = false
-    @State private var passwordVisible = false
-    @FocusState private var accountField: String?
-    @State private var inputs: [String: String] = [:]
-    @Environment(\.locale) private var locale
-    private func tr(_ vi: String, _ en: String) -> String { locale.language.languageCode?.identifier == "vi" ? vi : en }
-    @State private var showAdvanced: Bool = false
-    @State private var cUserInput: String = ""
-    @State private var xsInput: String = ""
-    @State private var datrInput: String = ""
-    @State private var cookieValidationError: String?
-    @State private var toastMessage: String?
-
-    @FocusState private var focusedField: AuthField?
-
-    private enum AuthField: Hashable {
-        case cUser
-        case xs
-        case datr
-    }
-
     private var accent: Color {
         store.accentTheme.color
     }
@@ -44,36 +21,6 @@ struct NativeAuthView: View {
             }
 
             contentForAuthState
-                .frame(width: 440)
-                .padding(24)
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if let toastMessage {
-                authToast(toastMessage)
-                    .padding(20)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
-        .task(id: toastMessage) {
-            guard toastMessage != nil else { return }
-            try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 0.2)) {
-                toastMessage = nil
-            }
-        }
-        .task(id: store.authState) {
-            if case .needsAuth(let prompt) = store.authState,
-               let error = prompt.errorMessage,
-               !error.isEmpty {
-                presentToast(error)
-            }
-        }
-        .onChange(of: cookieValidationError) { _, error in
-            if let error, !error.isEmpty { presentToast(error) }
-        }
-        .onChange(of: store.browserGrabErrorMessage) { _, error in
-            if let error, !error.isEmpty { presentToast(error) }
         }
     }
 
@@ -97,29 +44,23 @@ struct NativeAuthView: View {
                     if let error = prompt.errorMessage {
                         errorBanner(error)
                     }
-                    Button(tr("Thử kết nối lại", "Retry connection")) {
+                    Button(store.l10n.text("Thử kết nối lại", "Retry connection")) {
                         Task { await store.startSession() }
                     }
+                    .buttonStyle(ConnectButtonStyle(tint: MessagingProviderID.messenger.inboxThemeColor))
                 }
+                .frame(maxWidth: 440)
+                .padding(24)
             case "loading":
                 loadingView(
                     title: prompt.title.isEmpty ? "Connecting to Messenger" : prompt.title,
                     message: prompt.message.isEmpty ? "Preparing your encrypted conversations…" : prompt.message
                 )
-            case "error":
-                VStack(spacing: 14) {
-                    Text(prompt.title.isEmpty ? "Sign-in failed" : prompt.title)
-                        .font(.googleSans(size: 21, weight: .bold))
-                    errorBanner(prompt.errorMessage ?? prompt.message)
-                    if prompt.title == "Connection failed", let path = BackendProcess.shared.socketPath {
-                        Button(tr("Thử kết nối lại", "Retry connection")) {
-                            Task { await store.restoreNativeSession(socketPath: path) }
-                        }
-                    }
-                    loginFormView()
-                }
             default:
-                loginFormView()
+                CookieLoginForm(provider: .messenger, tint: MessagingProviderID.messenger.inboxThemeColor,
+                                login: store.connectWithCookies) {
+                    MessengerBubbleLogo(size: 88)
+                }
             }
 
         case .ready:
@@ -152,233 +93,6 @@ struct NativeAuthView: View {
         }
     }
 
-    // MARK: - Login Form View
-
-    private var messengerBlue: Color { Color(red: 0.06, green: 0.53, blue: 0.99) }
-    private var messengerPurple: Color { Color(red: 0.60, green: 0.24, blue: 0.96) }
-
-    private func loginFormView() -> some View {
-        VStack(spacing: 22) {
-            MessengerBubbleLogo(size: 88)
-
-            Text(tr("Chào mừng đến Messenger", "Welcome to Messenger"))
-                .font(.googleSans(size: 23, weight: .bold))
-            if accountMode || store.nativeLoginStep != nil {
-                if let step = store.nativeLoginStep {
-                    Text(step.displayInstructions).font(.callout)
-                    if let wait = step.displayAndWait {
-                        if let url = wait.imageURL, let imageURL = URL(string: url) {
-                            AsyncImage(url: imageURL) { $0.resizable().scaledToFit() } placeholder: { ProgressView() }
-                                .frame(maxHeight: 180)
-                        }
-                        Button(tr("Kiểm tra xác nhận", "Check approval")) { store.submitNativeSignIn([:]) }
-                    }
-                    ForEach(Array(step.inputAttachments.enumerated()), id: \.offset) { _, attachment in
-                        if let data = attachment.content, let image = NSImage(data: data) {
-                            Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 180)
-                        }
-                    }
-                    ForEach(step.inputFields) { field in
-                        VStack(alignment: .leading) {
-                            Text(field.name).font(.caption)
-                            if let options = field.options, !options.isEmpty {
-                                Picker(field.name, selection: binding(field.id)) {
-                                    Text(tr("Chọn", "Select")).tag("")
-                                    ForEach(options, id: \.value) { option in
-                                        Text(option.label).tag(option.value)
-                                    }
-                                }.labelsHidden()
-                            } else if field.type == "password" {
-                                SecureField(field.name, text: binding(field.id))
-                                    .textContentType(.password)
-                            } else {
-                                TextField(field.name, text: binding(field.id))
-                            }
-                        }
-                    }
-                    if step.hasNativeInputFields {
-                        Button(tr("Tiếp tục", "Continue")) {
-                            store.submitNativeSignIn(inputs)
-                            inputs.removeAll()
-                        }.buttonStyle(MessengerLoginButtonStyle(tint: messengerBlue))
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ConnectInputRow(icon: .userID, accent: accent, isFocused: accountField == "username") {
-                            TextField(tr("Email hoặc số điện thoại", "Email or phone"), text: binding("username"))
-                                .textContentType(.username)
-                                .focused($accountField, equals: "username")
-                                .onSubmit { accountField = "password" }
-                        }
-
-                        ConnectInputRow(icon: .lock, accent: accent, isFocused: accountField == "password") {
-                            Group {
-                                if passwordVisible {
-                                    TextField(tr("Mật khẩu", "Password"), text: binding("password"))
-                                } else {
-                                    SecureField(tr("Mật khẩu", "Password"), text: binding("password"))
-                                }
-                            }
-                            .textContentType(.password)
-                            .focused($accountField, equals: "password")
-                            .onSubmit { submitAccountForm() }
-                            Button {
-                                passwordVisible.toggle()
-                                accountField = "password"
-                            } label: {
-                                SolarIcon(name: passwordVisible ? .eyeOff : .eye, size: 13)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(passwordVisible ? tr("Ẩn mật khẩu", "Hide password") : tr("Hiện mật khẩu", "Show password"))
-                        }
-
-                        Button(tr("Đăng nhập", "Sign in")) { submitAccountForm() }
-                            .buttonStyle(LiquidGlassPrimaryButtonStyle(accent: accent))
-                            .disabled(inputs["username", default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                                      inputs["password", default: ""].isEmpty || store.nativeLoginBusy)
-                    }
-                    .font(.googleSans(size: 12))
-                    .frame(maxWidth: .infinity)
-                    .onAppear { accountField = "username" }
-                }
-                if store.nativeLoginBusy { ProgressView().controlSize(.small) }
-                if let error = store.nativeLoginError { Text(error).foregroundStyle(.red) }
-                HStack {
-                    if store.nativeLoginStep?.canCancelStep == true {
-                        Button(tr("Bước trước", "Previous step")) {
-                            inputs.removeAll()
-                            store.backNativeSignIn()
-                        }
-                    }
-                    Button(tr("Hủy", "Cancel")) {
-                        inputs.removeAll()
-                        accountMode = false
-                        store.cancelNativeSignIn()
-                    }
-                }
-            } else {
-                Button { accountMode = true } label: {
-                    loginMethodLabel(tr("Đăng nhập bằng tài khoản", "Sign in with account"), isBusy: false)
-                }.buttonStyle(MessengerLoginButtonStyle(tint: messengerBlue))
-                Button { store.runBrowserCookieGrabber(mode: "--login") } label: {
-                    loginMethodLabel(tr("Đăng nhập qua trình duyệt", "Sign in with browser"), isBusy: store.isGrabbingBrowserCookies)
-                }.buttonStyle(MessengerLoginButtonStyle(tint: messengerBlue))
-                    .disabled(store.isGrabbingBrowserCookies || store.isSubmittingAuth)
-            }
-            if let status = store.browserGrabStatusMessage, !status.isEmpty {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(status)
-                        .font(.googleSans(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Button {
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                    showAdvanced.toggle()
-                    cookieValidationError = nil
-                }
-                if showAdvanced && cUserInput.isEmpty {
-                    focusedField = .cUser
-                }
-            } label: {
-                HStack(spacing: 7) {
-                    Text("Advance")
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .rotationEffect(.degrees(showAdvanced ? 180 : 0))
-                }
-                .font(.googleSans(size: 13, weight: .medium))
-                .foregroundStyle(.secondary)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if showAdvanced {
-                advancedImportView
-                    .transition(.connectDisclosure)
-            }
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private func submitAccountForm() {
-        guard !store.nativeLoginBusy,
-              !(inputs["username"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !(inputs["password"] ?? "").isEmpty else { return }
-        accountField = nil
-        passwordVisible = false
-        store.submitNativeSignIn(inputs)
-        inputs.removeAll()
-    }
-
-    private func binding(_ key: String) -> Binding<String> {
-        Binding(get: { inputs[key] ?? "" }, set: { inputs[key] = $0 })
-    }
-
-    private func loginMethodLabel(_ title: String, isBusy: Bool) -> some View {
-        HStack(spacing: 9) {
-            if isBusy {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(.white)
-            }
-            Text(title)
-                .font(.googleSans(size: 14, weight: .semibold))
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private var advancedImportView: some View {
-        VStack(spacing: 12) {
-            ConnectHelpPanel(lines: [
-                "Open messenger.com in your browser and sign in.",
-                "Copy c_user, xs, and datr from DevTools → Application → Cookies."
-            ])
-
-            VStack(spacing: 10) {
-                ConnectInputRow(icon: .userID, accent: messengerBlue, isFocused: focusedField == .cUser) {
-                    TextField("c_user", text: $cUserInput)
-                        .focused($focusedField, equals: .cUser)
-                        .onSubmit { focusedField = .xs }
-                }
-
-                ConnectInputRow(icon: .lock, accent: messengerBlue, isFocused: focusedField == .xs) {
-                    SecureField("xs", text: $xsInput)
-                        .focused($focusedField, equals: .xs)
-                        .onSubmit { focusedField = .datr }
-                }
-
-                ConnectInputRow(icon: .lock, accent: messengerBlue, isFocused: focusedField == .datr) {
-                    SecureField("datr", text: $datrInput)
-                        .focused($focusedField, equals: .datr)
-                        .onSubmit { submitImportedSession() }
-                }
-            }
-
-            Button {
-                submitImportedSession()
-            } label: {
-                loginMethodLabel("Sign In", isBusy: store.isSubmittingAuth)
-            }
-            .buttonStyle(MessengerLoginButtonStyle(tint: messengerBlue))
-            .disabled(store.isSubmittingAuth || cUserInput.isEmpty || xsInput.isEmpty || datrInput.isEmpty)
-        }
-    }
-
-    private func submitImportedSession() {
-        guard !store.isSubmittingAuth else { return }
-        let ok = store.importSessionCookies(cUser: cUserInput, xs: xsInput, datr: datrInput)
-        if ok {
-            cookieValidationError = nil
-        } else {
-            cookieValidationError = "c_user, xs, and datr cookies are required."
-        }
-    }
-
     // MARK: - Error Banner
 
     private func errorBanner(_ message: String) -> some View {
@@ -400,80 +114,5 @@ struct NativeAuthView: View {
                     .strokeBorder(Color.red.opacity(0.35), lineWidth: 0.8)
             }
         }
-    }
-
-    private func presentToast(_ message: String) {
-        withAnimation(.easeInOut(duration: 0.2)) {
-            toastMessage = message
-        }
-    }
-
-    private func authToast(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: 9) {
-            SolarIcon(name: .dangerTriangle, size: 14)
-                .foregroundStyle(.red)
-                .padding(.top, 1)
-            Text(message)
-                .font(.googleSans(size: 12.5, weight: .medium))
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .frame(maxWidth: 340, alignment: .leading)
-        .background(liquidGlassEnabled ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color(nsColor: .controlBackgroundColor)), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-        .overlay {
-            if liquidGlassEnabled {
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .strokeBorder(Color.red.opacity(0.42), lineWidth: 0.9)
-            }
-        }
-        .shadow(color: liquidGlassEnabled ? .black.opacity(0.18) : .clear, radius: 16, y: 7)
-        .accessibilityAddTraits(.updatesFrequently)
-    }
-}
-
-struct MessengerLoginButtonStyle: ButtonStyle {
-    let tint: Color
-    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(.white)
-            .padding(.vertical, 12)
-            .padding(.horizontal, 18)
-            .background {
-                if liquidGlassEnabled {
-                    Capsule()
-                        .fill(.ultraThinMaterial)
-                        .overlay {
-                            Capsule().fill(
-                                LinearGradient(
-                                    colors: [tint.opacity(0.88), tint.opacity(0.68)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                        }
-                } else {
-                    Capsule().fill(tint)
-                }
-            }
-            .overlay {
-                if liquidGlassEnabled {
-                    Capsule()
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.62), Color.white.opacity(0.13)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 0.9
-                        )
-                }
-            }
-            .shadow(color: liquidGlassEnabled ? tint.opacity(configuration.isPressed ? 0.20 : 0.34) : .clear, radius: configuration.isPressed ? 5 : 12, y: configuration.isPressed ? 2 : 6)
-            .scaleEffect(configuration.isPressed ? 0.985 : 1)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }

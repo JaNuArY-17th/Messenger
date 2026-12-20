@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"messenger-native/backend/internal/infrastructure/httpapi"
 	"messenger-native/backend/internal/providers/messenger/storage/accounts"
 	"net/http"
 	"os"
@@ -219,7 +220,7 @@ func registerCookieLoginRoute(mux *http.ServeMux, state *messengerRuntime, db *s
 		account, initialTable, err := client.LoadMessagesPage(ctx)
 		if err != nil {
 			client.Disconnect()
-			http.Error(w, "Messenger login or inbox load failed", http.StatusUnauthorized)
+			httpapi.WriteSessionVerificationError(w, err, "Messenger login or inbox load failed")
 			return
 		}
 		if err := accounts.Prepare(ctx, db, strconv.FormatInt(account.GetFBID(), 10)); err != nil {

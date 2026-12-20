@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"messenger-native/backend/internal/infrastructure/httpapi"
 
@@ -15,6 +17,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
+	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/util/exhttp"
 	"go.mau.fi/util/jsontime"
@@ -112,7 +115,7 @@ func (s *runtimeState) login(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	viewer, _, err := client.LoadIndex(ctx)
 	if err != nil || viewer == nil || client.GetOwnFBID() <= 0 || viewer.ID != c.Get(cookies.IGCookieDSUserID) {
-		http.Error(w, "Instagram session could not be verified", 401)
+		httpapi.WriteSessionVerificationError(w, err, "Instagram session could not be verified")
 		return
 	}
 	account := strconv.FormatInt(client.GetOwnFBID(), 10)
@@ -441,11 +444,12 @@ func (s *runtimeState) messages(w http.ResponseWriter, r *http.Request) {
 func (s *runtimeState) send(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var input struct {
-		RequestID   string `json:"requestID"`
-		Body        string `json:"body"`
-		ReplyTo     string `json:"replyTo"`
-		ForwardFrom string `json:"forwardFrom"`
-		ForwardOwn  bool   `json:"forwardOwn"`
+		RequestID   string        `json:"requestID"`
+		Body        string        `json:"body"`
+		ReplyTo     string        `json:"replyTo"`
+		ForwardFrom string        `json:"forwardFrom"`
+		ForwardOwn  bool          `json:"forwardOwn"`
+		Mentions    []textMention `json:"mentions,omitempty"`
 	}
 	if !decode(w, r, &input) {
 		return
@@ -477,6 +481,11 @@ func (s *runtimeState) send(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	fingerprint := input.Body + "\x00" + input.ReplyTo
+	if len(input.Mentions) > 0 {
+		if encoded, err := json.Marshal(input.Mentions); err == nil {
+			fingerprint += "\x00" + string(encoded)
+		}
+	}
 	if input.ForwardFrom != "" {
 		fingerprint += "\x00" + forwardLongID + "\x00" + strconv.FormatBool(input.ForwardOwn)
 	}
@@ -498,7 +507,11 @@ func (s *runtimeState) send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	otid := strconv.FormatInt(methods.GenerateEpochID(), 10)
-	req := &slidetypes.SendTextRequest{OfflineThreadingID: otid, Text: slidetypes.SensitiveString{Value: input.Body}}
+	sendBody, socketMentions := prepareInstagramMentions(input.Body, id, input.Mentions)
+	req := &slidetypes.SendTextRequest{OfflineThreadingID: otid, Text: slidetypes.SensitiveString{Value: sendBody}}
+	if len(socketMentions) > 0 {
+		req.Mentions, req.MentionedUserIDs, req.Commands = slidetypes.SocketMentionsToInput(socketMentions)
+	}
 	if strings.HasPrefix(id, "new-") {
 		userID, _ := strconv.ParseInt(strings.TrimPrefix(id, "new-"), 10, 64)
 		user, err := client.GetUserForNewDM(r.Context(), userID)
@@ -538,6 +551,59 @@ func (s *runtimeState) send(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	httpapi.WriteJSON(w, result)
+}
+
+func prepareInstagramMentions(body, threadID string, mentions []textMention) (string, socket.Mentions) {
+	if len(mentions) == 0 {
+		return body, nil
+	}
+	u16 := utf16.Encode([]rune(body))
+	parsedThreadID, _ := strconv.ParseInt(threadID, 10, 64)
+	shift := 0
+	var out socket.Mentions
+	for _, m := range mentions {
+		if m.Length <= 0 || m.Offset < 0 {
+			continue
+		}
+		off := m.Offset + shift
+		if m.Type == "everyone" {
+			if parsedThreadID <= 0 {
+				continue
+			}
+			if off >= 0 && off < len(u16) && u16[off] == '@' {
+				u16 = slices.Concat(u16[:off+1], []uint16{0x200d}, u16[off+1:])
+				shift++
+				out = append(out, socket.Mention{
+					ID:     parsedThreadID,
+					Offset: off,
+					Length: m.Length + 1,
+					Type:   socket.MentionTypeThread,
+				})
+			} else {
+				out = append(out, socket.Mention{
+					ID:     parsedThreadID,
+					Offset: off,
+					Length: m.Length,
+					Type:   socket.MentionTypeThread,
+				})
+			}
+			continue
+		}
+		uid, err := strconv.ParseInt(m.UserID, 10, 64)
+		if err != nil || uid <= 0 {
+			continue
+		}
+		out = append(out, socket.Mention{
+			ID:     uid,
+			Offset: off,
+			Length: m.Length,
+			Type:   socket.MentionTypePerson,
+		})
+	}
+	if shift > 0 {
+		body = string(utf16.Decode(u16))
+	}
+	return body, out
 }
 
 func (s *runtimeState) read(w http.ResponseWriter, r *http.Request) {

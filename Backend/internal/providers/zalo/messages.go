@@ -35,6 +35,8 @@ type avatarMember struct {
 	AvatarURL string `json:"avatarURL"`
 }
 type attachment struct {
+	Title       string  `json:"title,omitempty"`
+	FileSize    int64   `json:"fileSize,omitempty"`
 	ID          string  `json:"id"`
 	Kind        string  `json:"kind"`
 	URL         string  `json:"url"`
@@ -46,15 +48,22 @@ type reply struct {
 	Snippet    string `json:"snippet"`
 	TargetID   string `json:"targetID"`
 }
+type textMention struct {
+	UserID string `json:"userID"`
+	Offset int    `json:"offset"`
+	Length int    `json:"length"`
+	Type   string `json:"type"`
+}
 type message struct {
-	ReplyTo     *reply       `json:"replyTo,omitempty"`
-	Attachments []attachment `json:"attachments"`
-	ID          string       `json:"id"`
-	SenderID    string       `json:"senderID"`
-	SenderName  string       `json:"senderName"`
-	Body        string       `json:"body"`
-	Timestamp   int64        `json:"timestamp"`
-	Outgoing    bool         `json:"outgoing"`
+	ReplyTo     *reply        `json:"replyTo,omitempty"`
+	Attachments []attachment  `json:"attachments"`
+	Mentions    []textMention `json:"mentions,omitempty"`
+	ID          string        `json:"id"`
+	SenderID    string        `json:"senderID"`
+	SenderName  string        `json:"senderName"`
+	Body        string        `json:"body"`
+	Timestamp   int64         `json:"timestamp"`
+	Outgoing    bool          `json:"outgoing"`
 }
 
 func initSchema(db *sql.DB) error {
@@ -190,6 +199,23 @@ func mapMessage(m model.Message, group bool, account string) (string, message, b
 			}
 		}
 	}
+	if d.MsgType == "chat.link" || d.MsgType == "chat.lin:" || d.MsgType == "share.link" {
+		if a := d.Content.Attachment; a != nil {
+			if u, e := url.Parse(a.Href); e == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" {
+				out.Attachments = append(out.Attachments, attachment{ID: d.MsgID, Kind: "link", URL: a.Href, Title: a.Title})
+				if out.Body == a.Title {
+					out.Body = ""
+				}
+			}
+		}
+	}
+	if d.MsgType == "share.fil:" || d.MsgType == "share.file" || d.MsgType == "chat.file" || d.MsgType == "chat.share.file" {
+		f := fileAttachment(d.MsgID, d.Content)
+		out.Attachments = append(out.Attachments, f)
+		if out.Body == f.Title || out.Body == "Attachment" || out.Body == "Zalo message" || strings.HasPrefix(out.Body, "{") {
+			out.Body = ""
+		}
+	}
 	if d.Quote != nil {
 		name := d.Quote.FromD
 		if name == "" {
@@ -203,16 +229,17 @@ func mapMessage(m model.Message, group bool, account string) (string, message, b
 	}
 	return threadKey(id, group), out, true
 }
-func messageData(m model.Message) (model.TMessage, bool) {
+func messageData(m model.Message) (model.TGroupMessage, bool) {
 	switch v := m.(type) {
 	case model.UserMessage:
-		return v.Data, true
+		return model.TGroupMessage{TMessage: v.Data}, true
 	case model.GroupMessage:
-		return v.Data.TMessage, true
+		return v.Data, true
 	default:
-		return model.TMessage{}, false
+		return model.TGroupMessage{}, false
 	}
 }
+
 var (
 	errInvalidMessage = errors.New("invalid message")
 	errInvalidThread  = errors.New("invalid thread")

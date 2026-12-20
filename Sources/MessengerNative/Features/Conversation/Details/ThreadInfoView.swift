@@ -3,12 +3,13 @@ import SwiftUI
 struct ThreadInfoView: View {
     @Bindable var store: WorkspaceStore
     var onCustomizeEmoji: () -> Void = {}
-    var onCustomizeNicknames: () -> Void = {}
+    var onCustomizeNicknames: (ThreadParticipant?) -> Void = { _ in }
+    @State private var library: SharedTab?
 
-    @State private var expandedSections: Set<InfoSection> = []
+    @State var expandedSections: Set<InfoSection> = []
     @State private var hoveredSection: InfoSection?
 
-    private enum InfoSection: String, CaseIterable, Identifiable {
+    enum InfoSection: String, CaseIterable, Identifiable {
         case chatInfo
         case members
         case manage
@@ -35,7 +36,7 @@ struct ThreadInfoView: View {
     /// Admin actions are only offered when Messenger has confirmed the
     /// current user is an admin of this group (is_admin reported via sync).
     private var canManageMembers: Bool {
-        store.threadParticipants.first(where: { $0.isSelf })?.isAdmin == true
+        store.activeProviderID != .zalo && store.threadParticipants.first(where: { $0.isSelf })?.isAdmin == true
     }
 
     private var isPendingMessageRequest: Bool {
@@ -65,15 +66,18 @@ struct ThreadInfoView: View {
         return store.activeThread?.isMuted == true ? store.l10n.mutedBadge : ""
     }
 
-    private var sharedImages: [MessageAttachment] {
-        store.activeMessages.flatMap { $0.attachments.filter { $0.kind == "image" } }
-    }
-
-    private var sharedLinks: [MessageAttachment] {
-        store.activeMessages.flatMap { $0.attachments.filter { $0.kind == "link" } }
-    }
-
     var body: some View {
+        ZStack {
+            info.opacity(library == nil ? 1 : 0)
+                .allowsHitTesting(library == nil)
+                .accessibilityHidden(library != nil)
+            if let library {
+                SharedLibrary(store: store, tab: library) { self.library = nil }
+            }
+        }
+    }
+
+    private var info: some View {
         CustomScrollView {
             VStack(spacing: 22) {
                 // Top Profile Header
@@ -177,7 +181,7 @@ struct ThreadInfoView: View {
 
     private func accordionSection(_ section: InfoSection) -> some View {
         let isExpanded = expandedSections.contains(section)
-        return VStack(alignment: .leading, spacing: 0) {
+        return VStack(alignment: .leading, spacing: 2) {
             Button {
                 withAnimation(.easeInOut(duration: 0.18)) {
                     if isExpanded {
@@ -197,7 +201,7 @@ struct ThreadInfoView: View {
                         .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 12)
+                .frame(height: 44)
                 .background {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(Color.primary.opacity(hoveredSection == section ? 0.06 : 0))
@@ -213,8 +217,7 @@ struct ThreadInfoView: View {
 
             if isExpanded {
                 sectionContent(section)
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 10)
+
                     .transition(.opacity)
                     .zIndex(0)
             }
@@ -225,7 +228,7 @@ struct ThreadInfoView: View {
     private func sectionContent(_ section: InfoSection) -> some View {
         switch section {
         case .chatInfo:
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
                     SolarIcon(name: isE2EE ? .shieldLock : .chatRound, size: 12)
                         .foregroundStyle(accent)
@@ -233,44 +236,21 @@ struct ThreadInfoView: View {
                         .font(.googleSans(size: 12, weight: .regular))
                         .foregroundStyle(.secondary)
                 }
+                .modifier(InfoRow())
                 if let tid = store.selectedThreadID ?? store.activeHeader?.threadId {
                     Text("ID: \(tid)")
                         .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.tertiary).modifier(InfoRow())
                 }
             }
 
         case .mediaAndFiles:
-            if sharedImages.isEmpty && sharedLinks.isEmpty {
-                Text(store.l10n.noSharedMedia)
-                    .font(.googleSans(size: 12, weight: .regular))
-                    .foregroundStyle(.secondary)
-            } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    if !sharedImages.isEmpty {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: 6)], spacing: 6) {
-                            ForEach(sharedImages.prefix(9)) { img in
-                                CachedPhotoView(urlString: img.url, maxWidth: 80) {
-                                    store.previewImageURL = img.url
-                                }
-                                .frame(height: 64)
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            }
-                        }
-                    }
-                    ForEach(sharedLinks.prefix(4)) { link in
-                        if let url = URL(string: link.url) {
-                            Link(destination: url) {
-                                Label {
-                                    Text(link.title ?? link.url)
-                                } icon: {
-                                    SolarIcon(name: .link, size: 12)
-                                }
-                                .font(.googleSans(size: 11.5, weight: .regular))
-                                .lineLimit(1)
-                            }
-                        }
-                    }
+            VStack(spacing: 2) {
+                ForEach(SharedTab.allCases, id: \.self) { tab in
+                    Button { library = tab } label: {
+                        Label(tab.rawValue, systemImage: tab.icon).font(.googleSans(size: 13, weight: .medium))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.buttonStyle(InfoButtonStyle())
                 }
             }
 
@@ -278,7 +258,7 @@ struct ThreadInfoView: View {
             membersSectionContent
 
         case .manage:
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
                 if store.activeProviderID == .messenger {
                     Button(action: onCustomizeEmoji) {
                         HStack(spacing: 8) {
@@ -290,10 +270,10 @@ struct ThreadInfoView: View {
                         }
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(InfoButtonStyle())
                 }
-                if store.activeProviderID == .messenger {
-                    Button(action: onCustomizeNicknames) {
+                if store.activeProviderID == .messenger && !store.activeThreadIsGroup {
+                    Button { onCustomizeNicknames(nil) } label: {
                         Label {
                             Text(store.l10n.text("Chỉnh sửa biệt danh", "Edit nicknames"))
                         } icon: {
@@ -304,7 +284,7 @@ struct ThreadInfoView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(InfoButtonStyle())
                 }
                 if store.activeThreadIsGroup {
                     if isRenaming {
@@ -334,7 +314,7 @@ struct ThreadInfoView: View {
                                 .font(.googleSans(size: 12, weight: .medium))
                                 .foregroundStyle(accent)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(InfoButtonStyle())
                     }
                 }
                 if isPendingMessageRequest {
@@ -349,7 +329,7 @@ struct ThreadInfoView: View {
                             .font(.googleSans(size: 12, weight: .medium))
                             .foregroundStyle(accent)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(InfoButtonStyle())
                     .disabled(store.isThreadActionRunning)
                 }
                 if store.capabilities.contains(.conversationManagement) {
@@ -364,7 +344,7 @@ struct ThreadInfoView: View {
                         .font(.googleSans(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(InfoButtonStyle())
                 .disabled(store.isThreadActionRunning)
                 }
 
@@ -377,7 +357,7 @@ struct ThreadInfoView: View {
             }
 
         case .privacyAndSupport:
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
                 if store.activeProviderID == .messenger {
                     Button {
                         store.openRestoreMessagesSheet()
@@ -390,7 +370,7 @@ struct ThreadInfoView: View {
                             .font(.googleSans(size: 12, weight: .medium))
                             .foregroundStyle(accent)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(InfoButtonStyle())
                 }
 
                 Button {
@@ -404,7 +384,7 @@ struct ThreadInfoView: View {
                         .font(.googleSans(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(InfoButtonStyle())
             }
         }
     }
@@ -412,13 +392,13 @@ struct ThreadInfoView: View {
     // MARK: - Members (group threads)
 
     private var membersSectionContent: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 2) {
             if store.isThreadParticipantsLoading && store.threadParticipants.isEmpty {
                 ProgressView()
                     .controlSize(.small)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if store.threadParticipants.isEmpty && !store.isThreadParticipantsLoading {
+            if store.threadParticipants.isEmpty && !store.isThreadParticipantsLoading && store.participantActionErrorMessage == nil {
                 Text(store.l10n.noMembersLabel)
                     .font(.googleSans(size: 11.5))
                     .foregroundStyle(.secondary)
@@ -427,73 +407,43 @@ struct ThreadInfoView: View {
                 HStack(spacing: 8) {
                     CachedAvatarView(
                         urlString: participant.avatarURL.isEmpty ? nil : participant.avatarURL,
-                        title: participant.displayName,
+                        title: participant.primaryName,
                         size: 36
                     )
-                    HStack(spacing: 5) {
-                        Text(participant.displayName)
-                            .font(.googleSans(size: 12, weight: .medium))
-                            .lineLimit(1)
-                        if participant.isSelf {
-                            memberBadge(store.l10n.selfBadgeLabel)
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 3) {
+                            Text(participant.primaryName).font(.googleSans(size: 12, weight: .medium)).lineLimit(1)
+                            if participant.isSelf { memberBadge(store.l10n.selfBadgeLabel).fixedSize() }
+                            if participant.isAdmin == true { memberBadge(store.l10n.adminBadgeLabel).fixedSize() }
                         }
-                        if participant.isAdmin == true {
-                            memberBadge(store.l10n.adminBadgeLabel)
+                        if !participant.nickname.isEmpty && participant.nickname != participant.primaryName {
+                            Text(participant.nickname).font(.googleSans(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                         }
-                    }
-                    Spacer(minLength: 4)
+                    }.help(participant.primaryName)
+                    Spacer(minLength: 0)
                     if canManageMembers && !participant.isSelf {
-                        Button {
-                            store.updateThreadParticipantAdmin(participant.contactID, isAdmin: participant.isAdmin != true)
-                        } label: {
-                            Text(participant.isAdmin == true ? store.l10n.demoteAdminLabel : store.l10n.promoteAdminLabel)
-                                .font(.googleSans(size: 11, weight: .medium))
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(accent)
-                        .disabled(store.isThreadActionRunning)
-
-                        Button {
-                            memberToRemove = participant
-                        } label: {
-                            SolarIcon(name: .closeCircle, size: 13)
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help(store.l10n.removeMemberLabel)
+                        Menu {
+                            Button(participant.isAdmin == true ? store.l10n.demoteAdminLabel : store.l10n.promoteAdminLabel) {
+                                store.updateThreadParticipantAdmin(participant.contactID, isAdmin: participant.isAdmin != true)
+                            }
+                            Button(store.l10n.removeMemberLabel, role: .destructive) { memberToRemove = participant }
+                        } label: { Image(systemName: "ellipsis") }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                         .disabled(store.isThreadActionRunning)
                     }
-                }
+                    if canEdit(participant) {
+                        Button { onCustomizeNicknames(participant) } label: {
+                            SolarIcon(name: .penNewSquare, size: 15).foregroundStyle(accent).frame(width: 28,height: 36).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(store.activeProviderID == .zalo ? store.l10n.text("Sửa tên gợi nhớ","Edit contact alias") : store.l10n.text("Sửa biệt danh","Edit nickname"))
+                    }
+                }.modifier(InfoRow())
             }
 
-            TextField(store.l10n.addMemberPlaceholder, text: $store.participantSearchQuery)
-                .textFieldStyle(.roundedBorder)
-                .font(.googleSans(size: 12))
-                .onChange(of: store.participantSearchQuery) { _, newValue in
-                    store.searchThreadParticipantsToAdd(newValue)
-                }
-            ForEach(store.participantSearchResults.filter { result in
-                !store.threadParticipants.contains { $0.contactID == (result.nativeUserID ?? "") }
-            }) { result in
-                Button {
-                    if let userID = result.nativeUserID {
-                        store.addThreadParticipant(userID)
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        CachedAvatarView(urlString: result.avatarURL, title: result.title, size: 26)
-                        Text(result.title)
-                            .font(.googleSans(size: 12))
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        SolarIcon(name: .addCircle, size: 12)
-                            .foregroundStyle(accent)
-                    }
-                }
-                .buttonStyle(.plain)
-                .disabled(store.isThreadActionRunning || result.nativeUserID == nil)
+            if store.threadParticipants.first?.partial == true {
+                Text(store.l10n.text("Chỉ hiển thị một phần danh sách.", "Only some members are available.")).font(.caption).foregroundStyle(.secondary)
             }
-
             if let error = store.participantActionErrorMessage {
                 Text(error)
                     .font(.googleSans(size: 11, weight: .medium))
@@ -521,6 +471,17 @@ struct ThreadInfoView: View {
         }
     }
 
+    private func canEdit(_ member: ThreadParticipant) -> Bool {
+        guard store.recoveryState == .online else { return false }
+        switch store.activeProviderID {
+        case .messenger:
+            return !isE2EE && store.historyConnectionStatus == "connected" &&
+                store.threadParticipants.count > 1 && store.threadParticipants.contains(where: { $0.isSelf })
+        case .zalo: return member.canEditNickname == true && !member.isSelf
+        case .instagram: return false
+        }
+    }
+
     private func memberBadge(_ text: String) -> some View {
         Text(text)
             .font(.googleSans(size: 9.5, weight: .semibold))
@@ -528,5 +489,27 @@ struct ThreadInfoView: View {
             .padding(.vertical, 1.5)
             .background(Capsule().fill(accent.opacity(0.14)))
             .foregroundStyle(accent)
+    }
+}
+
+private struct InfoRow: ViewModifier {
+    @State private var hovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 18).padding(.trailing, 10)
+            .frame(height: 44)
+            .background(Color.primary.opacity(hovered ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+    }
+}
+
+private struct InfoButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .modifier(InfoRow())
+            .opacity(configuration.isPressed ? 0.7 : 1)
     }
 }

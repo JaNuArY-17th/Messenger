@@ -122,10 +122,15 @@ struct ZaloAPI: Sendable {
         for user in users { ZaloMediaLoader.shared.register(user.avatarURL, client: client) }
         return users
     }
-    func send(_ body: String, thread: String, requestID: String, replyTo: String? = nil) async throws -> ZaloSend {
-        struct Request: Encodable { let requestID: String; let body: String; let replyTo: String? }
+    func send(_ body: String, thread: String, requestID: String, replyTo: String? = nil, mentions: [MessageMention]? = nil) async throws -> ZaloSend {
+        struct Request: Encodable { let requestID: String; let body: String; let replyTo: String?; let mentions: [MessageMention]? }
         return try await client.request("POST", path: "/v1/zalo/send/" + client.encodedPathSegment(thread),
-                                        body: JSONEncoder().encode(Request(requestID: requestID, body: body, replyTo: replyTo)))
+                                        body: JSONEncoder().encode(Request(requestID: requestID, body: body, replyTo: replyTo, mentions: mentions?.isEmpty == false ? mentions : nil)))
+    }
+    func members(_ thread: String) async throws -> [ThreadParticipant] {
+        let members: [ThreadParticipant] = try await client.get("/v1/zalo/threads/\(client.encodedPathSegment(thread))/members")
+        for member in members { ZaloMediaLoader.shared.register(member.avatarURL, client: client) }
+        return members
     }
     func read(_ id: String) async throws {
         let _: BackendMutationResult = try await client.request("POST", path: "/v1/zalo/read/" + client.encodedPathSegment(id), body: Data("{}".utf8))

@@ -31,6 +31,11 @@ extension MessengerStore {
         set { composerService.replyingToMessage = newValue }
         _modify { yield &composerService.replyingToMessage }
     }
+    public var pendingDraftMentions: [MessageMention] {
+        get { composerService.pendingDraftMentions }
+        set { composerService.pendingDraftMentions = newValue }
+        _modify { yield &composerService.pendingDraftMentions }
+    }
     public var editingMessageID: String? {
         get { composerService.editingMessageID }
         set { composerService.editingMessageID = newValue }

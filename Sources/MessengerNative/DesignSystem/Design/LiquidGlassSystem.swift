@@ -305,6 +305,7 @@ struct LiquidGlassPillModifier: ViewModifier {
 
 struct LiquidGlassInputContainerModifier: ViewModifier {
     let cornerRadius: CGFloat
+    var cornerStyle: RoundedCornerStyle = .continuous
     let isFocused: Bool
     let accent: Color
 
@@ -312,7 +313,7 @@ struct LiquidGlassInputContainerModifier: ViewModifier {
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: cornerStyle)
         let borderColor: Color = isFocused
             ? accent.opacity(0.65)
             : Color.white.opacity(colorScheme == .dark ? 0.16 : 0.48)
@@ -487,12 +488,14 @@ extension View {
 
     func liquidGlassInputContainer(
         cornerRadius: CGFloat = 14,
+        cornerStyle: RoundedCornerStyle = .continuous,
         isFocused: Bool = false,
         accent: Color = .accentColor
     ) -> some View {
         modifier(
             LiquidGlassInputContainerModifier(
                 cornerRadius: cornerRadius,
+                cornerStyle: cornerStyle,
                 isFocused: isFocused,
                 accent: accent
             )

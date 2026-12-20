@@ -1,9 +1,15 @@
 import Foundation
 
 extension AuthService {
+    private static let requiredSessionCookieNames = ["c_user", "xs", "datr"]
+
+    static func validatedMessengerCookies(_ parsed: [String: String]) -> [String: String]? {
+        guard hasRequiredSessionCookies(parsed), let id = Int64(parsed["c_user"] ?? ""), id > 0 else { return nil }
+        return parsed.filter { requiredSessionCookieNames.contains($0.key) }
+    }
+
     static func hasRequiredSessionCookies(_ cookies: [String: String]) -> Bool {
-        let required = ["c_user", "xs", "datr"]
-        return required.allSatisfy { !(cookies[$0]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
+        requiredSessionCookieNames.allSatisfy { !(cookies[$0]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
     }
 
     static func isASCIIDigit(_ character: Character) -> Bool {

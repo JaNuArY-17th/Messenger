@@ -1,0 +1,96 @@
+import Foundation
+import Observation
+
+/// Belongs to a single connect screen. Only the explicit sign-in action sends data.
+@MainActor @Observable
+final class CookieLoginDraft {
+    enum Status {
+        case empty, missingText, incomplete, wrongPlatform, ready, submitting, rejected, retry
+    }
+
+    private(set) var status: Status = .empty
+    @ObservationIgnored private var cookies: [String: String] = [:]
+    @ObservationIgnored private var submission: Task<Void, Never>?
+
+    var canSubmit: Bool { status == .ready || status == .retry }
+
+    func paste(_ text: String?, for provider: MessagingProviderID) {
+        guard submission == nil else { return }
+        cookies.removeAll()
+        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            status = .missingText
+            return
+        }
+        let parsed = AuthService.parseSessionCookies(from: text)
+        let messenger = AuthService.validatedMessengerCookies(parsed)
+        let instagram = InstagramStore.validatedCookies(parsed)
+        switch provider {
+        case .messenger:
+            guard instagram == nil else { status = .wrongPlatform; return }
+            cookies = messenger ?? [:]
+        case .instagram:
+            guard messenger == nil else { status = .wrongPlatform; return }
+            cookies = instagram ?? [:]
+        case .zalo:
+            status = .wrongPlatform
+            return
+        }
+        status = cookies.isEmpty ? .incomplete : .ready
+    }
+
+    func updateField(_ name: String, value: String, for provider: MessagingProviderID) {
+        guard submission == nil else { return }
+        var fields = cookies
+        fields[name] = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch provider {
+        case .messenger:
+            cookies = fields.filter { ["c_user", "xs", "datr"].contains($0.key) }
+            status = AuthService.validatedMessengerCookies(cookies) == nil ? .incomplete : .ready
+        case .instagram:
+            cookies = fields.filter { InstagramStore.cookieNames.contains($0.key) }
+            status = InstagramStore.validatedCookies(cookies) == nil ? .incomplete : .ready
+        case .zalo:
+            cookies.removeAll()
+            status = .wrongPlatform
+        }
+        if cookies.values.allSatisfy(\.isEmpty) { status = .empty }
+    }
+
+    @discardableResult
+    func submit(_ login: @escaping @MainActor ([String: String]) async throws -> Void) -> Task<Void, Never>? {
+        guard canSubmit, submission == nil else { return nil }
+        status = .submitting
+        let task = Task { [weak self, cookies] in
+            guard let self, !Task.isCancelled else { return }
+            do {
+                try await login(cookies)
+                guard !Task.isCancelled else { return }
+                self.cookies.removeAll()
+                status = .empty
+            } catch {
+                guard !Task.isCancelled else { return }
+                switch error {
+                case BackendTransportError.httpFailure(400, _),
+                     BackendTransportError.httpFailure(401, _),
+                     BackendTransportError.httpFailure(403, _),
+                     InstagramError.invalidSession:
+                    self.cookies.removeAll()
+                    status = .rejected
+                default:
+                    // Never display raw backend errors or clipboard contents.
+                    status = .retry
+                }
+            }
+            submission = nil
+        }
+        submission = task
+        return task
+    }
+
+    func clear() {
+        submission?.cancel()
+        submission = nil
+        cookies.removeAll()
+        status = .empty
+    }
+}

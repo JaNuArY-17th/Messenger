@@ -249,8 +249,8 @@ extension MessengerStore {
                 let data = try await BackendAPIClient(socketPath: socketPath).media(attachmentID: attachment.id)
                 let directory = downloads.appendingPathComponent("MessengerNative", isDirectory: true)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let safeName = URL(fileURLWithPath: attachment.title ?? "attachment").lastPathComponent
-                let fileURL = directory.appendingPathComponent("\(UUID().uuidString)-\(safeName)")
+                let fileName = AttachmentFileName.make(mimeType: attachment.mimeType, originalName: attachment.title, data: data)
+                let fileURL = directory.appendingPathComponent(fileName)
                 try await Task.detached(priority: .userInitiated) { try data.write(to: fileURL, options: .atomic) }.value
                 NSWorkspace.shared.open(fileURL)
             } catch {

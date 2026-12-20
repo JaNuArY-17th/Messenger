@@ -88,13 +88,21 @@ struct UncertainSend: Decodable, Identifiable, Sendable {
     var id: String { clientRequestID }
 }
 
-public struct ThreadParticipant: Decodable, Identifiable, Sendable {
+public struct ThreadParticipant: Decodable, Identifiable, Hashable, Sendable {
     public let contactID: String
     public let name: String
-    public let nickname: String
+    public internal(set) var nickname: String
     public let avatarURL: String
-    public let isAdmin: Bool?
+    public internal(set) var isAdmin: Bool?
     public let isSelf: Bool
+    var profileName: String?
+    var canEditNickname: Bool?
+    var partial: Bool?
+
+    var primaryName: String {
+        let profile = (profileName ?? name).trimmingCharacters(in: .whitespacesAndNewlines)
+        return profile.isEmpty ? displayName : profile
+    }
 
     public init(contactID: String, name: String, nickname: String, avatarURL: String, isAdmin: Bool?, isSelf: Bool) {
         self.contactID = contactID

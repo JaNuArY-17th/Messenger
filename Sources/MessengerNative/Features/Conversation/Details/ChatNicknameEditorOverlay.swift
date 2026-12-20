@@ -3,6 +3,9 @@ import SwiftUI
 struct ChatNicknameEditorOverlay: View {
     @Bindable var store: WorkspaceStore
     let threadID: String
+    var target: ThreadParticipant? = nil
+    @FocusState private var focused: Bool
+    private var zalo: Bool { store.activeProviderID == .zalo }
     let onDismiss: () -> Void
 
     @State private var members: [ThreadParticipant] = []
@@ -25,7 +28,7 @@ struct ChatNicknameEditorOverlay: View {
                 VStack(spacing: 0) {
                     HStack {
                         Spacer()
-                        Text(text("Biệt danh", "Nicknames"))
+                        Text(zalo ? text("Tên gợi nhớ", "Contact alias") : text("Biệt danh", "Nicknames"))
                             .font(.googleSans(size: 18, weight: .bold))
                         Spacer()
                     }
@@ -45,20 +48,28 @@ struct ChatNicknameEditorOverlay: View {
                     Divider()
                     if let editing {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text(editing.name.isEmpty ? editing.contactID : editing.name)
-                                .font(.googleSans(size: 14, weight: .semibold))
-                            TextField(text("Nhập biệt danh", "Enter nickname"), text: $draft)
-                                .textFieldStyle(.roundedBorder)
-                                .onSubmit { save(editing) }
-                            HStack {
-                                Button(text("Hủy", "Cancel")) { self.editing = nil; error = nil }
-                                Spacer()
-                                Button(text("Xóa biệt danh", "Remove")) { draft = ""; save(editing) }
-                                    .disabled(editing.nickname.isEmpty || isSaving)
-                                Button(text("Lưu", "Save")) { save(editing) }
-                                    .disabled(isSaving || draft.trimmingCharacters(in: .whitespacesAndNewlines) == editing.nickname)
+                            Text(editing.primaryName).font(.googleSans(size: 14, weight: .semibold))
+                            if zalo {
+                                Text(text("Áp dụng cho liên hệ này trên toàn tài khoản Zalo.", "Applies to this contact across your Zalo account."))
+                                    .font(.caption).foregroundStyle(.secondary)
                             }
-                            .font(.googleSans(size: 12, weight: .semibold))
+                            ConnectInputRow(icon: .penNewSquare, accent: store.accentTheme.color, isFocused: focused) {
+                                TextField(zalo ? text("Tên gợi nhớ", "Contact alias") : text("Nhập biệt danh", "Enter nickname"), text: $draft)
+                                    .focused($focused)
+                                    .disabled(isSaving)
+                                    .onSubmit { if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { save(editing) } }
+                            }.onAppear { focused = true }
+                            HStack(spacing: 6) {
+                                Button(text("Xóa", "Remove")) { save(editing, remove: true) }
+                                    .disabled(editing.nickname.isEmpty)
+                                Spacer(minLength: 0)
+                                Button(text("Hủy", "Cancel")) { cancelEdit() }
+                                Button(text("Lưu", "Save")) { save(editing) }
+                                    .buttonStyle(ConnectButtonStyle(tint: store.accentTheme.color, fillsWidth: false))
+                                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.trimmingCharacters(in: .whitespacesAndNewlines) == editing.nickname)
+                            }
+                            .buttonStyle(ConnectButtonStyle(tint: store.accentTheme.color, fillsWidth: false, isSecondary: true))
+                            .disabled(isSaving)
                         }
                         .padding(16)
                     } else if let supported {
@@ -118,6 +129,11 @@ struct ChatNicknameEditorOverlay: View {
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .task {
+            if let target {
+                editing = target
+                draft = target.nickname
+                return
+            }
             do {
                 let result = try await store.threadNicknames(threadID: threadID, refresh: true)
                 members = result.participants
@@ -127,13 +143,18 @@ struct ChatNicknameEditorOverlay: View {
                 self.error = error.localizedDescription
             }
         }
-        .onExitCommand { if !isSaving { if editing != nil { editing = nil; error = nil } else { onDismiss() } } }
+        .onExitCommand { if !isSaving { cancelEdit() } }
     }
 
-    private func save(_ member: ThreadParticipant) {
+    private func cancelEdit() {
+        if target != nil || editing == nil { onDismiss() }
+        else { editing = nil; error = nil }
+    }
+
+    private func save(_ member: ThreadParticipant, remove: Bool = false) {
         guard !isSaving else { return }
-        let value = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard value.count <= 100 else {
+        let value = remove ? "" : draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard zalo || value.unicodeScalars.count <= 100 else {
             error = text("Biệt danh tối đa 100 ký tự.", "Nickname must be at most 100 characters.")
             return
         }
@@ -143,6 +164,7 @@ struct ChatNicknameEditorOverlay: View {
             defer { isSaving = false }
             do {
                 try await store.setThreadNickname(value, contactID: member.contactID, threadID: threadID)
+                if target != nil { onDismiss(); return }
                 let result = try await store.threadNicknames(threadID: threadID)
                 members = result.participants
                 editing = nil

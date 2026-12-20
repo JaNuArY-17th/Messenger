@@ -84,6 +84,11 @@ extension WorkspaceStore {
         get { session.uncertainSends }
         set { session.uncertainSends = newValue }
     }
+    var pendingDraftMentions: [MessageMention] {
+        get { session.pendingDraftMentions }
+        set { session.pendingDraftMentions = newValue }
+    }
+
     func addPastedImages(_ images: [PastedChatImage]) {
         session.addPastedImages(images)
     }

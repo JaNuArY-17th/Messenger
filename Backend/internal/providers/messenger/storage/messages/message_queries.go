@@ -12,7 +12,8 @@ func QueryPage(ctx context.Context, db *sql.DB, threadID string, before int64, b
 		m.body, m.timestamp, m.outgoing, m.send_status, m.is_edited,
 		m.reply_to_id,
 		COALESCE(NULLIF(otp.nickname, ''), NULLIF(oc.name, ''), NULLIF(original.sender_id, ''), NULLIF(rtp.nickname, ''), NULLIF(rc.name, ''), m.reply_to_sender_id),
-		CASE WHEN original.unsent=1 THEN '[Message unsent]' ELSE COALESCE(NULLIF(original.body, ''), m.reply_to_snippet) END
+		CASE WHEN original.unsent=1 THEN '[Message unsent]' ELSE COALESCE(NULLIF(original.body, ''), m.reply_to_snippet) END,
+		COALESCE(m.mentions, '')
 		FROM messages m
 		LEFT JOIN contacts c ON c.id = m.sender_id
 		LEFT JOIN thread_participants tp ON tp.thread_id = m.thread_id AND tp.contact_id = m.sender_id

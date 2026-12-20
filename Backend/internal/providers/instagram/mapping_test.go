@@ -70,9 +70,10 @@ func TestMapParticipantsUsesInstagramIDsForAdminActions(t *testing.T) {
 		},
 		Viewer:       &slidetypes.User{ID: "ig-self", InteropMessagingUserFBID: 42},
 		AdminUserIDs: []string{"ig-self"},
+		Nicknames:    []slidetypes.Nickname{{EIMUID: 7, Nickname: "Partner"}},
 	}
 	got := mapParticipants(thread, "42")
-	if len(got) != 2 || got[0].ContactID != "ig-peer" || got[0].IsSelf ||
+	if len(got) != 2 || got[0].Nickname != "Partner" || got[0].ContactID != "ig-peer" || got[0].IsSelf ||
 		!got[1].IsSelf || got[1].IsAdmin == nil || !*got[1].IsAdmin || *got[0].IsAdmin {
 		t.Fatalf("unexpected participants: %+v", got)
 	}

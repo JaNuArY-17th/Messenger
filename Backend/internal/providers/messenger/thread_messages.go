@@ -49,7 +49,7 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 			id, threadID, senderID, senderName, senderAvatarURL, body string
 			timestamp, sendStatus, isEdited                           int64
 			outgoing                                                  bool
-			replyToID, replyToSenderName, replyToSnippet              string
+			replyToID, replyToSenderName, replyToSnippet, mentions    string
 		}
 		queryCachedPage := func() ([]messageRow, bool, error) {
 			rows, err := messengermessages.QueryPage(r.Context(), state.db, threadID, before, beforeID, limit+1)
@@ -60,7 +60,7 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 			more := false
 			for rows.Next() {
 				var message messageRow
-				if err := rows.Scan(&message.id, &message.threadID, &message.senderID, &message.senderName, &message.senderAvatarURL, &message.body, &message.timestamp, &message.outgoing, &message.sendStatus, &message.isEdited, &message.replyToID, &message.replyToSenderName, &message.replyToSnippet); err != nil {
+				if err := rows.Scan(&message.id, &message.threadID, &message.senderID, &message.senderName, &message.senderAvatarURL, &message.body, &message.timestamp, &message.outgoing, &message.sendStatus, &message.isEdited, &message.replyToID, &message.replyToSenderName, &message.replyToSnippet, &message.mentions); err != nil {
 					rows.Close()
 					return nil, false, err
 				}
@@ -262,6 +262,9 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 			}
 			if poll, ok := pollsByMessage[message.id]; ok {
 				entry["poll"] = poll
+			}
+			if parsedMentions := deserializeMentions(message.mentions); len(parsedMentions) > 0 {
+				entry["mentions"] = parsedMentions
 			}
 			messages = append(messages, entry)
 		}

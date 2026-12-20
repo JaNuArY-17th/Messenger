@@ -39,7 +39,9 @@ extension InstagramStore {
         await logoutTask?.value
         logoutTask = nil
         guard let api else { throw BackendAPIError.notReady }
+        try Task.checkCancellation()
         let login = try await api.login(cookies)
+        try Task.checkCancellation()
         let id = String(login.userID)
         guard login.userID > 0 else { throw InstagramError.invalidSession }
         if save {
@@ -202,6 +204,7 @@ extension InstagramStore {
         isThreadParticipantsLoading = false
         showThreadInfo = false
         currentDraft = drafts[thread.id] ?? ""
+        pendingDraftMentions = []
         fileSendErrorMessage = nil
         if draftThreadIDs.contains(thread.id) {
             threadLoadState = .idle
@@ -380,11 +383,13 @@ extension InstagramStore {
             return
         }
         let body = currentDraft
+        let mentionsToSend = pendingDraftMentions
         let requestID = UUID().uuidString
         let replyID = replyingToMessage?.id
         let editID = editingMessageID
         let current = generation
         currentDraft = ""
+        pendingDraftMentions = []
         drafts[id] = nil
         replyingToMessage = nil
         editingMessageID = nil
@@ -396,7 +401,7 @@ extension InstagramStore {
                     await loadMessages(id, refresh: true)
                     return
                 }
-                let result = try await api.send(body, thread: id, requestID: requestID, replyTo: replyID)
+                let result = try await api.send(body, thread: id, requestID: requestID, replyTo: replyID, mentions: mentionsToSend)
                 let state = result.state
                 guard generation == current else { return }
                 if state != "sent" { throw InstagramError.uncertainSend }

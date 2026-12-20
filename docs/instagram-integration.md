@@ -8,7 +8,7 @@ Backend sử dụng `instameow` từ dependency `go.mau.fi/mautrix-meta` đã gh
 
 ## Sử dụng
 
-Mở ứng dụng, dùng nút chevron để chọn Instagram. Có thể đăng nhập qua cửa sổ WebKit, trình duyệt Chromium riêng hoặc nhập cookie trong Advance. Ba trường bắt buộc là `sessionid`, `csrftoken` và `ds_user_id`. Phiên được xác minh với Instagram trước khi lưu. Có thể đăng xuất trong Settings của Instagram. Nếu phiên hết hạn, đăng nhập lại. Không đưa cookie, database hoặc log phiên vào Git.
+Chọn Instagram ở màn hình kết nối hoặc qua nút **+** trong thanh điều hướng. Nhập các giá trị `sessionid`, `csrftoken` và `ds_user_id` vào các ô tương ứng. Ứng dụng kiểm tra dữ liệu ngay khi nhập. Ứng dụng chỉ xác thực phiên với Instagram khi bạn bấm **Đăng nhập**. Khi đổi nền tảng hoặc đóng cửa sổ kết nối, ứng dụng xóa dữ liệu tạm của biểu mẫu. Nếu phiên hết hạn, hãy dán cookie mới. Bạn có thể đăng xuất trong phần cài đặt Instagram. Không đưa cookie, cơ sở dữ liệu hoặc nhật ký phiên vào Git.
 
 Phương thức cookie tham khảo [hướng dẫn xác thực của mautrix](https://docs.mau.fi/bridges/go/meta/authentication.html). Biểu tượng Instagram dùng glyph từ [bộ logo chính thức](https://www.usgs.gov/media/images/official-instagram-logo) được USGS lưu trữ.
 

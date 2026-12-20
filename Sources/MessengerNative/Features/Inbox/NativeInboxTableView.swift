@@ -59,11 +59,12 @@ struct InboxTableActions {
 
 @MainActor
 private enum ProviderBadgeImageCache {
-    private static var cache: [String: NSImage] = [:]
+    private static var badgeCache: [String: NSImage] = [:]
+    private static var maskCache: [String: CGImage] = [:]
 
     static func badgeImage(for provider: MessagingProviderID, size: CGFloat) -> NSImage? {
         let key = "\(provider.rawValue)@\(Int(size.rounded()))"
-        if let existing = cache[key] {
+        if let existing = badgeCache[key] {
             return existing
         }
         let view = ProviderMark(provider: provider, size: size)
@@ -71,8 +72,44 @@ private enum ProviderBadgeImageCache {
         let renderer = ImageRenderer(content: view)
         renderer.scale = NSScreen.main?.backingScaleFactor ?? 2.0
         if let image = renderer.nsImage {
-            cache[key] = image
+            badgeCache[key] = image
             return image
+        }
+        return nil
+    }
+
+    /// Pre-renders the dilated destinationOut silhouette mask once per (provider, avatarSize)
+    /// so avatar cutout stays truly transparent at locked 120fps without 17x SwiftUI redraws per row.
+    static func cutoutMaskImage(for provider: MessagingProviderID, avatarSize: CGFloat, gap: CGFloat = 2) -> CGImage? {
+        let key = "\(provider.rawValue):\(Int(avatarSize.rounded())):\(Int(gap.rounded()))"
+        if let existing = maskCache[key] {
+            return existing
+        }
+        let markSize = avatarSize * 0.48
+        let offset = CGSize(width: -avatarSize * 0.30, height: -avatarSize * 0.30)
+        let steps = 16
+        let maskView = Rectangle()
+            .fill(Color.black)
+            .frame(width: avatarSize, height: avatarSize)
+            .overlay {
+                ZStack {
+                    ProviderMark(provider: provider, size: markSize)
+                    ForEach(0..<steps, id: \.self) { i in
+                        let angle = Double(i) / Double(steps) * 2 * .pi
+                        ProviderMark(provider: provider, size: markSize)
+                            .offset(x: CGFloat(cos(angle)) * gap, y: CGFloat(sin(angle)) * gap)
+                    }
+                }
+                .frame(width: markSize, height: markSize)
+                .offset(offset)
+                .blendMode(.destinationOut)
+            }
+            .compositingGroup()
+        let renderer = ImageRenderer(content: maskView)
+        renderer.scale = NSScreen.main?.backingScaleFactor ?? 2.0
+        if let cgImage = renderer.cgImage {
+            maskCache[key] = cgImage
+            return cgImage
         }
         return nil
     }
@@ -89,10 +126,10 @@ final class FastInboxRowCellView: NSTableCellView {
     private let providerGradientLayer = CAGradientLayer()
 
     private let avatarContainer = NSView()
+    private let avatarMaskLayer = CALayer()
     private let primaryAvatarView = NSImageView()
     private let groupAvatarViews: [NSImageView] = (0..<3).map { _ in NSImageView() }
     private let unreadRingLayer = CAShapeLayer()
-    private let providerBadgeContainer = NSView()
     private let providerBadgeView = NSImageView()
 
     private let titleLabel = NSTextField(labelWithString: "")
@@ -156,11 +193,10 @@ final class FastInboxRowCellView: NSTableCellView {
         unreadRingLayer.lineWidth = 1.5
         avatarContainer.layer?.addSublayer(unreadRingLayer)
 
-        providerBadgeContainer.wantsLayer = true
-        providerBadgeContainer.layer?.masksToBounds = true
+        providerBadgeView.wantsLayer = true
         providerBadgeView.imageScaling = .scaleProportionallyUpOrDown
-        providerBadgeContainer.addSubview(providerBadgeView)
-        avatarContainer.addSubview(providerBadgeContainer)
+        providerBadgeView.isHidden = true
+        addSubview(providerBadgeView)
 
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.maximumNumberOfLines = 1
@@ -288,10 +324,16 @@ final class FastInboxRowCellView: NSTableCellView {
         }
 
         if let provider = model.provider {
-            providerBadgeContainer.isHidden = false
+            providerBadgeView.isHidden = false
             let size: CGFloat = model.isCompact ? 36 : 44
             providerBadgeView.image = ProviderBadgeImageCache.badgeImage(for: provider, size: size * 0.48)
-            providerBadgeContainer.layer?.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.92).cgColor
+            if let maskCG = ProviderBadgeImageCache.cutoutMaskImage(for: provider, avatarSize: size, gap: 2) {
+                avatarMaskLayer.contents = maskCG
+                avatarMaskLayer.contentsGravity = .resize
+                avatarContainer.layer?.mask = avatarMaskLayer
+            } else {
+                avatarContainer.layer?.mask = nil
+            }
 
             let pColor = NSColor(provider.inboxThemeColor)
             providerGradientLayer.isHidden = false
@@ -304,7 +346,8 @@ final class FastInboxRowCellView: NSTableCellView {
             ]
             providerGradientLayer.locations = [0, 0.25, 0.52, 0.78, 1]
         } else {
-            providerBadgeContainer.isHidden = true
+            providerBadgeView.isHidden = true
+            avatarContainer.layer?.mask = nil
             providerGradientLayer.isHidden = true
         }
 
@@ -469,6 +512,10 @@ final class FastInboxRowCellView: NSTableCellView {
         let avatarX = rowRect.minX + 10
         let avatarY = rowRect.minY + (rowRect.height - avatarSize) * 0.5
         avatarContainer.frame = CGRect(x: avatarX, y: avatarY, width: avatarSize, height: avatarSize)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        avatarMaskLayer.frame = avatarContainer.bounds
+        CATransaction.commit()
         primaryAvatarView.frame = avatarContainer.bounds
         unreadRingLayer.frame = avatarContainer.bounds
         unreadRingLayer.path = CGPath(ellipseIn: avatarContainer.bounds.insetBy(dx: 0.75, dy: 0.75), transform: nil)
@@ -492,13 +539,16 @@ final class FastInboxRowCellView: NSTableCellView {
             }
         }
 
-        if !providerBadgeContainer.isHidden {
+        if !providerBadgeView.isHidden {
             let markSize = avatarSize * 0.48
-            let badgePad: CGFloat = 2
-            let totalBadge = markSize + badgePad * 2
-            providerBadgeContainer.frame = CGRect(x: -badgePad, y: -badgePad, width: totalBadge, height: totalBadge)
-            providerBadgeContainer.layer?.cornerRadius = totalBadge * 0.5
-            providerBadgeView.frame = CGRect(x: badgePad, y: badgePad, width: markSize, height: markSize)
+            let centerX = avatarX + avatarSize * 0.5 - avatarSize * 0.30
+            let centerY = avatarY + avatarSize * 0.5 - avatarSize * 0.30
+            providerBadgeView.frame = CGRect(
+                x: centerX - markSize * 0.5,
+                y: centerY - markSize * 0.5,
+                width: markSize,
+                height: markSize
+            )
         }
 
         let textLeading = avatarX + avatarSize + 11

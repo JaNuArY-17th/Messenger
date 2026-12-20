@@ -32,7 +32,7 @@ struct ZaloConnectView: View {
                         if loginTask != nil && store.qrImage.isEmpty { ProgressView().controlSize(.small) }
                         Text(loginTask == nil ? tr("Đăng nhập bằng QR", "Sign in with QR") : tr("Hủy", "Cancel"))
                     }.frame(maxWidth: .infinity)
-                }.buttonStyle(MessengerLoginButtonStyle(tint: Self.tint))
+                }.buttonStyle(ConnectButtonStyle(tint: Self.tint, isSecondary: loginTask != nil))
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
             }.frame(width: 440).padding(24)
         }

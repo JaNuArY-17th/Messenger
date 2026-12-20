@@ -10,6 +10,10 @@ struct ComposerView: View {
     @State private var isStickerPickerPresented = false
     @State private var isGifPickerPresented = false
     @State private var isPollComposerPresented = false
+    @State private var composerMentions: [ComposerMention] = []
+    @State private var mentionQuery: MentionQueryContext? = nil
+    @State private var selectedMentionIndex: Int = 0
+    @State private var pendingMentionInsert: PendingMentionInsert? = nil
 
     private let composerRowHeight: CGFloat = 36
     private var visiblePastedImages: [PastedChatImage] {
@@ -29,6 +33,46 @@ struct ComposerView: View {
               let emoji = store.activeHeader?.customEmoji?.trimmingCharacters(in: .whitespacesAndNewlines),
               !emoji.isEmpty, emoji != "👍" else { return nil }
         return emoji
+    }
+
+    private var canMentionInActiveThread: Bool {
+        guard store.editingMessageID == nil,
+              store.capabilities.contains(.mentions),
+              store.selectedThreadID != nil else { return false }
+        if store.activeProviderID == .zalo && !store.activeThreadIsGroup {
+            return false
+        }
+        return true
+    }
+
+    private var mentionCandidates: [MentionCandidate] {
+        guard canMentionInActiveThread, let mentionQuery else { return [] }
+        return MentionMatcher.candidates(
+            participants: store.threadParticipants,
+            isGroup: store.activeThreadIsGroup,
+            query: mentionQuery.query,
+            everyoneTitle: store.l10n.text("mọi người", "everyone"),
+            everyoneSubtitle: store.l10n.text("Nhắc đến mọi người trong cuộc trò chuyện này", "Mention everyone in this chat")
+        )
+    }
+
+    private func selectMention(_ candidate: MentionCandidate) {
+        guard let mentionQuery else { return }
+        pendingMentionInsert = PendingMentionInsert(
+            id: UUID(),
+            queryRange: mentionQuery.range,
+            candidate: candidate
+        )
+        self.mentionQuery = nil
+        selectedMentionIndex = 0
+    }
+
+    private func submitCurrentDraft() {
+        store.pendingDraftMentions = composerMentions.map(\.payload)
+        composerMentions = []
+        mentionQuery = nil
+        selectedMentionIndex = 0
+        store.sendCurrentDraft()
     }
 
     @ViewBuilder private var quickEmojiLabel: some View {
@@ -291,6 +335,13 @@ struct ComposerView: View {
                     isStickerPickerPresented = false
                     isGifPickerPresented = false
                     isPollComposerPresented = false
+                    composerMentions = []
+                    mentionQuery = nil
+                    selectedMentionIndex = 0
+                    store.pendingDraftMentions = []
+                }
+                .onChange(of: composerMentions) { _, newValue in
+                    store.pendingDraftMentions = newValue.map(\.payload)
                 }
 
                 // Native macOS text input (full Telex/VNI IME + Enter to send + Shift+Enter newline + auto-focus)
@@ -325,13 +376,38 @@ struct ComposerView: View {
                                 get: { store.currentDraft },
                                 set: { if !store.isSendingPastedImages { store.currentDraft = $0 } }
                             ),
+                            mentions: $composerMentions,
                             dynamicHeight: $composerHeight,
                             placeholder: store.l10n.messagePlaceholder,
                             focusTrigger: store.composerFocusTrigger,
                             fontID: AppFontManager.shared.activeFontID,
                             isEditable: !store.isSendingPastedImages,
+                            mentionsEnabled: canMentionInActiveThread,
+                            isMentionPickerOpen: !mentionCandidates.isEmpty,
+                            pendingMentionInsert: pendingMentionInsert,
+                            onMentionQueryChange: { query in
+                                if mentionQuery?.query != query?.query || (query == nil) != (mentionQuery == nil) {
+                                    selectedMentionIndex = 0
+                                }
+                                mentionQuery = query
+                            },
+                            onMentionMoveSelection: { delta in
+                                let count = mentionCandidates.count
+                                guard count > 0 else { return }
+                                selectedMentionIndex = (selectedMentionIndex + delta + count) % count
+                            },
+                            onMentionConfirmSelection: {
+                                let candidates = mentionCandidates
+                                guard !candidates.isEmpty else { return }
+                                let idx = min(max(0, selectedMentionIndex), candidates.count - 1)
+                                selectMention(candidates[idx])
+                            },
+                            onMentionDismiss: {
+                                mentionQuery = nil
+                                selectedMentionIndex = 0
+                            },
                             onSubmit: {
-                                store.sendCurrentDraft()
+                                submitCurrentDraft()
                             },
                             onCancel: {
                                 if store.replyingToMessage != nil {
@@ -371,6 +447,19 @@ struct ComposerView: View {
                         RoundedRectangle(cornerRadius: 18, style: .continuous).fill(color)
                     }
                 }
+                .overlay(alignment: .topLeading) {
+                    if !mentionCandidates.isEmpty {
+                        let panelHeight = ComposerMentionPickerView.panelHeight(for: mentionCandidates.count)
+                        ComposerMentionPickerView(
+                            candidates: mentionCandidates,
+                            selectedIndex: $selectedMentionIndex,
+                            accent: accent,
+                            onSelect: { selectMention($0) }
+                        )
+                        .offset(x: min(max(0, mentionQuery?.caretX ?? 0), 220), y: -(panelHeight + 8))
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
+                }
 
                 // Send or Quick Reaction button
                 if store.currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && visiblePastedImages.isEmpty {
@@ -385,7 +474,7 @@ struct ComposerView: View {
                     .frame(width: composerRowHeight, height: composerRowHeight)
                 } else {
                     Button {
-                        store.sendCurrentDraft()
+                        submitCurrentDraft()
                     } label: {
                         SolarIcon(name: .send, size: 21)
                             .foregroundStyle(accent)

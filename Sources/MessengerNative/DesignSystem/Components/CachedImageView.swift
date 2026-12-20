@@ -74,6 +74,8 @@ struct CachedPhotoView: View {
     let maxWidth: CGFloat
     var ratio: CGFloat? = nil
     var cornerRadius: CGFloat = 16
+    var fixedFrame: CGSize? = nil
+    var cropToFill = false
     let onTap: () -> Void
 
     @State private var image: NSImage?
@@ -85,15 +87,15 @@ struct CachedPhotoView: View {
         let maxHeight: CGFloat = maxWidth >= 800 ? 640 : 280
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let resolvedImage = image ?? NativeMediaCache.shared.cachedImage(for: urlString, maxPixelSize: pixelTarget)
-        let placeholderWidth = min(maxWidth, (ratio ?? 1.5) * 280, ratio == nil ? 180 : maxWidth)
-        let placeholderHeight = min(280, (ratio == nil ? min(180, maxWidth) : maxWidth) / max(0.01, ratio ?? 1.5))
+        let placeholderWidth = fixedFrame?.width ?? min(maxWidth, (ratio ?? 1.5) * 280, ratio == nil ? 180 : maxWidth)
+        let placeholderHeight = fixedFrame?.height ?? min(280, (ratio == nil ? min(180, maxWidth) : maxWidth) / max(0.01, ratio ?? 1.5))
 
         Group {
             if let resolvedImage {
-                let size = Self.displaySize(for: resolvedImage.size, maxWidth: maxWidth, maxHeight: maxHeight)
+                let size = fixedFrame ?? Self.displaySize(for: resolvedImage.size, maxWidth: maxWidth, maxHeight: maxHeight)
                 Image(nsImage: resolvedImage)
                     .resizable()
-                    .scaledToFill()
+                    .aspectRatio(contentMode: fixedFrame == nil || cropToFill ? .fill : .fit)
                     .frame(width: size.width, height: size.height)
                     .clipShape(shape)
                     .contentShape(shape)

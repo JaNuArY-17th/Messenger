@@ -18,8 +18,9 @@ import (
 )
 
 type textSend struct {
-	request, body, replyID, replyBody string
-	thread, self, replySender, otid   int64
+	request, body, replyID, replyBody, mentionsJSON string
+	thread, self, replySender, otid                 int64
+	mentions                                        []textMention
 }
 type sendAck struct {
 	state, id string
@@ -52,7 +53,9 @@ func (s textSend) encryptedPayload(group bool) (types.JID, *wa.ConsumerApplicati
 		server = types.GroupServer
 	}
 	target := types.NewJID(strconv.FormatInt(s.thread, 10), server)
-	content := &wa.ConsumerApplication_Content{Content: &wa.ConsumerApplication_Content_MessageText{MessageText: &waCommon.MessageText{Text: &s.body}}}
+	msgText := &waCommon.MessageText{Text: &s.body}
+	applyEncryptedMentions(msgText, s.mentions)
+	content := &wa.ConsumerApplication_Content{Content: &wa.ConsumerApplication_Content_MessageText{MessageText: msgText}}
 	app := &wa.ConsumerApplication{Payload: &wa.ConsumerApplication_Payload{Payload: &wa.ConsumerApplication_Payload_Content{Content: content}}}
 	md := &meta.MessageApplication_Metadata{}
 	if s.replyID != "" {
@@ -97,6 +100,9 @@ func (s textSend) save(ctx context.Context, db *sql.DB, ack sendAck) error {
 	defer tx.Rollback()
 	if ack.state == "sent" {
 		if err = syncdata.PersistMessageWithReply(ctx, tx, ack.id, s.thread, s.self, s.body, ack.timestamp, 2, s.self, s.replyID, s.replySender, s.replyBody); err != nil {
+			return err
+		}
+		if err = syncdata.PersistMessageMentions(ctx, tx, ack.id, s.mentionsJSON); err != nil {
 			return err
 		}
 		tid := strconv.FormatInt(s.thread, 10)

@@ -94,12 +94,13 @@ extension BackendAPIClient {
         let _: BackendMutationResult = try await request("POST", path: "/v1/outbox/\(encoded)/confirm-sent", body: Data("{}".utf8))
     }
 
-    func sendText(threadID: String, clientRequestID: String, body: String, replyToMessageID: String? = nil) async throws -> BackendSendResult {
+    func sendText(threadID: String, clientRequestID: String, body: String, replyToMessageID: String? = nil, mentions: [MessageMention]? = nil) async throws -> BackendSendResult {
         let payload = try JSONEncoder().encode(SendTextRequest(
             clientRequestID: clientRequestID,
             threadID: threadID,
             body: body,
-            replyToMessageID: replyToMessageID
+            replyToMessageID: replyToMessageID,
+            mentions: mentions?.isEmpty == false ? mentions : nil
         ))
         return try await request("POST", path: "/v1/messages", body: payload)
     }

@@ -78,3 +78,48 @@ func TestRepairStoredMediaIsScopedAndIdempotent(t *testing.T) {
 		t.Fatalf("body=%q err=%v", body, err)
 	}
 }
+
+func TestSharedFileMetadata(t *testing.T) {
+	for _, tc := range []struct{ kind, raw, want string }{
+		{"share.file", `{"title":"notes.pdf","href":"https://a.zadn.vn/notes","params":"{\"fileSize\":\"42\"}"}`, "https://a.zadn.vn/notes"},
+		{"share.fil:", `{"title":"notes.pdf","thumb":"https://a.zadn.vn/thumb"}`, ""},
+		{"chat.file", `{"title":"notes.pdf","href":"https://zadn.vn.example/test"}`, ""},
+	} {
+		var c model.Content
+		if err := json.Unmarshal([]byte(tc.raw), &c); err != nil {
+			t.Fatal(err)
+		}
+		d := model.TMessage{MsgID: "1", UIDFrom: "7", IDTo: "42", TS: "1700000000000", MsgType: tc.kind, Content: c}
+		_, m, ok := mapMessage(model.NewUserMessage("42", d), false, "42")
+		if !ok || len(m.Attachments) != 1 {
+			t.Fatalf("missing file: %+v", m)
+		}
+		a := m.Attachments[0]
+		if a.Title != "notes.pdf" || a.URL != tc.want || a.Kind != "file" || (tc.want != "" && a.FileSize != 42) {
+			t.Fatalf("unexpected file: %+v", a)
+		}
+	}
+}
+
+func TestRepairStoredSharedFile(t *testing.T) {
+	s := testState(t)
+	data := model.TMessage{MsgID: "f1", UIDFrom: "7", IDTo: "42", TS: "1700000000000", MsgType: "share.file"}
+	if err := json.Unmarshal([]byte(`{"title":"old.pdf","params":{"fileUrl":"https://a.zadn.vn/archive","fileSize":81}}`), &data.Content); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.saveMessage("42", model.NewUserMessage("42", data), false, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("DELETE FROM zalo_message_media WHERE account='42' AND message='f1'"); err != nil {
+		t.Fatal(err)
+	}
+	s.repairStoredMedia(t.Context(), "42")
+	var raw string
+	if err := s.db.QueryRow("SELECT attachments FROM zalo_message_media WHERE account='42' AND message='f1'").Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var files []attachment
+	if err := json.Unmarshal([]byte(raw), &files); err != nil || len(files) != 1 || files[0].URL != "https://a.zadn.vn/archive" || files[0].Title != "old.pdf" || files[0].FileSize != 81 {
+		t.Fatalf("repaired data=%s err=%v", raw, err)
+	}
+}

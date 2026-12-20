@@ -27,10 +27,11 @@ import (
 func registerTextSendRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.DB) {
 	mux.HandleFunc("POST /v1/messages", func(w http.ResponseWriter, r *http.Request) {
 		var command struct {
-			ClientRequestID  string `json:"clientRequestID"`
-			ThreadID         string `json:"threadID"`
-			Body             string `json:"body"`
-			ReplyToMessageID string `json:"replyToMessageID,omitempty"`
+			ClientRequestID  string        `json:"clientRequestID"`
+			ThreadID         string        `json:"threadID"`
+			Body             string        `json:"body"`
+			ReplyToMessageID string        `json:"replyToMessageID,omitempty"`
+			Mentions         []textMention `json:"mentions,omitempty"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 		if err := json.NewDecoder(r.Body).Decode(&command); err != nil || command.ClientRequestID == "" || command.ThreadID == "" || command.Body == "" {
@@ -47,11 +48,13 @@ func registerTextSendRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.
 			http.Error(w, "thread unavailable", http.StatusBadRequest)
 			return
 		}
+		mentionsJSON := serializeMentions(command.Mentions)
 		payloadHash, err := outboxstore.FingerprintPayload(outboxstore.PayloadFingerprint{
 			Kind:             "text",
 			ThreadID:         command.ThreadID,
 			Body:             command.Body,
 			ReplyToMessageID: command.ReplyToMessageID,
+			MentionsJSON:     mentionsJSON,
 		})
 		if err != nil {
 			http.Error(w, "could not fingerprint send request", http.StatusInternalServerError)
@@ -86,7 +89,7 @@ func registerTextSendRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.
 		otid := methods.GenerateEpochID()
 		sendCtx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
-		send := textSend{request: command.ClientRequestID, thread: threadID, self: self, body: command.Body, replyID: command.ReplyToMessageID, otid: otid}
+		send := textSend{request: command.ClientRequestID, thread: threadID, self: self, body: command.Body, replyID: command.ReplyToMessageID, mentions: command.Mentions, mentionsJSON: mentionsJSON, otid: otid}
 		ack := sendAck{state: "failed"}
 		defer func() {
 			ctx, done := context.WithTimeout(context.Background(), 5*time.Second)
@@ -125,6 +128,7 @@ func registerTextSendRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.
 			SendType:         table.TEXT,
 			SyncGroup:        1,
 			Text:             command.Body,
+			MentionData:      buildLightspeedMentions(threadID, command.Mentions).ToData(),
 			InitiatingSource: table.FACEBOOK_INBOX,
 		}
 		if send.replyID != "" {

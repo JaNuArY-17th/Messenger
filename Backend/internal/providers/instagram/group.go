@@ -92,6 +92,12 @@ type participant struct {
 func mapParticipants(t *slidetypes.ThreadInfo, account string) []participant {
 	result := []participant{}
 	seen := map[string]bool{}
+	nicknames := map[int64]string{}
+	for _, n := range t.Nicknames {
+		if n.EIMUID > 0 {
+			nicknames[n.EIMUID] = n.Nickname
+		}
+	}
 	users := append(append([]*slidetypes.User{}, t.Users...), t.Viewer)
 	for _, u := range users {
 		if u == nil || u.ID == "" || seen[u.ID] {
@@ -107,7 +113,7 @@ func mapParticipants(t *slidetypes.ThreadInfo, account string) []participant {
 			value := slices.Contains(t.AdminUserIDs, u.ID)
 			admin = &value
 		}
-		result = append(result, participant{ContactID: u.ID, Name: name, AvatarURL: u.ProfilePicURL,
+		result = append(result, participant{ContactID: u.ID, Nickname: nicknames[u.InteropMessagingUserFBID], Name: name, AvatarURL: u.ProfilePicURL,
 			IsAdmin: admin, IsSelf: strconv.FormatInt(u.InteropMessagingUserFBID, 10) == account})
 	}
 	return result

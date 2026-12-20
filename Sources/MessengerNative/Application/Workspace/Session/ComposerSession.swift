@@ -5,6 +5,7 @@ protocol ComposerSession: AnyObject {
     var canCreatePollInActiveThread: Bool { get }
     var composerFocusTrigger: Int { get set }
     var currentDraft: String { get set }
+    var pendingDraftMentions: [MessageMention] { get set }
     var editingMessageID: String? { get set }
     var fileSendErrorMessage: String? { get set }
     var forwardingMessage: Message? { get set }
@@ -46,5 +47,9 @@ protocol ComposerSession: AnyObject {
 }
 
 extension ComposerSession {
+    var pendingDraftMentions: [MessageMention] {
+        get { [] }
+        set {}
+    }
     func resolveUncertainSendAsNotSent(_ item: UncertainSend) {}
 }

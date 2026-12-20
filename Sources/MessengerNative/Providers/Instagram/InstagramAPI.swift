@@ -130,10 +130,10 @@ struct InstagramAPI: Sendable {
         }
         return page
     }
-    func send(_ body: String, thread: String, requestID: String, replyTo: String? = nil, forwardFrom: String? = nil, forwardOwn: Bool = false) async throws -> InstagramSendResult {
-        struct Request: Encodable { let requestID: String; let body: String; let replyTo: String?; let forwardFrom: String?; let forwardOwn: Bool }
+    func send(_ body: String, thread: String, requestID: String, replyTo: String? = nil, forwardFrom: String? = nil, forwardOwn: Bool = false, mentions: [MessageMention]? = nil) async throws -> InstagramSendResult {
+        struct Request: Encodable { let requestID: String; let body: String; let replyTo: String?; let forwardFrom: String?; let forwardOwn: Bool; let mentions: [MessageMention]? }
         let result: InstagramSendResult = try await client.request("POST", path: "/v1/instagram/threads/\(client.encodedPathSegment(thread))/send",
-                                                       body: JSONEncoder().encode(Request(requestID: requestID, body: body, replyTo: replyTo, forwardFrom: forwardFrom, forwardOwn: forwardOwn)))
+                                                       body: JSONEncoder().encode(Request(requestID: requestID, body: body, replyTo: replyTo, forwardFrom: forwardFrom, forwardOwn: forwardOwn, mentions: mentions?.isEmpty == false ? mentions : nil)))
         return result
     }
     func unreadCount() async throws -> Int {

@@ -2,7 +2,7 @@ import Foundation
 
 extension InstagramStore {
     func loadThreadParticipants() {
-        guard activeThreadIsGroup, let id = selectedThreadID, let api else {
+        guard let id = selectedThreadID, let api else {
             threadParticipants = []
             return
         }

@@ -5,6 +5,35 @@ import XCTest
 
 final class ChatRowHeightCalculatorTests: XCTestCase {
     @MainActor
+    func testLinkPreviewReservesCardHeightAndUpdatesForChangedMetadata() throws {
+        let config = ChatTableRenderConfig(
+            threadID: "t1", isGroup: false, headerTitle: "Alice", headerAvatarURL: nil,
+            maxBubbleWidth: 280, accentColor: .blue, themeGradient: [], themeIncoming: nil,
+            themeOutgoingText: nil, themeIncomingText: nil, fontSize: 14,
+            fontID: AppFontManager.defaultFontID, cornerRadius: 18, isCompact: false,
+            isVietnamese: true, capabilities: .messenger, colorScheme: .dark, liquidGlassEnabled: false
+        )
+        let cache = ChatRowHeightCache()
+        let grouping = MessageGroupInfo(position: .single, samePrev: false, sameNext: false, isThreadFinal: true)
+        func row(_ attachment: MessageAttachment) -> ChatTableRow {
+            let message = Message(id: "link", senderName: "Alice", isOutgoing: false, text: "...", attachments: [attachment])
+            return .message(id: message.id, message: message, grouping: grouping, isFirstMessage: true, isHighlighted: false)
+        }
+        let portrait = MessageAttachment(id: "a", kind: "link", url: "https://example.com/article",
+                                         aspectRatio: 0.5, title: "Article", previewURL: "https://example.com/image")
+        let textOnly = MessageAttachment(id: "a", kind: "link", url: "https://example.com/article",
+                                         title: "Article", previewDescription: "A longer description for the article.")
+        let imageLayout = try XCTUnwrap(LinkPreviewLayout(attachment: portrait, width: 280))
+        let textLayout = try XCTUnwrap(LinkPreviewLayout(attachment: textOnly, width: 280))
+        XCTAssertEqual(imageLayout.imageSize, CGSize(width: 140, height: 280))
+        XCTAssertEqual(textLayout.imageSize, .zero)
+        XCTAssertEqual(cache.height(for: row(portrait), config: config), ceil(imageLayout.height + 3))
+        XCTAssertEqual(cache.height(for: row(textOnly), config: config), ceil(textLayout.height + 3))
+        XCTAssertGreaterThan(imageLayout.height, textLayout.height)
+        XCTAssertNil(LinkPreviewLayout(attachment: MessageAttachment(kind: "link", url: "file:///tmp/a"), width: 280))
+    }
+
+    @MainActor
     func testPrecomputedHeightsScaleWithContentAndCacheInO1() {
         let cache = ChatRowHeightCache()
         let config = ChatTableRenderConfig(

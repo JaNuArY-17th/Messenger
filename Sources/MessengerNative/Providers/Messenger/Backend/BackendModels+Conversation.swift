@@ -108,6 +108,7 @@ struct SendTextRequest: Encodable, Sendable {
     let threadID: String
     let body: String
     let replyToMessageID: String?
+    let mentions: [MessageMention]?
 }
 
 struct TypingRequest: Encodable, Sendable {

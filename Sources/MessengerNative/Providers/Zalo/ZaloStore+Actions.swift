@@ -63,7 +63,21 @@ extension ZaloStore {
     func isGroupSelected(_ result: RemoteSearchResult) -> Bool { false }
     func toggleNewChatGroupSelection(_ result: RemoteSearchResult) {}
     func createGroupFromDraft() {}
-    func loadThreadParticipants() {}
+    func loadThreadParticipants() {
+        if let id = selectedThreadID, !isThreadParticipantsLoading { loadZaloThreadParticipants(threadID: id) }
+    }
+
+    func setThreadNickname(_ nickname: String, contactID: String, threadID: String) async throws {
+        guard let api, selectedThreadID == threadID,
+              threadParticipants.contains(where: { $0.contactID == contactID && $0.canEditNickname == true }) else { throw ZaloError.unsupported }
+        let current = generation
+        let path = "/v1/zalo/threads/\(api.client.encodedPathSegment(threadID))/aliases/\(api.client.encodedPathSegment(contactID))"
+        let _: BackendMutationResult = try await api.client.request("PUT", path: path, body: JSONEncoder().encode(["alias": nickname]))
+        guard current == generation, selectedThreadID == threadID else { throw CancellationError() }
+        if let i = threadParticipants.firstIndex(where: { $0.contactID == contactID }) {
+            threadParticipants[i].nickname = nickname
+        }
+    }
     func addThreadParticipant(_ contactID: String) {}
     func removeThreadParticipant(_ contactID: String) {}
     func renameActiveThread(_ name: String) {}

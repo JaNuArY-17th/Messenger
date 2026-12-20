@@ -14,7 +14,7 @@ struct InstagramAuthenticationView: View {
                 Spacer()
                 Button("Connect session") { connect() }
                     .font(.googleSans(size: 14, weight: .semibold))
-                    .buttonStyle(MessengerLoginButtonStyle(tint: InstagramConnectView.tint))
+                    .buttonStyle(ConnectButtonStyle(tint: InstagramConnectView.tint, fillsWidth: false))
                     .disabled(busy)
             }
             .padding(.horizontal, 16).padding(.top, 12)

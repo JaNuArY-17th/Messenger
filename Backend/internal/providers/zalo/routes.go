@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -67,6 +68,8 @@ func (s *state) routes(m *http.ServeMux) {
 	})
 	m.HandleFunc("GET /v1/zalo/inbox", s.inbox)
 	m.HandleFunc("GET /v1/zalo/messages/{id}", s.messages)
+	m.HandleFunc("GET /v1/zalo/threads/{id}/members", s.members)
+	m.HandleFunc("PUT /v1/zalo/threads/{id}/aliases/{contact}", s.members)
 	m.HandleFunc("POST /v1/zalo/history/{id}", s.historyPage)
 	m.HandleFunc("POST /v1/zalo/send/{id}", s.send)
 	m.HandleFunc("POST /v1/zalo/read/{id}", s.read)
@@ -146,7 +149,7 @@ func (s *state) messages(w http.ResponseWriter, r *http.Request) {
 
 	const zaloPageSize = 60
 	queryPage := func() ([]message, bool, error) {
-		rows, err := s.db.QueryContext(r.Context(), `SELECT m.id,m.sender,m.name,m.body,m.ts,m.outgoing,coalesce(v.attachments,'[]'),coalesce(z.data,'null') FROM zalo_messages m LEFT JOIN zalo_message_media v ON v.account=m.account AND v.thread=m.thread AND v.message=m.id LEFT JOIN zalo_message_replies z ON z.account=m.account AND z.thread=m.thread AND z.message=m.id WHERE m.account=? AND m.thread=? AND (m.ts<? OR (m.ts=? AND m.id<?)) ORDER BY m.ts DESC,m.id DESC LIMIT ?`, account, key, before, before, beforeID, zaloPageSize+1)
+		rows, err := s.db.QueryContext(r.Context(), `SELECT m.id,m.sender,m.name,m.body,m.ts,m.outgoing,coalesce(v.attachments,'[]'),coalesce(z.data,'null'),coalesce(meta.data,'null') FROM zalo_messages m LEFT JOIN zalo_message_media v ON v.account=m.account AND v.thread=m.thread AND v.message=m.id LEFT JOIN zalo_message_replies z ON z.account=m.account AND z.thread=m.thread AND z.message=m.id LEFT JOIN zalo_message_meta meta ON meta.account=m.account AND meta.thread=m.thread AND meta.message=m.id WHERE m.account=? AND m.thread=? AND (m.ts<? OR (m.ts=? AND m.id<?)) ORDER BY m.ts DESC,m.id DESC LIMIT ?`, account, key, before, before, beforeID, zaloPageSize+1)
 		if err != nil {
 			return nil, false, err
 		}
@@ -154,12 +157,25 @@ func (s *state) messages(w http.ResponseWriter, r *http.Request) {
 		out := []message{}
 		for rows.Next() {
 			var v message
-			var media, meta string
-			if scanErr := rows.Scan(&v.ID, &v.SenderID, &v.SenderName, &v.Body, &v.Timestamp, &v.Outgoing, &media, &meta); scanErr != nil {
+			var media, replyRaw, metaRaw string
+			if scanErr := rows.Scan(&v.ID, &v.SenderID, &v.SenderName, &v.Body, &v.Timestamp, &v.Outgoing, &media, &replyRaw, &metaRaw); scanErr != nil {
 				return nil, false, scanErr
 			}
 			_ = json.Unmarshal([]byte(media), &v.Attachments)
-			_ = json.Unmarshal([]byte(meta), &v.ReplyTo)
+			_ = json.Unmarshal([]byte(replyRaw), &v.ReplyTo)
+			var tmsg model.TGroupMessage
+			if metaRaw != "" && metaRaw != "null" && json.Unmarshal([]byte(metaRaw), &tmsg) == nil && len(tmsg.Mentions) > 0 {
+				for _, tm := range tmsg.Mentions {
+					if tm == nil || tm.Len <= 0 || tm.Pos < 0 {
+						continue
+					}
+					kind := "person"
+					if tm.Type == model.MentionAll || tm.UID == model.MentionAllUID {
+						kind = "everyone"
+					}
+					v.Mentions = append(v.Mentions, textMention{UserID: tm.UID, Offset: tm.Pos, Length: tm.Len, Type: kind})
+				}
+			}
 			out = append(out, v)
 		}
 		if err := rows.Err(); err != nil {
@@ -271,9 +287,10 @@ func (s *state) send(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("id")
 	id, typ, ok := parseThread(key)
 	var in struct {
-		RequestID string `json:"requestID"`
-		Body      string `json:"body"`
-		ReplyTo   string `json:"replyTo"`
+		RequestID string        `json:"requestID"`
+		Body      string        `json:"body"`
+		ReplyTo   string        `json:"replyTo"`
+		Mentions  []textMention `json:"mentions,omitempty"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -325,7 +342,20 @@ func (s *state) send(w http.ResponseWriter, r *http.Request) {
 		httpapi.WriteJSON(w, map[string]string{"state": state, "messageID": msgID})
 		return
 	}
-	response, sendErr := c.SendMessage(r.Context(), id, typ, api.MessageContent{Msg: in.Body, Quote: quote})
+	var zaloMentions []model.TMention
+	if typ == model.ThreadTypeGroup && len(in.Mentions) > 0 {
+		for _, m := range in.Mentions {
+			if m.Length <= 0 || m.Offset < 0 {
+				continue
+			}
+			if m.Type == "everyone" {
+				zaloMentions = append(zaloMentions, model.TMention{UID: model.MentionAllUID, Pos: m.Offset, Len: m.Length, Type: model.MentionAll})
+			} else if m.UserID != "" {
+				zaloMentions = append(zaloMentions, model.TMention{UID: m.UserID, Pos: m.Offset, Len: m.Length, Type: model.MentionEach})
+			}
+		}
+	}
+	response, sendErr := c.SendMessage(r.Context(), id, typ, api.MessageContent{Msg: in.Body, Quote: quote, Mentions: zaloMentions})
 	state, msgID := "uncertain", ""
 	if sendErr == nil && response != nil && response.Message != nil && response.Message.MsgID != "" {
 		state = "sent"
@@ -345,10 +375,191 @@ func (s *state) send(w http.ResponseWriter, r *http.Request) {
 			n, _ := strconv.ParseInt(quote.MsgID, 10, 64)
 			d.Quote = &model.TQuote{OwnerID: quote.UIDFrom, GlobalMsgID: n, FromD: quoteName, Msg: *quote.Content.String}
 		}
-		s.saveMessage(account, model.NewUserMessage(account, d), typ == model.ThreadTypeGroup, false)
+		if typ == model.ThreadTypeGroup {
+			gm := model.TGroupMessage{TMessage: d}
+			for i := range zaloMentions {
+				tm := zaloMentions[i]
+				gm.Mentions = append(gm.Mentions, &tm)
+			}
+			s.saveMessage(account, model.NewGroupMessage(account, gm), true, false)
+		} else {
+			s.saveMessage(account, model.NewUserMessage(account, d), false, false)
+		}
 	}
 	s.revision.Add(1)
 	httpapi.WriteJSON(w, map[string]string{"state": state, "messageID": msgID})
+}
+func (s *state) members(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("id")
+	id, typ, ok := parseThread(key)
+	if !ok || typ != model.ThreadTypeGroup {
+		httpapi.WriteJSON(w, []any{})
+		return
+	}
+	account := httpapi.AccountID(r.Context())
+	s.mu.RLock()
+	c := s.client
+	s.mu.RUnlock()
+	if c == nil || c.GetOwnID() != account {
+		http.Error(w, "Not signed in", 401)
+		return
+	}
+	info, err := c.GetGroupInfo(r.Context(), id)
+	if err != nil || info == nil {
+		http.Error(w, "Group unavailable", 502)
+		return
+	}
+	group, exists := info.GridInfoMap[id]
+	if !exists {
+		http.Error(w, "Members unavailable", 403)
+		return
+	}
+	type memberOut struct {
+		CanEdit   bool   `json:"canEditNickname"`
+		Partial   bool   `json:"partial"`
+		ContactID string `json:"contactID"`
+		Name      string `json:"name"`
+		Nickname  string `json:"nickname"`
+		AvatarURL string `json:"avatarURL"`
+		IsAdmin   *bool  `json:"isAdmin,omitempty"`
+		IsSelf    bool   `json:"isSelf"`
+	}
+	adminSet := make(map[string]bool, len(group.AdminIDs)+1)
+	if group.CreatorID != "" {
+		adminSet[group.CreatorID] = true
+	}
+	for _, aid := range group.AdminIDs {
+		adminSet[aid] = true
+	}
+	byID := make(map[string]memberOut)
+	for _, m := range group.CurrentMembers {
+		if m.ID == "" {
+			continue
+		}
+		name := m.ZaloName
+		if name == "" {
+			name = m.DName
+		}
+		avatar := m.Avatar
+		if avatar == "" {
+			avatar = m.Avatar25
+		}
+		isAdmin := adminSet[m.ID]
+		byID[m.ID] = memberOut{
+			ContactID: m.ID,
+			Name:      name,
+			Nickname:  "",
+			AvatarURL: avatar,
+			IsAdmin:   &isAdmin,
+			IsSelf:    m.ID == account,
+		}
+	}
+	missing := make([]string, 0)
+	for _, mid := range group.MemberIDs {
+		if mid == "" {
+			continue
+		}
+		if _, seen := byID[mid]; !seen {
+			missing = append(missing, mid)
+			isAdmin := adminSet[mid]
+			byID[mid] = memberOut{ContactID: mid, Name: mid, IsAdmin: &isAdmin, IsSelf: mid == account}
+		}
+	}
+	if len(missing) > 0 {
+		for _, mid := range missing {
+			var title, avatar string
+			if s.db.QueryRowContext(r.Context(), "SELECT title,avatar FROM zalo_contacts WHERE account=? AND id=?", account, mid).Scan(&title, &avatar) == nil {
+				entry := byID[mid]
+				if title != "" {
+					entry.Name = title
+				}
+				if avatar != "" {
+					entry.AvatarURL = avatar
+				}
+				byID[mid] = entry
+			}
+		}
+	}
+	if r.Method == http.MethodPut {
+		uid := r.PathValue("contact")
+		if _, ok := byID[uid]; !ok || uid == account || uid == "" {
+			http.Error(w, "Invalid member", 400)
+			return
+		}
+		var input struct {
+			Alias *string `json:"alias"`
+		}
+		if !decode(w, r, &input) {
+			return
+		}
+		if input.Alias == nil || strings.ContainsAny(*input.Alias, "\r\n\x00") {
+			http.Error(w, "Invalid alias", 400)
+			return
+		}
+		if alias := strings.TrimSpace(*input.Alias); alias == "" {
+			_, err = c.RemoveAlias(r.Context(), uid)
+		} else {
+			_, err = c.UpdateAlias(r.Context(), uid, alias)
+		}
+		if err != nil {
+			http.Error(w, "Alias update failed", 502)
+			return
+		}
+		httpapi.WriteJSON(w, map[string]string{"state": "ok"})
+		return
+	}
+	for len(missing) > 0 {
+		n := min(50, len(missing))
+		profiles, e := c.GetUserInfo(r.Context(), missing[:n]...)
+		missing = missing[n:]
+		if e != nil || profiles == nil {
+			break
+		}
+		for id, p := range profiles.ChangedProfiles {
+			m, ok := byID[id]
+			if !ok {
+				continue
+			}
+			if p.ZaloName != "" {
+				m.Name = p.ZaloName
+			}
+			if p.Avatar != "" {
+				m.AvatarURL = p.Avatar
+			}
+			byID[id] = m
+		}
+	}
+	aliases := map[string]string{}
+	complete := false
+	for page := 1; page <= 100; page++ {
+		a, e := c.GetAliasList(r.Context(), model.OffsetPaginationOptions{Page: page, Count: 100})
+		if e != nil || a == nil {
+			break
+		}
+		prev := len(aliases)
+		for _, v := range a.Items {
+			aliases[v.UserID] = v.Alias
+		}
+		if len(a.Items) < 100 {
+			complete = true
+			break
+		}
+		if len(aliases) == prev {
+			break
+		}
+	}
+	out := make([]memberOut, 0, len(byID))
+	for _, m := range byID {
+		if m.Name == "" {
+			m.Name = m.ContactID
+		}
+		m.Nickname = aliases[m.ContactID]
+		m.CanEdit = complete && !m.IsSelf
+		m.Partial = group.TotalMember > len(byID)
+		out = append(out, m)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ContactID < out[j].ContactID })
+	httpapi.WriteJSON(w, out)
 }
 func (s *state) outbox(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.QueryContext(r.Context(), "SELECT request_id,thread,body FROM zalo_sends WHERE account=? AND state='uncertain'", httpapi.AccountID(r.Context()))

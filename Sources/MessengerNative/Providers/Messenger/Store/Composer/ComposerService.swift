@@ -10,6 +10,7 @@ final class ComposerService {
     var draftRevisionByKey: [String: UInt64] = [:]
     var draftsByThread: [String: String] = [:]
     var replyingToMessage: Message?
+    var pendingDraftMentions: [MessageMention] = []
     var editingMessageID: String? = nil
     var draftBeforeEditing: (threadID: String, text: String)?
     var suppressDraftTypingDispatch = false

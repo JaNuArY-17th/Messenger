@@ -223,7 +223,7 @@ func TestThreadParticipantsRouteReturnsLocalMembers(t *testing.T) {
 	if !ok {
 		t.Fatal("member 8 missing")
 	}
-	if betty["name"] != "B" || betty["nickname"] != "B" {
+	if betty["profileName"] != "Betty" || betty["name"] != "B" || betty["nickname"] != "B" {
 		t.Errorf("member 8 name/nickname = %v/%v, want B/B (nickname wins)", betty["name"], betty["nickname"])
 	}
 	if betty["avatarURL"] != "https://example.invalid/b.png" {
