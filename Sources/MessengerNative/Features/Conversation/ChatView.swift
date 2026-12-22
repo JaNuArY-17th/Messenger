@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct ChatView: View {
     @Bindable var store: WorkspaceStore
+    @Environment(CallCoordinator.self) private var calls
     var isChatListCollapsed: Bool = false
     var stabilizedMaxBubbleWidth: CGFloat? = nil
     var isPanelAnimating: Bool = false
@@ -160,24 +161,16 @@ struct ChatView: View {
             Spacer()
 
             HStack(spacing: 6) {
-                Button {
+                if store.activeProviderID == .messenger || store.activeProviderID == .instagram {
+                    callButton(.audio)
+                    callButton(.video)
+                }
+                ChatHeaderIconButton(icon: .infoCircle, tint: store.showThreadInfo ? .primary : accent,
+                                     label: store.l10n.threadInfoHelp) {
                     withAnimation(.easeInOut(duration: 0.18)) {
                         store.showThreadInfo.toggle()
                     }
-                } label: {
-                    SolarIcon(name: .infoCircle, size: 16)
-                        .foregroundStyle(store.showThreadInfo ? .primary : accent)
-                        .frame(width: 30, height: 30)
-                        .background {
-                            if store.showThreadInfo {
-                                Circle().fill(Color.primary.opacity(0.14))
-                            }
-                        }
-                        .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
-                .help(store.l10n.threadInfoHelp)
-                .accessibilityLabel(store.l10n.threadInfoHelp)
             }
         }
         .padding(.horizontal, 16)
@@ -195,4 +188,40 @@ struct ChatView: View {
         }
     }
 
+    private func callButton(_ kind: CallKind) -> some View {
+        ChatHeaderIconButton(icon: kind == .audio ? .phone : .videoCamera, tint: accent,
+                             label: kind == .audio ? "Audio call" : "Video call") {
+            if let destination = store.callDestination {
+                calls.start(destination, kind: kind)
+            }
+        }
+        .disabled(store.callDestination == nil)
+    }
+
+}
+
+private struct ChatHeaderIconButton: View {
+    let icon: SolarIconName
+    let tint: Color
+    let label: String
+    let action: () -> Void
+    @State private var isHovered = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: action) {
+            SolarIcon(name: icon, size: 19.2)
+                .foregroundStyle(tint)
+                .frame(width: 34, height: 34)
+                .background {
+                    Circle().fill(Color.primary.opacity(isHovered && isEnabled ? (colorScheme == .dark ? 0.14 : 0.08) : 0))
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(label)
+        .accessibilityLabel(label)
+    }
 }

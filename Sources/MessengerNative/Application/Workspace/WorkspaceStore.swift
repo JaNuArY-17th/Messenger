@@ -63,6 +63,9 @@ final class WorkspaceStore {
     var availableProviders: [MessagingProviderID] {
         MessagingProviderID.allCases.filter { providers[$0] != nil }
     }
+    func accountID(for provider: MessagingProviderID) -> MessagingAccountID? {
+        providers[provider]?.accountID
+    }
     var connectedProviders: [MessagingProviderID] {
         MessagingProviderID.allCases.filter { providers[$0]?.accountID != nil }
     }

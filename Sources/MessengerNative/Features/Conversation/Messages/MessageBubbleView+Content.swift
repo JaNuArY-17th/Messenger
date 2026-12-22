@@ -32,7 +32,7 @@ extension MessageBubbleView {
                         topTrailingRadius: 18,
                         style: .continuous
                     )
-                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.05))
+                    .fill(Color(.sRGB, white: colorScheme == .dark ? 0.22 : 0.93, opacity: 1))
                     .padding(.bottom, -replyOverlap)
                 }
         }

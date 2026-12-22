@@ -343,6 +343,9 @@ struct ComposerView: View {
                 .onChange(of: composerMentions) { _, newValue in
                     store.pendingDraftMentions = newValue.map(\.payload)
                 }
+                .onChange(of: mentionCandidates.map(\.id)) { _, _ in
+                    selectedMentionIndex = 0
+                }
 
                 // Native macOS text input (full Telex/VNI IME + Enter to send + Shift+Enter newline + auto-focus)
                 VStack(alignment: .leading, spacing: 0) {

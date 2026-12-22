@@ -71,15 +71,37 @@ struct LinkPreviewCard: View {
             : Color(red: 0.89, green: 0.91, blue: 0.94)
     }
 
+    private var mediaBackdropBackground: Color {
+        colorScheme == .dark
+            ? Color(red: 0.19, green: 0.20, blue: 0.22)
+            : Color(red: 0.94, green: 0.95, blue: 0.97)
+    }
+
     var body: some View {
         if let layout = LinkPreviewLayout(attachment: attachment, width: maxWidth) {
             Link(destination: layout.destination) {
                 VStack(alignment: .leading, spacing: 0) {
                     if let preview = attachment.previewURL, layout.imageSize.height > 0 {
-                        CachedPhotoView(urlString: preview, maxWidth: maxWidth,
-                                        cornerRadius: 0,
-                                        fixedFrame: layout.imageSize) {}
-                            .allowsHitTesting(false)
+                        let isNarrowerThanCaption = layout.imageSize.width < layout.width - 0.5
+                        ZStack {
+                            if isNarrowerThanCaption {
+                                mediaBackdropBackground
+                            }
+                            CachedPhotoView(urlString: preview, maxWidth: maxWidth,
+                                            cornerRadius: 0,
+                                            fixedFrame: layout.imageSize) {}
+                                .allowsHitTesting(false)
+                        }
+                        .frame(width: layout.width, height: layout.imageSize.height, alignment: .center)
+                        .clipShape(
+                            UnevenRoundedRectangle(
+                                topLeadingRadius: 14,
+                                bottomLeadingRadius: 0,
+                                bottomTrailingRadius: 0,
+                                topTrailingRadius: 14,
+                                style: .continuous
+                            )
+                        )
                     }
                     VStack(alignment: .leading, spacing: LinkPreviewLayout.textSpacing) {
                         Text(layout.destination.host ?? layout.destination.absoluteString)

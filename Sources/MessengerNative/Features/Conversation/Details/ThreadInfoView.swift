@@ -29,6 +29,8 @@ struct ThreadInfoView: View {
         }
     }
 
+    private static let rowIconSize: CGFloat = 16
+
     @State private var renameText: String = ""
     @State private var isRenaming = false
     @State private var memberToRemove: ThreadParticipant?
@@ -196,8 +198,8 @@ struct ThreadInfoView: View {
                         .font(.googleSans(size: 13.5, weight: .semibold))
                         .foregroundStyle(.primary)
                     Spacer()
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
+                    SolarIcon(name: .altArrowDown, size: Self.rowIconSize)
+                        .rotationEffect(.degrees(isExpanded ? 180 : 0))
                         .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 10)
@@ -229,8 +231,8 @@ struct ThreadInfoView: View {
         switch section {
         case .chatInfo:
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
-                    SolarIcon(name: isE2EE ? .shieldLock : .chatRound, size: 12)
+                HStack(spacing: 10) {
+                    SolarIcon(name: isE2EE ? .shieldLock : .chatRound, size: Self.rowIconSize)
                         .foregroundStyle(accent)
                     Text(isE2EE ? "Đoạn chat được mã hóa đầu cuối" : store.activeProviderTitle)
                         .font(.googleSans(size: 12, weight: .regular))
@@ -248,8 +250,12 @@ struct ThreadInfoView: View {
             VStack(spacing: 2) {
                 ForEach(SharedTab.allCases, id: \.self) { tab in
                     Button { library = tab } label: {
-                        Label(tab.rawValue, systemImage: tab.icon).font(.googleSans(size: 13, weight: .medium))
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        HStack(spacing: 10) {
+                            SolarIcon(name: tab.solarIcon, size: Self.rowIconSize)
+                            Text(tab.rawValue)
+                        }
+                        .font(.googleSans(size: 13, weight: .medium))
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }.buttonStyle(InfoButtonStyle())
                 }
             }
@@ -261,25 +267,23 @@ struct ThreadInfoView: View {
             VStack(alignment: .leading, spacing: 2) {
                 if store.activeProviderID == .messenger {
                     Button(action: onCustomizeEmoji) {
-                        HStack(spacing: 8) {
-                            Text(QuickChatEmoji.resolve(store.activeHeader?.customEmoji))
-                                .font(.system(size: 15))
+                        HStack(spacing: 10) {
+                            SolarIcon(name: .smileCircle, size: Self.rowIconSize)
                             Text(store.l10n.text("Thay đổi biểu tượng cảm xúc", "Change emoji"))
                                 .font(.googleSans(size: 12, weight: .medium))
-                                .foregroundStyle(.secondary)
                         }
+                        .foregroundStyle(.secondary)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(InfoButtonStyle())
                 }
                 if store.activeProviderID == .messenger && !store.activeThreadIsGroup {
                     Button { onCustomizeNicknames(nil) } label: {
-                        Label {
+                        HStack(spacing: 10) {
+                            SolarIcon(name: .penNewSquare, size: Self.rowIconSize)
                             Text(store.l10n.text("Chỉnh sửa biệt danh", "Edit nicknames"))
-                        } icon: {
-                            SolarIcon(name: .penNewSquare, size: 14)
+                                .font(.googleSans(size: 12, weight: .medium))
                         }
-                        .font(.googleSans(size: 12, weight: .medium))
                         .foregroundStyle(accent)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
@@ -306,13 +310,12 @@ struct ThreadInfoView: View {
                             renameText = title
                             isRenaming = true
                         } label: {
-                            Label {
+                            HStack(spacing: 10) {
+                                SolarIcon(name: .penNewSquare, size: Self.rowIconSize)
                                 Text(store.l10n.renameThreadLabel)
-                            } icon: {
-                                SolarIcon(name: .penNewSquare, size: 14)
+                                    .font(.googleSans(size: 12, weight: .medium))
                             }
-                                .font(.googleSans(size: 12, weight: .medium))
-                                .foregroundStyle(accent)
+                            .foregroundStyle(accent)
                         }
                         .buttonStyle(InfoButtonStyle())
                     }
@@ -321,13 +324,12 @@ struct ThreadInfoView: View {
                     Button {
                         store.acceptActiveMessageRequest()
                     } label: {
-                        Label {
+                        HStack(spacing: 10) {
+                            SolarIcon(name: .inboxIn, size: Self.rowIconSize)
                             Text(store.l10n.acceptRequestLabel)
-                        } icon: {
-                            SolarIcon(name: .inboxIn, size: 14)
+                                .font(.googleSans(size: 12, weight: .medium))
                         }
-                            .font(.googleSans(size: 12, weight: .medium))
-                            .foregroundStyle(accent)
+                        .foregroundStyle(accent)
                     }
                     .buttonStyle(InfoButtonStyle())
                     .disabled(store.isThreadActionRunning)
@@ -336,13 +338,12 @@ struct ThreadInfoView: View {
                 Button {
                     store.archiveActiveThread()
                 } label: {
-                    Label {
+                    HStack(spacing: 10) {
+                        SolarIcon(name: .inboxArchive, size: Self.rowIconSize)
                         Text(store.l10n.archiveThreadLabel)
-                    } icon: {
-                        SolarIcon(name: .inboxArchive, size: 14)
+                            .font(.googleSans(size: 12, weight: .medium))
                     }
-                        .font(.googleSans(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondary)
                 }
                 .buttonStyle(InfoButtonStyle())
                 .disabled(store.isThreadActionRunning)
@@ -362,13 +363,12 @@ struct ThreadInfoView: View {
                     Button {
                         store.openRestoreMessagesSheet()
                     } label: {
-                        Label {
+                        HStack(spacing: 10) {
+                            SolarIcon(name: .shieldLock, size: Self.rowIconSize)
                             Text(store.l10n.restoreEncrypted)
-                        } icon: {
-                            SolarIcon(name: .shieldLock, size: 14)
+                                .font(.googleSans(size: 12, weight: .medium))
                         }
-                            .font(.googleSans(size: 12, weight: .medium))
-                            .foregroundStyle(accent)
+                        .foregroundStyle(accent)
                     }
                     .buttonStyle(InfoButtonStyle())
                 }
@@ -376,13 +376,12 @@ struct ThreadInfoView: View {
                 Button {
                     store.forceSync()
                 } label: {
-                    Label {
+                    HStack(spacing: 10) {
+                        SolarIcon(name: .refresh, size: Self.rowIconSize)
                         Text(store.l10n.resyncChat)
-                    } icon: {
-                        SolarIcon(name: .refresh, size: 14)
+                            .font(.googleSans(size: 12, weight: .medium))
                     }
-                        .font(.googleSans(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondary)
                 }
                 .buttonStyle(InfoButtonStyle())
             }
@@ -427,13 +426,13 @@ struct ThreadInfoView: View {
                                 store.updateThreadParticipantAdmin(participant.contactID, isAdmin: participant.isAdmin != true)
                             }
                             Button(store.l10n.removeMemberLabel, role: .destructive) { memberToRemove = participant }
-                        } label: { Image(systemName: "ellipsis") }
+                        } label: { SolarIcon(name: .menuDots, size: Self.rowIconSize).foregroundStyle(.secondary) }
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                         .disabled(store.isThreadActionRunning)
                     }
                     if canEdit(participant) {
                         Button { onCustomizeNicknames(participant) } label: {
-                            SolarIcon(name: .penNewSquare, size: 15).foregroundStyle(accent).frame(width: 28,height: 36).contentShape(Rectangle())
+                            SolarIcon(name: .penNewSquare, size: Self.rowIconSize).foregroundStyle(accent).frame(width: 28,height: 36).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(store.activeProviderID == .zalo ? store.l10n.text("Sửa tên gợi nhớ","Edit contact alias") : store.l10n.text("Sửa biệt danh","Edit nickname"))

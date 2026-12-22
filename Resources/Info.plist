@@ -3,7 +3,9 @@
 <plist version="1.0">
 <dict>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Record an audio attachment when you choose Record in a chat.</string>
+    <string>Use the microphone for calls and audio attachments when you choose to record.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Use the camera for video calls you choose to join.</string>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>

@@ -146,4 +146,37 @@ final class ChatRowHeightCalculatorTests: XCTestCase {
         )
         XCTAssertEqual(cache.height(for: .bottomSpacer, config: config), 14)
     }
+
+    func testReactionBadgeStylePlacesBothSidesAtBottomRightAndClampsShortIncoming() {
+        let incomingBubble = CGRect(x: 50, y: 10, width: 120, height: 36)
+        let incomingFrame = ReactionBadgeStyle.frame(
+            bubbleFrame: incomingBubble,
+            isOutgoing: false,
+            badgeWidth: 22,
+            containerWidth: 500
+        )
+        XCTAssertEqual(incomingFrame.maxX, incomingBubble.maxX + ReactionBadgeStyle.trailingOffset)
+        XCTAssertEqual(incomingFrame.minY, incomingBubble.maxY - ReactionBadgeStyle.bubbleOverlap)
+        XCTAssertEqual(incomingFrame.height, ReactionBadgeStyle.height)
+
+        let outgoingBubble = CGRect(x: 364, y: 10, width: 120, height: 36)
+        let outgoingFrame = ReactionBadgeStyle.frame(
+            bubbleFrame: outgoingBubble,
+            isOutgoing: true,
+            badgeWidth: 22,
+            containerWidth: 500
+        )
+        XCTAssertEqual(outgoingFrame.maxX, 500 - 16)
+        XCTAssertEqual(outgoingFrame.minY, outgoingBubble.maxY - ReactionBadgeStyle.bubbleOverlap)
+
+        let shortIncoming = CGRect(x: 50, y: 10, width: 36, height: 36)
+        let wideBadgeFrame = ReactionBadgeStyle.frame(
+            bubbleFrame: shortIncoming,
+            isOutgoing: false,
+            badgeWidth: 64,
+            containerWidth: 500
+        )
+        XCTAssertEqual(wideBadgeFrame.minX, shortIncoming.minX)
+        XCTAssertEqual(wideBadgeFrame.minY, shortIncoming.maxY - ReactionBadgeStyle.bubbleOverlap)
+    }
 }

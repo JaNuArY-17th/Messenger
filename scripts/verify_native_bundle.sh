@@ -11,7 +11,9 @@ fi
 
 FORBIDDEN_SOURCE='WKWebView|WebKit|JavaScriptCore|evaluateJavaScript|document\.(querySelector|getElementById|createElement|addEventListener)|window\.(document|webkit|__MessengerBridge)|Integration/MessengerWeb'
 if rg -n "$FORBIDDEN_SOURCE" "$ROOT_DIR/Sources" "$ROOT_DIR/Resources" "$ROOT_DIR/Package.swift" \
-    --glob '!**/InstagramAuthenticationView.swift'; then
+    --glob '!**/InstagramAuthenticationView.swift' \
+    --glob '!**/Infrastructure/Calls/WebKit/*.swift' \
+    --glob '!**/Features/Calls/CallWindowView.swift'; then
     echo "Unexpected WebKit or DOM integration was found in app sources." >&2
     exit 1
 fi

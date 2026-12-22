@@ -110,11 +110,11 @@ fi
 if [[ -n "$SIGNING_IDENTITY" ]]; then
     echo "==> Signing helper and app with hardened runtime..."
     codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$HELPERS_DIR/MessengerBackend"
-    codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$MACOS_DIR/$APP_NAME"
-    codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$APP_BUNDLE"
+    codesign --force --options runtime --timestamp --entitlements "$ROOT_DIR/scripts/call-media.entitlements" --sign "$SIGNING_IDENTITY" "$APP_BUNDLE"
 else
     echo "==> Ad-hoc code signing $APP_BUNDLE..."
     codesign --force --deep --sign - "$APP_BUNDLE"
+    codesign --force --sign - --entitlements "$ROOT_DIR/scripts/call-media.entitlements" "$APP_BUNDLE"
 fi
 
 echo "==> Verifying bundle..."

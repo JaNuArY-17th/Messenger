@@ -10,6 +10,7 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
     private var permissionRequested = false
     public var isEnabled: Bool = true
     public var onOpenThread: (@MainActor (String, String?) -> Void)?
+    var onOpenCall: (@MainActor (MessagingAccountID) -> Void)?
 
     private override init() {
         self.isBundledApp = Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
@@ -28,6 +29,18 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
     public func updateDockBadge(unreadCount: Int) {
         guard isBundledApp, let app = NSApp else { return }
         app.dockTile.badgeLabel = unreadCount > 0 ? "\(unreadCount)" : nil
+    }
+
+    func notifyIncomingCall(account: MessagingAccountID) {
+        guard isBundledApp, isEnabled else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Incoming \(account.provider.title) call"
+        content.body = "Open the call window to answer."
+        content.sound = .default
+        content.userInfo = ["callProvider": account.provider.rawValue, "callAccount": account.value]
+        let request = UNNotificationRequest(identifier: "call_\(account.provider.rawValue)_\(UUID().uuidString)",
+                                            content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
     }
 
     public func notifyIncomingMessage(threadTitle: String, body: String, threadId: String, accountID: String? = nil) {
@@ -57,6 +70,15 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         let userInfo = response.notification.request.content.userInfo
+        if let provider = userInfo["callProvider"] as? String,
+           let id = MessagingProviderID(rawValue: provider),
+           let account = userInfo["callAccount"] as? String {
+            Task { @MainActor in
+                self.onOpenCall?(MessagingAccountID(provider: id, value: account))
+            }
+            completionHandler()
+            return
+        }
         let threadId = (userInfo["threadId"] as? String) ?? response.notification.request.content.threadIdentifier
         let accountID = userInfo["accountID"] as? String
         Task { @MainActor in

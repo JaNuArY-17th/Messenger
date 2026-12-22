@@ -165,6 +165,9 @@ struct NativeComposerTextView: NSViewRepresentable {
         }
 
         func insertMention(_ insert: PendingMentionInsert, into textView: NSTextView) {
+            if textView.hasMarkedText() {
+                textView.unmarkText()
+            }
             let nsString = textView.string as NSString
             guard insert.queryRange.location >= 0,
                   insert.queryRange.location + insert.queryRange.length <= nsString.length else { return }
@@ -225,7 +228,7 @@ struct NativeComposerTextView: NSViewRepresentable {
         }
 
         private func emitMentionQueryIfNeeded(for textView: NSTextView) {
-            guard parent.mentionsEnabled, !textView.hasMarkedText() else {
+            guard parent.mentionsEnabled else {
                 parent.onMentionQueryChange(nil)
                 return
             }
@@ -356,7 +359,7 @@ final class ComposerNSTextView: NSTextView {
                 onMentionDismiss?()
                 return
             }
-            if !hasMarkedText(), (event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 48) { // Return / Tab
+            if event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 48 { // Return / Tab
                 onMentionConfirmSelection?()
                 return
             }
@@ -376,6 +379,28 @@ final class ComposerNSTextView: NSTextView {
             return
         }
         super.keyDown(with: event)
+    }
+
+    override func doCommand(by selector: Selector) {
+        if isMentionPickerOpen {
+            if selector == #selector(moveUp(_:)) {
+                onMentionMoveSelection?(-1)
+                return
+            }
+            if selector == #selector(moveDown(_:)) {
+                onMentionMoveSelection?(1)
+                return
+            }
+            if selector == #selector(cancelOperation(_:)) {
+                onMentionDismiss?()
+                return
+            }
+            if selector == #selector(insertNewline(_:)) || selector == #selector(insertTab(_:)) {
+                onMentionConfirmSelection?()
+                return
+            }
+        }
+        super.doCommand(by: selector)
     }
 
     override func paste(_ sender: Any?) {

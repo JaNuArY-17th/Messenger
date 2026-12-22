@@ -119,8 +119,11 @@ final class FastTextMessageCellView: NSTableCellView {
 
         reactionButton.isBordered = false
         reactionButton.wantsLayer = true
-        reactionButton.layer?.cornerRadius = 10
-        reactionButton.layer?.masksToBounds = true
+        reactionButton.alignment = .center
+        reactionButton.layer?.cornerRadius = ReactionBadgeStyle.cornerRadius
+        reactionButton.layer?.masksToBounds = false
+        reactionButton.layer?.shadowColor = NSColor.black.cgColor
+        reactionButton.layer?.shadowOffset = CGSize(width: 0, height: -1.5)
         reactionButton.target = self
         reactionButton.action = #selector(handleReactionTap)
         addSubview(reactionButton)
@@ -207,7 +210,8 @@ final class FastTextMessageCellView: NSTableCellView {
             if let incoming = config.themeIncoming {
                 bubbleContainer.layer?.backgroundColor = NSColor(incoming).cgColor
             } else {
-                bubbleContainer.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.14 : 0.08).cgColor
+                let white: CGFloat = isDark ? 0.30 : 0.91
+                bubbleContainer.layer?.backgroundColor = NSColor(srgbRed: white, green: white, blue: white, alpha: 1).cgColor
             }
         }
 
@@ -241,14 +245,33 @@ final class FastTextMessageCellView: NSTableCellView {
 
         if !message.reactions.isEmpty {
             reactionButton.isHidden = false
-            let summary = message.reactions.prefix(3).map { r in
-                r.count > 1 ? "\(r.emoji)\(r.count)" : r.emoji
-            }.joined(separator: " ")
-            reactionButton.title = " \(summary) "
-            reactionButton.font = NSFont.systemFont(ofSize: 11.5)
-            reactionButton.layer?.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(isDark ? 0.9 : 0.95).cgColor
-            reactionButton.layer?.borderWidth = 0.5
-            reactionButton.layer?.borderColor = NSColor.separatorColor.cgColor
+            let summary = ReactionSummary.summarize(message.reactions)
+            let colors = ReactionBadgeStyle.nsColors(isDark: isDark)
+            let attr = NSMutableAttributedString()
+            let emojiFont = NSFont.systemFont(ofSize: ReactionBadgeStyle.emojiFontSize)
+            for (index, emoji) in summary.displayedEmojis.enumerated() {
+                if index > 0 {
+                    attr.append(NSAttributedString(string: " ", attributes: [.font: NSFont.systemFont(ofSize: 2)]))
+                }
+                attr.append(NSAttributedString(string: emoji, attributes: [.font: emojiFont]))
+            }
+            if summary.totalCount > 1 {
+                let countFont = GoogleSansFont.nsFont(size: ReactionBadgeStyle.countFontSize, weight: .semibold)
+                attr.append(NSAttributedString(
+                    string: " \(summary.totalCount)",
+                    attributes: [.font: countFont, .foregroundColor: colors.countText]
+                ))
+            }
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = .center
+            attr.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: attr.length))
+            reactionButton.attributedTitle = attr
+            reactionButton.layer?.backgroundColor = colors.background.cgColor
+            reactionButton.layer?.borderWidth = ReactionBadgeStyle.borderWidth
+            reactionButton.layer?.borderColor = colors.cutoutBorder.cgColor
+            reactionButton.layer?.shadowOpacity = colors.shadowOpacity
+            reactionButton.layer?.shadowRadius = isDark ? 4 : 3
+            reactionButton.layer?.shadowOffset = CGSize(width: 0, height: isDark ? -1.5 : -1)
         } else {
             reactionButton.isHidden = true
         }
@@ -368,11 +391,20 @@ final class FastTextMessageCellView: NSTableCellView {
         y += bubbleH
 
         if !reactionButton.isHidden {
-            reactionButton.sizeToFit()
-            let rW = max(28, reactionButton.frame.width + 6)
-            let rX = message.isOutgoing ? (bubbleX + bubbleW - rW - 4) : (bubbleX + 4)
-            reactionButton.frame = CGRect(x: rX, y: y - 4, width: rW, height: 20)
-            y += 20
+            let summary = ReactionSummary.summarize(message.reactions)
+            let isSingle = summary.displayedEmojis.count == 1 && summary.totalCount == 1
+            let hPad = isSingle ? ReactionBadgeStyle.singleHorizontalPadding : ReactionBadgeStyle.multiHorizontalPadding
+            let contentWidth = ceil(reactionButton.attributedTitle.size().width)
+            let rW = max(isSingle ? ReactionBadgeStyle.minSingleWidth : 28, contentWidth + hPad * 2 + ReactionBadgeStyle.borderWidth)
+            let badgeFrame = ReactionBadgeStyle.frame(
+                bubbleFrame: bubbleContainer.frame,
+                isOutgoing: message.isOutgoing,
+                badgeWidth: rW,
+                containerWidth: width,
+                sideInset: sideInset
+            )
+            reactionButton.frame = badgeFrame
+            y = badgeFrame.maxY
         }
 
         if !statusLabel.isHidden {

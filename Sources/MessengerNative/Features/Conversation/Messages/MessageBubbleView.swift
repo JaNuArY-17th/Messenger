@@ -184,7 +184,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
                         .overlay(alignment: .bottomTrailing) {
                             if !message.reactions.isEmpty {
                                 reactionBadgePill
-                                    .offset(x: -2, y: 14)
+                                    .offset(x: ReactionBadgeStyle.trailingOffset, y: ReactionBadgeStyle.bottomProtrusion)
                             }
                         }
                         .overlay {
@@ -198,7 +198,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
                                 .zIndex(showReactionPicker ? 1000 : (showHoverToolbar ? 50 : 1))
                         }
                     }
-                    .padding(.bottom, message.reactions.isEmpty ? 0 : 15)
+                    .padding(.bottom, message.reactions.isEmpty ? 0 : 14)
 
                     // Delivery status / Failed retry
                     if message.id.hasPrefix("failed_") {

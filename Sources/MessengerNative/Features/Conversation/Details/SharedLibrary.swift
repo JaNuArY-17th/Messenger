@@ -4,11 +4,11 @@ enum SharedTab: String, CaseIterable {
     case media = "Media"
     case links = "Links"
     case file = "File"
-    var icon: String {
+    var solarIcon: SolarIconName {
         switch self {
-        case .media: "photo.on.rectangle"
-        case .links: "link"
-        case .file: "doc.fill"
+        case .media: .gallery
+        case .links: .link
+        case .file: .fileSend
         }
     }
 }
@@ -190,7 +190,7 @@ struct SharedLibrary: View {
             open(a)
         } label: {
             HStack {
-                Image(systemName: tab.icon).foregroundStyle(accent)
+                SolarIcon(name: tab.solarIcon, size: 16).foregroundStyle(accent)
                 VStack(alignment: .leading) {
                     Text(
                         a.title.flatMap { $0.isEmpty ? nil : $0 }

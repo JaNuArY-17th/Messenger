@@ -26,8 +26,10 @@ extension MessageBubbleView {
     var reactionBadgePill: some View {
         let summary = ReactionSummary.summarize(message.reactions)
         let isSingle = summary.displayedEmojis.count == 1 && summary.totalCount == 1
-        let pillBackground = colorScheme == .dark ? Color(white: 0.19) : Color.white
-        let cutoutBorder = colorScheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.12) : Color(white: 0.96)
+        let isDark = colorScheme == .dark
+        let pillBackground = ReactionBadgeStyle.swiftUIBackground(isDark: isDark)
+        let cutoutBorder = ReactionBadgeStyle.swiftUICutoutBorder(isDark: isDark)
+        let countColor = ReactionBadgeStyle.swiftUICountColor(isDark: isDark)
 
         return Button {
             guard capabilities.contains(.reactions) else { return }
@@ -39,26 +41,27 @@ extension MessageBubbleView {
                 showReactionDetails.toggle()
             }
         } label: {
-            HStack(spacing: 2) {
+            HStack(spacing: 1.5) {
                 ForEach(summary.displayedEmojis, id: \.self) { emoji in
                     Text(emoji)
-                        .font(.system(size: 11))
+                        .font(.system(size: ReactionBadgeStyle.emojiFontSize))
                 }
                 if summary.totalCount > 1 {
                     Text("\(summary.totalCount)")
-                        .font(.googleSans(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .font(.googleSans(size: ReactionBadgeStyle.countFontSize, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(countColor)
                         .padding(.leading, 1.5)
                 }
             }
-            .padding(.horizontal, isSingle ? 3 : 5)
-            .frame(minWidth: 20, minHeight: 20)
+            .padding(.horizontal, isSingle ? ReactionBadgeStyle.singleHorizontalPadding : ReactionBadgeStyle.multiHorizontalPadding)
+            .frame(minWidth: isSingle ? ReactionBadgeStyle.minSingleWidth : nil, minHeight: ReactionBadgeStyle.height)
+            .frame(height: ReactionBadgeStyle.height)
             .background(pillBackground, in: Capsule())
             .overlay {
                 Capsule()
-                    .strokeBorder(cutoutBorder, lineWidth: 1.5)
+                    .strokeBorder(cutoutBorder, lineWidth: ReactionBadgeStyle.borderWidth)
             }
-            .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 3, y: 1)
+            .shadow(color: .black.opacity(isDark ? 0.40 : 0.14), radius: isDark ? 4 : 3, y: isDark ? 1.5 : 1)
         }
         .buttonStyle(.plain)
         .popover(isPresented: $showReactionDetails, arrowEdge: .bottom) {

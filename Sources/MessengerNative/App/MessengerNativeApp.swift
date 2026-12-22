@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct MessengerApp: App {
     @State private var store = WorkspaceStore()
+    @State private var calls = CallCoordinator()
     @State private var backendProcess = BackendProcess.shared
     @AppStorage("messenger.appearance.colorScheme") private var appearanceColorScheme = AppearanceColorScheme.system.rawValue
     @AppStorage("messenger.appearance.liquidGlassEnabled") private var liquidGlassEnabled = true
@@ -28,6 +29,7 @@ struct MessengerApp: App {
                 liquidGlassEnabled: $liquidGlassEnabled
             )
                 .frame(minWidth: 1060, minHeight: 580)
+                .environment(calls)
                 .tint(store.accentTheme.color)
                 .environment(\.font, .googleSans(size: 13))
                 .environment(\.liquidGlassEnabled, liquidGlassEnabled)
@@ -35,19 +37,36 @@ struct MessengerApp: App {
                 .task {
                     await store.startSession()
                 }
+                .onChange(of: store.callAccounts, initial: true) { _, accounts in
+                    calls.reconcile(accounts: accounts)
+                }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    calls.stop()
                     store.stopProviders()
                     backendProcess.stop()
                 }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
                     // Resume the Messenger connection promptly after macOS wakes.
                     store.syncConnectedProviders()
+                    calls.reconcile(accounts: store.callAccounts)
                 }
         }
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact)
         .defaultSize(width: 1260, height: 760)
         .commands {
+            CommandMenu("Calls") {
+                ForEach(store.callAccounts, id: \.self) { account in
+                    Button("\(account.provider.title) call session…") {
+                        calls.reconcile(accounts: store.callAccounts)
+                        NotificationManager.shared.requestAuthorizationIfNeeded()
+                        calls.show(account)
+                    }
+                }
+                if store.callAccounts.isEmpty {
+                    Text("No connected call accounts")
+                }
+            }
             CommandGroup(after: .sidebar) {
                 Button("Quick Switcher...") {
                     store.showQuickSwitcher = true

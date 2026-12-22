@@ -33,14 +33,14 @@ struct ComposerMentionPickerView: View {
                         rowContainer(index: index, candidate: candidates[index])
                     }
                 }
-                .padding(.vertical, Self.listPadding)
                 .padding(.leading, Self.listPadding)
                 .padding(.trailing, candidates.count > 5 ? 16 : Self.listPadding)
             }
             .onChange(of: selectedIndex) { _, newIndex in
                 guard candidates.indices.contains(newIndex) else { return }
+                let anchor: UnitPoint? = newIndex == 0 ? .top : (newIndex == candidates.count - 1 ? .bottom : nil)
                 withAnimation(.easeOut(duration: 0.1)) {
-                    proxy.scrollTo(candidates[newIndex].id, anchor: nil)
+                    proxy.scrollTo(candidates[newIndex].id, anchor: anchor)
                 }
             }
         }
@@ -61,10 +61,13 @@ struct ComposerMentionPickerView: View {
         .shadow(color: .black.opacity(colorScheme == .dark ? 0.42 : 0.16), radius: 14, y: 6)
     }
 
+    private var activeIndex: Int {
+        candidates.indices.contains(selectedIndex) ? selectedIndex : 0
+    }
+
     @ViewBuilder
     private func rowContainer(index: Int, candidate: MentionCandidate) -> some View {
-        row(candidate, isSelected: index == selectedIndex)
-            .id(candidate.id)
+        row(candidate, isSelected: index == activeIndex)
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .onTapGesture {
                 onSelect(candidate)
@@ -74,6 +77,9 @@ struct ComposerMentionPickerView: View {
                     selectedIndex = index
                 }
             }
+            .padding(.top, index == 0 ? Self.listPadding : 0)
+            .padding(.bottom, index == candidates.count - 1 ? Self.listPadding : 0)
+            .id(candidate.id)
     }
 
     @ViewBuilder
