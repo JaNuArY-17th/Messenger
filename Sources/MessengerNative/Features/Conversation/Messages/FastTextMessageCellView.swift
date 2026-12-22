@@ -267,8 +267,8 @@ final class FastTextMessageCellView: NSTableCellView {
             attr.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: attr.length))
             reactionButton.attributedTitle = attr
             reactionButton.layer?.backgroundColor = colors.background.cgColor
-            reactionButton.layer?.borderWidth = ReactionBadgeStyle.borderWidth
-            reactionButton.layer?.borderColor = colors.cutoutBorder.cgColor
+            reactionButton.layer?.borderWidth = 0
+            reactionButton.layer?.borderColor = nil
             reactionButton.layer?.shadowOpacity = colors.shadowOpacity
             reactionButton.layer?.shadowRadius = isDark ? 4 : 3
             reactionButton.layer?.shadowOffset = CGSize(width: 0, height: isDark ? -1.5 : -1)
@@ -372,30 +372,19 @@ final class FastTextMessageCellView: NSTableCellView {
         bubbleContainer.frame = CGRect(x: bubbleX, y: y, width: bubbleW, height: bubbleH)
         messageLabel.frame = CGRect(x: hPad, y: (bubbleH - textH) * 0.5, width: textW, height: textH)
 
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        bubbleGradientLayer.frame = bubbleContainer.bounds
-        bubbleMaskLayer.frame = bubbleContainer.bounds
-        bubbleMaskLayer.path = makeBubblePath(
-            bounds: bubbleContainer.bounds,
-            isOutgoing: message.isOutgoing,
-            position: grouping.position,
-            fullRadius: max(config.cornerRadius, 18)
-        )
-        CATransaction.commit()
-
         if !avatarView.isHidden {
             avatarView.frame = CGRect(x: sideInset, y: y + bubbleH - 26, width: 26, height: 26)
         }
 
         y += bubbleH
 
+        var cutoutRect: CGRect?
         if !reactionButton.isHidden {
             let summary = ReactionSummary.summarize(message.reactions)
             let isSingle = summary.displayedEmojis.count == 1 && summary.totalCount == 1
             let hPad = isSingle ? ReactionBadgeStyle.singleHorizontalPadding : ReactionBadgeStyle.multiHorizontalPadding
             let contentWidth = ceil(reactionButton.attributedTitle.size().width)
-            let rW = max(isSingle ? ReactionBadgeStyle.minSingleWidth : 28, contentWidth + hPad * 2 + ReactionBadgeStyle.borderWidth)
+            let rW = max(isSingle ? ReactionBadgeStyle.minSingleWidth : 28, contentWidth + hPad * 2)
             let badgeFrame = ReactionBadgeStyle.frame(
                 bubbleFrame: bubbleContainer.frame,
                 isOutgoing: message.isOutgoing,
@@ -404,8 +393,25 @@ final class FastTextMessageCellView: NSTableCellView {
                 sideInset: sideInset
             )
             reactionButton.frame = badgeFrame
+            cutoutRect = badgeFrame
+                .offsetBy(dx: -bubbleContainer.frame.minX, dy: -bubbleContainer.frame.minY)
+                .insetBy(dx: -ReactionBadgeStyle.borderWidth, dy: -ReactionBadgeStyle.borderWidth)
             y = badgeFrame.maxY
         }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bubbleGradientLayer.frame = bubbleContainer.bounds
+        bubbleMaskLayer.frame = bubbleContainer.bounds
+        bubbleMaskLayer.fillRule = cutoutRect != nil ? .evenOdd : .nonZero
+        bubbleMaskLayer.path = makeBubblePath(
+            bounds: bubbleContainer.bounds,
+            isOutgoing: message.isOutgoing,
+            position: grouping.position,
+            fullRadius: max(config.cornerRadius, 18),
+            cutoutRect: cutoutRect
+        )
+        CATransaction.commit()
 
         if !statusLabel.isHidden {
             statusLabel.frame = CGRect(x: sideInset, y: y + 2, width: width - sideInset * 2, height: 14)
@@ -416,7 +422,8 @@ final class FastTextMessageCellView: NSTableCellView {
         bounds: CGRect,
         isOutgoing: Bool,
         position: BubbleGroupPosition,
-        fullRadius: CGFloat
+        fullRadius: CGFloat,
+        cutoutRect: CGRect? = nil
     ) -> CGPath {
         let radii = Self.bubbleCornerRadii(
             isOutgoing: isOutgoing,
@@ -441,6 +448,10 @@ final class FastTextMessageCellView: NSTableCellView {
         path.addLine(to: CGPoint(x: minX, y: minY + tl))
         path.addArc(tangent1End: CGPoint(x: minX, y: minY), tangent2End: CGPoint(x: minX + tl, y: minY), radius: tl)
         path.closeSubpath()
+        if let cutoutRect {
+            let radius = cutoutRect.height * 0.5
+            path.addPath(CGPath(roundedRect: cutoutRect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+        }
         return path
     }
 

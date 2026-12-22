@@ -28,7 +28,6 @@ extension MessageBubbleView {
         let isSingle = summary.displayedEmojis.count == 1 && summary.totalCount == 1
         let isDark = colorScheme == .dark
         let pillBackground = ReactionBadgeStyle.swiftUIBackground(isDark: isDark)
-        let cutoutBorder = ReactionBadgeStyle.swiftUICutoutBorder(isDark: isDark)
         let countColor = ReactionBadgeStyle.swiftUICountColor(isDark: isDark)
 
         return Button {
@@ -57,10 +56,6 @@ extension MessageBubbleView {
             .frame(minWidth: isSingle ? ReactionBadgeStyle.minSingleWidth : nil, minHeight: ReactionBadgeStyle.height)
             .frame(height: ReactionBadgeStyle.height)
             .background(pillBackground, in: Capsule())
-            .overlay {
-                Capsule()
-                    .strokeBorder(cutoutBorder, lineWidth: ReactionBadgeStyle.borderWidth)
-            }
             .shadow(color: .black.opacity(isDark ? 0.40 : 0.14), radius: isDark ? 4 : 3, y: isDark ? 1.5 : 1)
         }
         .buttonStyle(.plain)

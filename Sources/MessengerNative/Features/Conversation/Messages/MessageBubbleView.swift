@@ -63,6 +63,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
     }
 
     @State var replyOverlap: CGFloat = 0
+    @State var reactionBadgeSize: CGSize = .zero
     @State var isHovering = false
     @State var isHoveringToolbar = false
     @State var isHoveringBubble = false
@@ -174,8 +175,24 @@ struct MessageBubbleView: View, @MainActor Equatable {
                         }
 
                         CappedWidthLayout(maxWidth: maxBubbleWidth) {
-                            messageBodyContent
-                                .scaleEffect(isReplyHighlighted ? 1.1 : 1, anchor: message.isOutgoing ? .trailing : .leading)
+                            ZStack(alignment: .bottomTrailing) {
+                                messageBodyContent
+                                if !message.reactions.isEmpty && reactionBadgeSize != .zero {
+                                    Capsule()
+                                        .frame(
+                                            width: reactionBadgeSize.width + ReactionBadgeStyle.borderWidth * 2,
+                                            height: reactionBadgeSize.height + ReactionBadgeStyle.borderWidth * 2
+                                        )
+                                        .offset(
+                                            x: ReactionBadgeStyle.trailingOffset + ReactionBadgeStyle.borderWidth,
+                                            y: ReactionBadgeStyle.bottomProtrusion + ReactionBadgeStyle.borderWidth
+                                        )
+                                        .blendMode(.destinationOut)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                            .compositingGroup()
+                            .scaleEffect(isReplyHighlighted ? 1.1 : 1, anchor: message.isOutgoing ? .trailing : .leading)
                         }
                         .zIndex(0)
                         .onHover { hovering in
@@ -184,6 +201,9 @@ struct MessageBubbleView: View, @MainActor Equatable {
                         .overlay(alignment: .bottomTrailing) {
                             if !message.reactions.isEmpty {
                                 reactionBadgePill
+                                    .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                                        reactionBadgeSize = size
+                                    }
                                     .offset(x: ReactionBadgeStyle.trailingOffset, y: ReactionBadgeStyle.bottomProtrusion)
                             }
                         }
