@@ -11,9 +11,11 @@ protocol AccountSession: AnyObject {
     func dismissE2EEPinChallenge()
     func forceSync()
     func openRestoreMessagesSheet()
+    func promptReauthentication()
     func signOut()
 }
 
 extension AccountSession {
     var recoveryState: SessionConnectionState { .online }
+    func promptReauthentication() { signOut() }
 }

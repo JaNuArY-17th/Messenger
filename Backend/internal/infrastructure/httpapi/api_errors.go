@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"regexp"
@@ -155,10 +156,27 @@ func apiErrorCode(status int) string {
 // WriteSessionVerificationError keeps transient connection failures distinct
 // from a rejected session without returning upstream error details.
 func WriteSessionVerificationError(w http.ResponseWriter, err error, rejection string) {
-	var networkError net.Error
-	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &networkError) {
+	if IsTransientSessionVerificationError(err) {
 		http.Error(w, "Session verification unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	http.Error(w, rejection, http.StatusUnauthorized)
+}
+
+// IsTransientSessionVerificationError reports whether a session verification
+// error looks like a transient local/network/cancellation failure rather than
+// a rejected credential.
+func IsTransientSessionVerificationError(err error) bool {
+	var networkError net.Error
+	return errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.As(err, &networkError)
+}
+
+// LogSessionVerificationFailure records safe diagnostic metadata without
+// logging upstream error text, URLs, or credential values.
+func LogSessionVerificationFailure(requestID, category string, err error, cookieNames []string) {
+	log.Printf("session verification failed request_id=%s category=%s error_type=%T cookie_names=%v", requestID, category, err, cookieNames)
 }

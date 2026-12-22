@@ -94,3 +94,19 @@ func TestReadChromiumCookiesFromSQLiteDatabase(t *testing.T) {
 		t.Fatal("failed to read required cookies from the browser database")
 	}
 }
+
+func TestSelectBestCookiesPrefersNewerCookie(t *testing.T) {
+	cookies := selectBestCookies([]cookieRow{
+		{host: ".messenger.com", name: "c_user", value: "user", updatedAt: 100},
+		{host: ".messenger.com", name: "xs", value: "stale-xs", updatedAt: 100},
+		{host: ".facebook.com", name: "xs", value: "fresh-xs", updatedAt: 200},
+	})
+	if len(cookies) != 2 {
+		t.Fatalf("expected 2 cookies, got %d", len(cookies))
+	}
+	for _, c := range cookies {
+		if c.Name == "xs" && c.Value != "fresh-xs" {
+			t.Fatalf("expected newer xs cookie, got %q", c.Value)
+		}
+	}
+}

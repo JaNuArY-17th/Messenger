@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -103,6 +104,9 @@ func TestSessionVerificationErrors(t *testing.T) {
 		{nil, 401, "Session rejected"},
 		{errors.New("private upstream details"), 401, "Session rejected"},
 		{context.DeadlineExceeded, 503, "Session verification unavailable"},
+		{context.Canceled, 503, "Session verification unavailable"},
+		{io.EOF, 503, "Session verification unavailable"},
+		{io.ErrUnexpectedEOF, 503, "Session verification unavailable"},
 		{fmt.Errorf("wrapped: %w", &net.DNSError{Err: "private upstream details"}), 503, "Session verification unavailable"},
 	} {
 		w := httptest.NewRecorder()

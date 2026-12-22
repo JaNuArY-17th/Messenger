@@ -52,8 +52,17 @@ extension MessengerStore {
             let login: BackendLoginResult
             do {
                 login = try await api.login(cookies: session.cookies, platform: session.platform, nativeSession: session.nativeSession)
-            } catch BackendTransportError.httpFailure(401, _) {
+            } catch BackendTransportError.httpFailure(401, let message) {
+                Self.logger.error("Session restore rejected with HTTP 401: \(message, privacy: .public)")
+                nativeEventTask?.cancel()
+                nativeEventTask = nil
+                sessionPersistenceTask?.cancel()
+                sessionPersistenceTask = nil
                 authState = .needsAuth(AuthPromptInfo(stage: "nativeLogin", title: "Sign in to Messenger", message: "Please sign in again."))
+                return
+            } catch BackendTransportError.httpFailure(403, let message) {
+                Self.logger.error("Session restore requires account verification (HTTP 403): \(message, privacy: .public)")
+                authState = .needsAuth(AuthPromptInfo(stage: "startupError", title: "Account verification required", message: "Verify your Messenger account in a browser, then retry.", errorMessage: message))
                 return
             }
             let accountID = String(login.userID)
@@ -143,16 +152,30 @@ extension MessengerStore {
                     guard String(credentials.userID) == accountID,
                           self.nativeBackendSocketPath == socketPath,
                           BackendProcess.shared.activeAccountID == accountID else { continue }
+                    guard AuthService.hasRequiredSessionCookies(credentials.cookies),
+                          credentials.cookies["c_user"] == accountID else {
+                        let names = credentials.cookies.keys.sorted().joined(separator: ",")
+                        Self.logger.warning("Refusing to overwrite Keychain with incomplete cookies (names=\(names, privacy: .public))")
+                        continue
+                    }
                     let savedSession = SessionCredentialStore.load()
                     let nativeSession = credentials.nativeSession ?? savedSession?.nativeSession
+                    if savedSession?.cookies == credentials.cookies,
+                       savedSession?.platform == credentials.platform,
+                       savedSession?.accountID == String(credentials.userID) {
+                        continue
+                    }
                     try SessionCredentialStore.save(
                         credentials.cookies,
                         platform: credentials.platform,
                         nativeSession: nativeSession,
                         accountID: String(credentials.userID)
                     )
+                    let names = credentials.cookies.keys.sorted().joined(separator: ",")
+                    Self.logger.info("Updated Keychain session cookies (names=\(names, privacy: .public))")
                 } catch {
                     // Retain the previous Keychain session through transient disconnections.
+                    Self.logger.debug("Skipped Keychain session refresh: \(error.localizedDescription, privacy: .public)")
                 }
             }
         }
@@ -297,8 +320,18 @@ extension MessengerStore {
             } catch is CancellationError {
                 return
             } catch {
-                let helperReady = (try? await api.health().status) == "ready"
+                var helperReady = false
+                for attempt in 0..<3 {
+                    if (try? await api.health().status) == "ready" {
+                        helperReady = true
+                        break
+                    }
+                    if attempt < 2 {
+                        try? await Task.sleep(for: .milliseconds(400))
+                    }
+                }
                 if !helperReady {
+                    Self.logger.error("Backend health check failed 3 times after event stream error (\(error.localizedDescription, privacy: .public)); restarting helper")
                     do {
                         try await BackendProcess.shared.restart()
                         if BackendProcess.shared.socketPath == socketPath {
@@ -325,6 +358,19 @@ extension MessengerStore {
         } catch {
             return "Backend unavailable"
         }
+    }
+
+    public func promptReauthentication() {
+        stopNetworkRecovery()
+        nativeEventTask?.cancel()
+        nativeEventTask = nil
+        sessionPersistenceTask?.cancel()
+        sessionPersistenceTask = nil
+        authState = .needsAuth(AuthPromptInfo(
+            stage: "nativeLogin",
+            title: "Sign in to Messenger",
+            message: "Your Messenger session needs to be refreshed."
+        ))
     }
 
     public func signOut() {

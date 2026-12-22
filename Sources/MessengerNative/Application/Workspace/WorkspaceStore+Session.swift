@@ -22,5 +22,6 @@ extension WorkspaceStore {
     func dismissE2EEPinChallenge() { session.dismissE2EEPinChallenge() }
     func forceSync() { session.forceSync() }
     func openRestoreMessagesSheet() { session.openRestoreMessagesSheet() }
+    func promptReauthentication() { session.promptReauthentication() }
     func signOut() { session.signOut() }
 }

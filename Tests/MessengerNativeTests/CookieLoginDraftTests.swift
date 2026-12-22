@@ -3,7 +3,7 @@ import Testing
 
 @MainActor
 struct CookieLoginDraftTests {
-    private let messenger = "Cookie: c_user=123; xs=example==; datr=device; unrelated=ignore"
+    private let messenger = "Cookie: c_user=123; xs=example==; datr=device; sb=browser; fr=fresh; unrelated=ignore"
     private let instagram = #"{"sessionid":"example","csrftoken":"test","ds_user_id":"42","mid":"test","extra":"ignore"}"#
 
     @Test func invalidPasteReplacesPreviousDraft() {
@@ -35,7 +35,7 @@ struct CookieLoginDraftTests {
         draft.paste(messenger, for: .messenger)
         #expect(draft.status == .ready)
         let first = try #require(draft.submit { cookies in
-            #expect(cookies == ["xs": "example==", "c_user": "123", "datr": "device"])
+            #expect(cookies == ["xs": "example==", "c_user": "123", "datr": "device", "sb": "browser", "fr": "fresh"])
         })
         #expect(draft.status == .submitting)
         draft.paste(instagram, for: .instagram)

@@ -43,7 +43,7 @@ struct SidebarView: View {
                             state: store.recoveryState,
                             l10n: store.l10n,
                             onSync: { store.forceSync() },
-                            onReconnectExpired: { store.signOut() }
+                            onReconnectExpired: { store.promptReauthentication() }
                         )
 
                         Button {

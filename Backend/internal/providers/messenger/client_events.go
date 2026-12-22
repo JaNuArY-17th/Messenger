@@ -63,6 +63,8 @@ func handleClientEvent(ctx context.Context, state *messengerRuntime, sourceClien
 	case *messagix.TransientDisconnectEvent:
 		setMessengerConnectionStatusForClient(state, sourceClient, sourceUserID, "reconnecting")
 	case *messagix.PermanentErrorEvent:
+		evt := event.(*messagix.PermanentErrorEvent)
+		log.Printf("messenger permanent socket error user_id=%d error_type=%T", sourceUserID, evt.Err)
 		setMessengerConnectionStatusForClient(state, sourceClient, sourceUserID, "error")
 	case *table.LSTable:
 		tbl := event.(*table.LSTable)

@@ -15,6 +15,7 @@ import (
 	"github.com/rs/zerolog"
 	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
+	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/util/exhttp"
 	"maunium.net/go/mautrix/bridgev2"
@@ -219,8 +220,9 @@ func registerCookieLoginRoute(mux *http.ServeMux, state *messengerRuntime, db *s
 		defer cancel()
 		account, initialTable, err := client.LoadMessagesPage(ctx)
 		if err != nil {
+			cookieNames := cookieJar.GetNames()
 			client.Disconnect()
-			httpapi.WriteSessionVerificationError(w, err, "Messenger login or inbox load failed")
+			writeCookieLoginVerificationError(w, r.Header.Get("X-Request-ID"), err, cookieNames)
 			return
 		}
 		if err := accounts.Prepare(ctx, db, strconv.FormatInt(account.GetFBID(), 10)); err != nil {
@@ -267,4 +269,38 @@ func registerCookieLoginRoute(mux *http.ServeMux, state *messengerRuntime, db *s
 		}
 		writeJSON(w, map[string]any{"status": "connected", "userID": account.GetFBID(), "name": account.GetName(), "username": account.GetUsername(), "avatarURL": account.GetAvatarURL(), "initialTableLoaded": initialTable != nil})
 	})
+}
+
+func classifyCookieLoginError(err error) (status int, category, message string) {
+	switch {
+	case errors.Is(err, httpclient.ErrTokenInvalidated):
+		return http.StatusUnauthorized, "session_expired", "Messenger login or inbox load failed"
+	case errors.Is(err, httpclient.ErrChallengeRequired):
+		return http.StatusForbidden, "challenge_required", "Messenger requires account verification"
+	case errors.Is(err, httpclient.ErrCheckpointRequired):
+		return http.StatusForbidden, "checkpoint_required", "Messenger requires account checkpoint verification"
+	case errors.Is(err, httpclient.ErrConsentRequired):
+		return http.StatusForbidden, "consent_required", "Messenger requires account consent confirmation"
+	case errors.Is(err, httpclient.ErrAccountSuspended):
+		return http.StatusForbidden, "account_suspended", "Messenger account is suspended"
+	case errors.Is(err, httpclient.ErrRateLimited):
+		return http.StatusTooManyRequests, "rate_limited", "Session verification temporarily rate limited"
+	case httpapi.IsTransientSessionVerificationError(err):
+		return http.StatusServiceUnavailable, "transient_network", "Session verification unavailable"
+	case errors.Is(err, httpclient.ErrPageInternalServerError),
+		errors.Is(err, httpclient.ErrResponseReadFailed),
+		errors.Is(err, httpclient.ErrRequestFailed),
+		errors.Is(err, httpclient.ErrUnexpectedError),
+		errors.Is(err, httpclient.ErrVersionIDNotFound),
+		errors.Is(err, httpclient.ErrTooManyRedirects):
+		return http.StatusServiceUnavailable, "upstream_unavailable", "Session verification unavailable"
+	default:
+		return http.StatusServiceUnavailable, "unknown_upstream", "Session verification unavailable"
+	}
+}
+
+func writeCookieLoginVerificationError(w http.ResponseWriter, requestID string, err error, cookieNames []string) {
+	status, category, message := classifyCookieLoginError(err)
+	httpapi.LogSessionVerificationFailure(requestID, category, err, cookieNames)
+	http.Error(w, message, status)
 }

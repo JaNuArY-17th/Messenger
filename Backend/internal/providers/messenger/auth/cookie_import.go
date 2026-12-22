@@ -38,7 +38,7 @@ var chromiumProfiles = []browserProfile{
 	{"Arc", "Arc Safe Storage", "Library/Application Support/Arc/User Data", "/Applications/Arc.app/Contents/MacOS/Arc"},
 }
 
-var cookieNames = []string{"c_user", "xs", "datr", "sb", "fr"}
+var cookieNames = []string{"c_user", "xs", "datr", "sb", "fr", "wd", "ps_l", "ps_n"}
 
 func RunCookieImport(ctx context.Context, mode string, stdout, stderr io.Writer) error {
 	if runtime.GOOS != "darwin" {
@@ -123,17 +123,46 @@ func readChromiumCookies(path, keychainService string) ([]browserCookie, error) 
 		return nil, err
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT host_key, name, value, encrypted_value FROM cookies WHERE name IN (?, ?, ?, ?, ?) AND (host_key LIKE '%messenger.com%' OR host_key LIKE '%facebook.com%')`, cookieNames[0], cookieNames[1], cookieNames[2], cookieNames[3], cookieNames[4])
+	placeholders := strings.TrimSuffix(strings.Repeat("?, ", len(cookieNames)), ", ")
+	args := make([]any, len(cookieNames))
+	for i, name := range cookieNames {
+		args[i] = name
+	}
+	hasExpiryCols := tableHasColumn(db, "cookies", "expires_utc") && tableHasColumn(db, "cookies", "has_expires")
+	hasUpdatedCol := tableHasColumn(db, "cookies", "last_update_utc")
+	selectCols := "host_key, name, value, encrypted_value"
+	if hasExpiryCols {
+		selectCols += ", has_expires, expires_utc"
+	}
+	if hasUpdatedCol {
+		selectCols += ", last_update_utc"
+	}
+	rows, err := db.Query(`SELECT `+selectCols+` FROM cookies WHERE name IN (`+placeholders+`) AND (host_key LIKE '%messenger.com%' OR host_key LIKE '%facebook.com%')`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	nowChromiumMicros := time.Now().UnixMicro() + 11644473600*1_000_000
 	var raw []cookieRow
 	for rows.Next() {
 		var row cookieRow
-		if err := rows.Scan(&row.host, &row.name, &row.value, &row.encrypted); err != nil {
+		var hasExpires int64
+		var expiresUTC int64
+		var lastUpdateUTC int64
+		dest := []any{&row.host, &row.name, &row.value, &row.encrypted}
+		if hasExpiryCols {
+			dest = append(dest, &hasExpires, &expiresUTC)
+		}
+		if hasUpdatedCol {
+			dest = append(dest, &lastUpdateUTC)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
+		if hasExpiryCols && hasExpires != 0 && expiresUTC > 0 && expiresUTC <= nowChromiumMicros {
+			continue
+		}
+		row.updatedAt = lastUpdateUTC
 		raw = append(raw, row)
 	}
 	if err := rows.Err(); err != nil {
@@ -157,6 +186,26 @@ func readChromiumCookies(path, keychainService string) ([]browserCookie, error) 
 type cookieRow struct {
 	host, name, value string
 	encrypted         []byte
+	updatedAt         int64
+}
+
+func tableHasColumn(db *sql.DB, table, column string) bool {
+	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk) == nil && name == column {
+			return true
+		}
+	}
+	return false
 }
 
 func chromiumSafeStorageKey(service string) ([]byte, error) {
@@ -220,12 +269,39 @@ func readFirefoxCookies(profilesDir string) ([]browserCookie, error) {
 		}
 		db, err := sql.Open("sqlite", dbPath)
 		if err == nil {
-			rows, queryErr := db.Query(`SELECT host, name, value FROM moz_cookies WHERE name IN (?, ?, ?, ?, ?) AND (host LIKE '%messenger.com%' OR host LIKE '%facebook.com%')`, cookieNames[0], cookieNames[1], cookieNames[2], cookieNames[3], cookieNames[4])
+			placeholders := strings.TrimSuffix(strings.Repeat("?, ", len(cookieNames)), ", ")
+			args := make([]any, len(cookieNames))
+			for i, name := range cookieNames {
+				args[i] = name
+			}
+			hasExpiry := tableHasColumn(db, "moz_cookies", "expiry")
+			hasLastAccessed := tableHasColumn(db, "moz_cookies", "lastAccessed")
+			selectCols := "host, name, value"
+			if hasExpiry {
+				selectCols += ", expiry"
+			}
+			if hasLastAccessed {
+				selectCols += ", lastAccessed"
+			}
+			rows, queryErr := db.Query(`SELECT `+selectCols+` FROM moz_cookies WHERE name IN (`+placeholders+`) AND (host LIKE '%messenger.com%' OR host LIKE '%facebook.com%')`, args...)
 			if queryErr == nil {
+				nowUnix := time.Now().Unix()
 				var raw []cookieRow
 				for rows.Next() {
 					var row cookieRow
-					if rows.Scan(&row.host, &row.name, &row.value) == nil {
+					var expiry, lastAccessed int64
+					dest := []any{&row.host, &row.name, &row.value}
+					if hasExpiry {
+						dest = append(dest, &expiry)
+					}
+					if hasLastAccessed {
+						dest = append(dest, &lastAccessed)
+					}
+					if rows.Scan(dest...) == nil {
+						if hasExpiry && expiry > 0 && expiry <= nowUnix {
+							continue
+						}
+						row.updatedAt = lastAccessed
 						raw = append(raw, row)
 					}
 				}
@@ -284,8 +360,9 @@ func copyCookieDB(source string) (string, func(), error) {
 
 func selectBestCookies(rows []cookieRow) []browserCookie {
 	best := make(map[string]struct {
-		rank  int
-		value string
+		rank      int
+		updatedAt int64
+		value     string
 	})
 	for _, row := range rows {
 		if row.value == "" || !contains(cookieNames, row.name) {
@@ -293,11 +370,12 @@ func selectBestCookies(rows []cookieRow) []browserCookie {
 		}
 		rank := cookieDomainRank(row.host)
 		prev, ok := best[row.name]
-		if !ok || rank < prev.rank {
+		if !ok || row.updatedAt > prev.updatedAt || (row.updatedAt == prev.updatedAt && rank < prev.rank) {
 			best[row.name] = struct {
-				rank  int
-				value string
-			}{rank, row.value}
+				rank      int
+				updatedAt int64
+				value     string
+			}{rank, row.updatedAt, row.value}
 		}
 	}
 	if _, ok := best["c_user"]; !ok {
