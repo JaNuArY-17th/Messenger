@@ -4,19 +4,50 @@ import (
 	"context"
 	"encoding/json"
 	"sort"
+	"strings"
 
 	"github.com/amrakk/zcago"
 	"github.com/amrakk/zcago/api"
 	"github.com/amrakk/zcago/model"
 )
 
-// Keep a stable selection so the group image does not change as views refresh.
-func groupAvatarMembers(g model.GroupInfo) []avatarMember {
-	members := make(map[string]avatarMember)
-	for _, id := range g.MemberIDs {
-		if id != "" {
-			members[id] = avatarMember{ID: id}
+func extractGroupMemberIDs(g api.GroupInfo) []string {
+	seen := make(map[string]struct{})
+	add := func(raw string) {
+		id := strings.TrimSpace(raw)
+		if idx := strings.IndexByte(id, '_'); idx > 0 {
+			id = id[:idx]
 		}
+		if id != "" && id != "0" {
+			seen[id] = struct{}{}
+		}
+	}
+	add(g.CreatorID)
+	for _, id := range g.AdminIDs {
+		add(id)
+	}
+	for _, id := range g.MemberIDs {
+		add(id)
+	}
+	for _, m := range g.CurrentMembers {
+		add(m.ID)
+	}
+	for _, entry := range g.MemVerList {
+		add(entry)
+	}
+	out := make([]string, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Keep a stable selection so the group image does not change as views refresh.
+func groupAvatarMembers(g api.GroupInfo) []avatarMember {
+	members := make(map[string]avatarMember)
+	for _, id := range extractGroupMemberIDs(g) {
+		members[id] = avatarMember{ID: id}
 	}
 	for _, m := range g.CurrentMembers {
 		if m.ID == "" {
@@ -48,12 +79,15 @@ func groupAvatarMembers(g model.GroupInfo) []avatarMember {
 	return result
 }
 
-func groupTotalMemberCount(g model.GroupInfo) int {
+func groupTotalMemberCount(g api.GroupInfo) int {
 	total := g.TotalMember
 	if n := len(g.MemberIDs); n > total {
 		total = n
 	}
 	if n := len(g.CurrentMembers); n > total {
+		total = n
+	}
+	if n := len(g.MemVerList); n > total {
 		total = n
 	}
 	return total
@@ -64,8 +98,8 @@ func (s *state) syncGroupAvatars(ctx context.Context, c zcago.API, account strin
 	counts := make(map[string]int)
 	missing := make(map[string]bool)
 	for id, group := range groups {
-		counts[id] = groupTotalMemberCount(group.GroupInfo)
-		members := groupAvatarMembers(group.GroupInfo)
+		counts[id] = groupTotalMemberCount(group)
+		members := groupAvatarMembers(group)
 		selected[id] = members
 		for _, m := range members {
 			if m.AvatarURL == "" {
@@ -88,6 +122,12 @@ func (s *state) syncGroupAvatars(ctx context.Context, c zcago.API, account strin
 		}
 		for id, p := range result.ChangedProfiles {
 			profiles[id] = p
+			if s.db != nil {
+				name := display(p)
+				_, _ = s.db.ExecContext(ctx, `INSERT INTO zalo_contacts(account,id,title,avatar) VALUES(?,?,?,?)
+					ON CONFLICT(account,id) DO UPDATE SET title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE zalo_contacts.title END, avatar=CASE WHEN excluded.avatar<>'' THEN excluded.avatar ELSE zalo_contacts.avatar END`,
+					account, id, name, p.Avatar)
+			}
 		}
 	}
 	for groupID, members := range selected {

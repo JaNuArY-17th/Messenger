@@ -180,19 +180,6 @@ struct MessageListView: View {
                 onUnsend: { store.pendingUnsendMessage = $0 },
                 onForward: { store.forwardingMessage = $0 },
                 onVotePoll: { msg, option in store.voteOnPoll(msg, option: option) },
-                onOpenReactionPicker: { msg, globalRect in
-                    let selected = Set(msg.reactions.map { ReactionSummary.normalizeEmoji($0.emoji) })
-                    reactionPicker.toggle(
-                        ownerMessageID: msg.id,
-                        anchorFrameInGlobal: globalRect,
-                        selectedEmojis: selected,
-                        insertEmojiLabel: store.l10n.insertEmoji,
-                        emojis: (store.activeProviderID == .zalo) ? ReactionPickerController.zaloEmojis : ReactionPickerController.standardEmojis,
-                        showFullPickerButton: store.activeProviderID != .zalo,
-                        onReact: { emoji in store.react(to: msg, emoji: emoji) },
-                        onOpenFullPicker: {}
-                    )
-                },
                 onUserScrolled: { cancelReplyNavigation() },
                 onVisibleTopIndexChanged: { topIdx in
                     scheduleUpcomingImagePreload(topMessageIndex: topIdx, maxBubbleWidth: maxBubbleWidth)

@@ -101,7 +101,7 @@ enum MessageReconciler {
     static func reconcileMessages(existing: [Message], incoming: [Message]) -> [Message] {
         // Native text sends are settled by request ID, never by matching body text.
         let tracked = existing.filter {
-            $0.id.hasPrefix("opt_text_") || $0.id.hasPrefix("failed_opt_text_") || $0.id.hasPrefix("uncertain_opt_text_")
+            $0.id.hasPrefix("opt_text_") || $0.id.hasPrefix("failed_") || $0.id.hasPrefix("uncertain_")
         }
         let now = Date()
         let recentOptimistic = existing.filter { message in

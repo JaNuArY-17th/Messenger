@@ -80,9 +80,16 @@ extension ZaloStore {
         Task {
             defer { isCreatingGroup = false }
             do {
-                _ = try await api.createGroup(name: "", members: members)
+                let res = try await api.createGroup(name: "", members: members)
                 groupDraftSelections = []
                 showNewChatSheet = false
+                await refreshInbox()
+                if let gid = res, !gid.isEmpty {
+                    let key = gid.hasPrefix("g-") ? gid : "g-\(gid)"
+                    if let created = threads.first(where: { $0.id == key }) {
+                        selectThread(created)
+                    }
+                }
             } catch {
                 groupCreateErrorMessage = error.localizedDescription
             }
@@ -283,7 +290,22 @@ extension ZaloStore {
     }
     func sendQuickReaction() {
         guard let api, let threadID = selectedThreadID else { return }
-        Task { _ = try? await api.send("👍", thread: threadID, requestID: UUID().uuidString) }
+        let current = generation
+        Task {
+            do {
+                let res = try await api.send("👍", thread: threadID, requestID: UUID().uuidString)
+                guard generation == current else { return }
+                if res.state != "sent" {
+                    fileSendErrorMessage = ZaloError.uncertain.localizedDescription
+                    await refreshOutbox()
+                } else {
+                    await loadMessages(threadID, refresh: true)
+                    await refreshInbox()
+                }
+            } catch {
+                if generation == current { fileSendErrorMessage = error.localizedDescription }
+            }
+        }
     }
     func addPastedImages(_ images: [PastedChatImage]) {
         guard !images.isEmpty, !isSendingPastedImages, editingMessageID == nil, let tid = selectedThreadID else { return }

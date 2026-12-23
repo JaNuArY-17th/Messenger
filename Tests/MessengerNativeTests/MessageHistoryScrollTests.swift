@@ -186,4 +186,43 @@ final class MessageHistoryScrollTests: XCTestCase {
         XCTAssertNil(store.failedMediaPayloadsByMessageID["failed_\(optID)"])
         XCTAssertTrue(store.messagesByThread["t-1"]?.isEmpty ?? false)
     }
+
+    @MainActor
+    func testOptimisticStickerRemainsVisibleUntilServerSyncsNewSticker() {
+        let oldSticker = Message(
+            id: "srv-old",
+            senderName: "You",
+            isOutgoing: true,
+            text: "",
+            timestampMs: 900,
+            attachments: [MessageAttachment(id: "a-old", kind: "sticker", url: "messengernative-media://media/a-old")]
+        )
+        let newOpt = Message(
+            id: "opt_picker_123",
+            senderName: "You",
+            isOutgoing: true,
+            text: "",
+            timestampMs: 1000,
+            attachments: [MessageAttachment(id: "a-new", kind: "sticker", url: "messengernative-media://media/a-new")],
+            deliveryStatus: "sent",
+            isOptimistic: true,
+            optimisticCreatedAt: Date(),
+            optimisticBaselineCount: 1
+        )
+        // Backend has not persisted the new sticker yet: fetched only contains oldSticker.
+        let beforeSync = MessengerStore.mergeLatestPage([oldSticker], with: [oldSticker, newOpt])
+        XCTAssertEqual(beforeSync.map(\.id), ["srv-old", "opt_picker_123"])
+
+        // Backend sync arrives with the new sticker: optimistic copy is cleanly replaced.
+        let syncedNew = Message(
+            id: "srv-new",
+            senderName: "You",
+            isOutgoing: true,
+            text: "",
+            timestampMs: 1001,
+            attachments: [MessageAttachment(id: "a-new", kind: "sticker", url: "messengernative-media://media/a-new")]
+        )
+        let afterSync = MessengerStore.mergeLatestPage([oldSticker, syncedNew], with: beforeSync)
+        XCTAssertEqual(afterSync.map(\.id), ["srv-old", "srv-new"])
+    }
 }

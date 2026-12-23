@@ -84,10 +84,11 @@ type message struct {
 	Poll        *pollContent      `json:"poll,omitempty"`
 	MsgType     string            `json:"msgType,omitempty"`
 	Recalled    bool              `json:"recalled,omitempty"`
-	ID          string            `json:"id"`
-	SenderID    string            `json:"senderID"`
-	SenderName  string            `json:"senderName"`
-	Body        string            `json:"body"`
+	ID              string            `json:"id"`
+	SenderID        string            `json:"senderID"`
+	SenderName      string            `json:"senderName"`
+	SenderAvatarURL string            `json:"senderAvatarURL,omitempty"`
+	Body            string            `json:"body"`
 	Timestamp   int64             `json:"timestamp"`
 	Outgoing    bool              `json:"outgoing"`
 }
@@ -187,7 +188,7 @@ func trustedCDN(u *url.URL) bool {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
-	for _, domain := range []string{"zadn.vn", "zdn.vn", "zaloapp.com", "zalo.me", "zalo.vn"} {
+	for _, domain := range []string{"zadn.vn", "zdn.vn", "zaloapp.com", "zalo.me", "zalo.vn", "dlmd.me", "dlfl.vn"} {
 		if host == domain || strings.HasSuffix(host, "."+domain) {
 			return true
 		}
@@ -246,7 +247,8 @@ func mapMessage(m model.Message, group bool, account string) (string, message, b
 		name = d.UIDFrom
 	}
 	out := message{ID: d.MsgID, SenderID: d.UIDFrom, SenderName: name, Body: body, Timestamp: ts, Outgoing: d.UIDFrom == account || m.IsSelf(), Attachments: []attachment{}, MsgType: d.MsgType}
-	if d.MsgType != "chat.undo" {
+	isDedicatedMedia := strings.HasPrefix(d.MsgType, "chat.photo") || strings.HasPrefix(d.MsgType, "chat.video") || d.MsgType == "share.fil:" || d.MsgType == "share.file" || d.MsgType == "chat.file" || d.MsgType == "chat.share.file"
+	if d.MsgType != "chat.undo" && !isDedicatedMedia {
 		if title, cards, ok := parseZaloRich(body); ok {
 			out.Body = title
 			out.Attachments = cards

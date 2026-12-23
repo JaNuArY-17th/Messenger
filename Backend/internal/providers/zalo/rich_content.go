@@ -49,6 +49,29 @@ func isZaloVoiceHost(rawURL string) bool {
 	return strings.Contains(strings.ToLower(u.Hostname()), "voice")
 }
 
+func isZaloFileCard(obj, params map[string]any) bool {
+	if params != nil && (params["fileSize"] != nil || params["fileUrl"] != nil || params["fileExt"] != nil) {
+		return true
+	}
+	href := strings.ToLower(richString(obj["href"]))
+	if href == "" && params != nil {
+		href = strings.ToLower(richString(params["href"]))
+	}
+	if u, err := url.Parse(href); err == nil {
+		host := strings.ToLower(u.Hostname())
+		if host == "dlmd.me" || host == "dlfl.vn" || strings.HasPrefix(host, "f") && (strings.HasSuffix(host, ".zadn.vn") || strings.HasSuffix(host, ".zdn.vn")) {
+			return true
+		}
+	}
+	title := strings.ToLower(richString(obj["title"]))
+	for _, ext := range []string{".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".zip", ".rar", ".7z"} {
+		if strings.HasSuffix(title, ext) || strings.HasSuffix(href, ext) {
+			return true
+		}
+	}
+	return false
+}
+
 func isZaloVideoURL(rawURL string) bool {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
@@ -295,17 +318,61 @@ func parseZaloRich(raw string) (string, []attachment, bool) {
 			}
 		}
 
-		// 2) Zalo photo/media JSON object (from .zl.zip backup, both incoming & outgoing).
-		// Never misclassify shared files (which carry fileSize/fileUrl + href) as photos.
-		if params != nil && params["fileSize"] == nil && params["fileUrl"] == nil {
+		// 1b) Zalo shared file JSON object (must be checked BEFORE generic link/photo to keep PDF/DOCX/ZIP out of Links tab).
+		if isZaloFileCard(obj, params) {
+			fileURL := richURL(richString(obj["href"]))
+			if fileURL == "" && params != nil {
+				fileURL = richURL(richString(params["fileUrl"]))
+			}
+			if fileURL == "" && params != nil {
+				fileURL = richURL(richString(params["href"]))
+			}
+			if fileURL != "" {
+				fileName := richString(obj["title"])
+				if fileName == "" && params != nil {
+					fileName = richString(params["fileName"])
+				}
+				if fileName == "" {
+					fileName = "Attachment"
+				}
+				var fsize int64
+				if params != nil {
+					fsize = int64(anyInt(params["fileSize"]))
+				}
+				kind := "file"
+				if isZaloVideoURL(fileURL) {
+					kind = "video"
+				}
+				return "", []attachment{{
+					ID:       "zalo-file-0",
+					Kind:     kind,
+					URL:      fileURL,
+					Title:    fileName,
+					FileSize: fsize,
+				}}, true
+			}
+		}
+
+		// 2) Zalo photo/video/media JSON object (from .zl.zip backup or sync, both top-level & params).
+		if (params == nil || (params["fileSize"] == nil && params["fileUrl"] == nil)) && !isZaloFileCard(obj, params) {
 			var full, preview string
-			for _, candidate := range []string{
-				richString(params["oriUrl"]),
-				richString(params["hdUrl"]),
-				richString(params["hd"]),
-				richString(params["normalUrl"]),
-				richString(params["thumbUrl"]),
-			} {
+			candidates := []string{
+				richString(obj["oriUrl"]),
+				richString(obj["hdUrl"]),
+				richString(obj["hd"]),
+				richString(obj["normalUrl"]),
+				richString(obj["thumbUrl"]),
+			}
+			if params != nil {
+				candidates = append(candidates,
+					richString(params["oriUrl"]),
+					richString(params["hdUrl"]),
+					richString(params["hd"]),
+					richString(params["normalUrl"]),
+					richString(params["thumbUrl"]),
+				)
+			}
+			for _, candidate := range candidates {
 				if u := richTrustedMediaURL(candidate); u != "" {
 					if full == "" {
 						full = u
@@ -315,16 +382,29 @@ func parseZaloRich(raw string) (string, []attachment, bool) {
 				}
 			}
 			if full != "" {
+				durMs := anyInt(obj["duration"])
+				if durMs == 0 && params != nil {
+					durMs = anyInt(params["duration"])
+				}
+				kind := "image"
+				if durMs > 0 || isZaloVideoURL(full) {
+					kind = "video"
+				}
+				ratio := richAspectRatio(params)
+				if ratio == 0 {
+					ratio = richAspectRatio(obj)
+				}
 				caption := richString(obj["title"])
-				if caption == full {
+				if caption == full || strings.HasPrefix(caption, "http") {
 					caption = ""
 				}
 				return caption, []attachment{{
 					ID:          "zalo-photo-0",
-					Kind:        "image",
+					Kind:        kind,
 					URL:         full,
 					PreviewURL:  preview,
-					AspectRatio: richAspectRatio(params),
+					AspectRatio: ratio,
+					DurationMs:  durMs,
 				}}, true
 			}
 		}
@@ -515,7 +595,10 @@ func migrateZaloRichHistory(db *sql.DB) error {
 	if err := runRichMigration(db, "rich-v4", true); err != nil {
 		return err
 	}
-	return runRichMigration(db, "rich-v5", true)
+	if err := runRichMigration(db, "rich-v5", true); err != nil {
+		return err
+	}
+	return runRichMigration(db, "rich-v6", true)
 }
 
 func runRichMigration(db *sql.DB, name string, includeOutgoing bool) error {
@@ -532,7 +615,7 @@ func runRichMigration(db *sql.DB, name string, includeOutgoing bool) error {
 	if includeOutgoing {
 		outFilter = ""
 	}
-	rows, err := db.Query(`SELECT m.account,m.thread,m.id,m.body,coalesce(z.data,''),coalesce(s.raw,'') FROM zalo_messages m LEFT JOIN zalo_message_meta z ON z.account=m.account AND z.thread=m.thread AND z.message=m.id LEFT JOIN zalo_rich_source s ON s.account=m.account AND s.thread=m.thread AND s.id=m.id WHERE m.recalled=0 ` + outFilter + ` AND (substr(ltrim(m.body),1,1) IN ('[','{') OR z.data LIKE '%bundle_data%' OR z.data LIKE '%customMsg%' OR z.data LIKE '%recommended.link%' OR z.data LIKE '%recommened.%' OR z.data LIKE '%msginfo.actionlist%' OR z.data LIKE '%l.a.header%' OR z.data LIKE '%l.a.child%' OR s.raw<>'')`)
+	rows, err := db.Query(`SELECT m.account,m.thread,m.id,m.body,coalesce(z.data,''),coalesce(s.raw,'') FROM zalo_messages m LEFT JOIN zalo_message_meta z ON z.account=m.account AND z.thread=m.thread AND z.message=m.id LEFT JOIN zalo_rich_source s ON s.account=m.account AND s.thread=m.thread AND s.id=m.id WHERE m.recalled=0 ` + outFilter + ` AND (substr(ltrim(m.body),1,1) IN ('[','{') OR z.data LIKE '%bundle_data%' OR z.data LIKE '%customMsg%' OR z.data LIKE '%recommended.link%' OR z.data LIKE '%recommened.%' OR z.data LIKE '%msginfo.actionlist%' OR z.data LIKE '%l.a.header%' OR z.data LIKE '%l.a.child%' OR z.data LIKE '%oriUrl%' OR z.data LIKE '%fileSize%' OR s.raw<>'')`)
 	if err != nil {
 		return err
 	}

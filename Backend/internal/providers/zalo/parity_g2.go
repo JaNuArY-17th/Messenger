@@ -1,6 +1,7 @@
 package zalo
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -200,4 +201,64 @@ func (s *state) createGroupNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpapi.WriteJSON(w, resp)
+}
+
+func (s *state) writeCachedMembersFallback(w http.ResponseWriter, r *http.Request, account, key string) {
+	type memberOut struct {
+		CanEdit   bool   `json:"canEditNickname"`
+		Partial   bool   `json:"partial"`
+		ContactID string `json:"contactID"`
+		Name      string `json:"name"`
+		Nickname  string `json:"nickname"`
+		AvatarURL string `json:"avatarURL"`
+		IsAdmin   *bool  `json:"isAdmin,omitempty"`
+		IsSelf    bool   `json:"isSelf"`
+	}
+	byID := make(map[string]memberOut)
+	if s.db != nil {
+		var raw string
+		if s.db.QueryRowContext(r.Context(), "SELECT members FROM zalo_group_avatars WHERE account=? AND id=?", account, key).Scan(&raw) == nil && raw != "" {
+			var cached []avatarMember
+			if json.Unmarshal([]byte(raw), &cached) == nil {
+				for _, m := range cached {
+					if m.ID == "" {
+						continue
+					}
+					name := m.Name
+					if name == "" {
+						name = m.ID
+					}
+					byID[m.ID] = memberOut{
+						ContactID: m.ID,
+						Name:      name,
+						AvatarURL: m.AvatarURL,
+						IsSelf:    m.ID == account,
+					}
+				}
+			}
+		}
+		if rows, err := s.db.QueryContext(r.Context(), `SELECT DISTINCT m.sender, COALESCE(NULLIF(c.title,''), NULLIF(m.name,''), m.sender), COALESCE(c.avatar,'')
+			FROM zalo_messages m LEFT JOIN zalo_contacts c ON c.account=m.account AND c.id=m.sender
+			WHERE m.account=? AND m.thread=? AND m.sender<>'' AND m.sender<>'0' LIMIT 60`, account, key); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var sid, name, av string
+				if rows.Scan(&sid, &name, &av) == nil && sid != "" {
+					if _, exists := byID[sid]; !exists {
+						byID[sid] = memberOut{
+							ContactID: sid,
+							Name:      name,
+							AvatarURL: av,
+							IsSelf:    sid == account,
+						}
+					}
+				}
+			}
+		}
+	}
+	out := make([]memberOut, 0, len(byID))
+	for _, m := range byID {
+		out = append(out, m)
+	}
+	httpapi.WriteJSON(w, out)
 }

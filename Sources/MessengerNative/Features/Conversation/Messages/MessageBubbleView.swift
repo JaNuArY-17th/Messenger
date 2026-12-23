@@ -212,7 +212,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
                                         reactionBadgeSize = size
                                     }
                                     .offset(x: ReactionBadgeStyle.trailingOffset, y: ReactionBadgeStyle.bottomProtrusion)
-                            } else if isZaloReactionStyle && !message.isOptimistic && capabilities.contains(.reactions) {
+                            } else if isZaloReactionStyle && (isHovering || isHoveringToolbar) && !message.isOptimistic && capabilities.contains(.reactions) {
                                 zaloCornerHeartButton
                                     .offset(x: ReactionBadgeStyle.trailingOffset, y: ReactionBadgeStyle.bottomProtrusion)
                             }
@@ -228,7 +228,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
                                 .zIndex(showHoverToolbar ? 50 : 1)
                         }
                     }
-                    .padding(.bottom, (!message.reactions.isEmpty || (isZaloReactionStyle && !message.isOptimistic && capabilities.contains(.reactions))) ? 14 : 0)
+                    .padding(.bottom, message.reactions.isEmpty ? 0 : 14)
 
                     // Delivery status / Failed retry
                     if message.id.hasPrefix("failed_") {

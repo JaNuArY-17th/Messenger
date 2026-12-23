@@ -39,7 +39,7 @@ struct ThreadInfoView: View {
     /// Admin actions are only offered when Messenger has confirmed the
     /// current user is an admin of this group (is_admin reported via sync).
     private var canManageMembers: Bool {
-        store.activeProviderID != .zalo && store.threadParticipants.first(where: { $0.isSelf })?.isAdmin == true
+        store.threadParticipants.first(where: { $0.isSelf })?.isAdmin == true
     }
 
     private var isPendingMessageRequest: Bool {
@@ -141,14 +141,16 @@ struct ThreadInfoView: View {
 
                 // 3 Circular Quick Action Buttons
                 HStack(spacing: 4) {
-                    quickActionButton(
-                        icon: .userCircle,
-                        label: store.l10n.profileButton
-                    ) {
-                        if let href = store.activeHeader?.href,
-                           let url = store.conversationURL(for: href) {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(url.absoluteString, forType: .string)
+                    if let href = store.activeHeader?.href,
+                       store.conversationURL(for: href) != nil {
+                        quickActionButton(
+                            icon: .userCircle,
+                            label: store.l10n.profileButton
+                        ) {
+                            if let url = store.conversationURL(for: href) {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(url.absoluteString, forType: .string)
+                            }
                         }
                     }
 

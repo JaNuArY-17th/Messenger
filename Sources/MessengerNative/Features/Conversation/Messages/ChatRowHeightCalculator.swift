@@ -125,9 +125,32 @@ final class ChatRowHeightCache {
                 total += 184
             case "audio":
                 total += 56
+            case "zalo_contact":
+                let hasUserID = !att.id.isEmpty || !(att.previewDescription ?? "").isEmpty
+                total += hasUserID ? 112 : 78
+            case "zalo_call":
+                total += 64
+            case "location":
+                let hasCoords = (att.previewDescription?.split(separator: ",").count ?? 0) == 2
+                total += hasCoords ? 182 : 46
+            case "board":
+                if let raw = att.previewDescription?.data(using: .utf8),
+                   let parts = try? JSONSerialization.jsonObject(with: raw) as? [[String: Any]],
+                   !parts.isEmpty {
+                    let hasHeaderThumb = !((parts[0]["thumb"] as? String) ?? "").isEmpty
+                    var boardH: CGFloat = (hasHeaderThumb ? 158 : 0) + 64
+                    if parts.count > 1 {
+                        boardH += CGFloat(parts.count - 1) * 54
+                    }
+                    total += boardH + 4
+                } else {
+                    total += 180
+                }
             case "link":
                 hasLinks = true
-                if att.compact == true { total += ZaloCompactLinkCard.height + 3 }
+                if att.playableURL?.contains("zinst-stc.zadn.vn") == true {
+                    total += 260
+                } else if att.compact == true { total += ZaloCompactLinkCard.height + 3 }
                 else if let layout = LinkPreviewLayout(attachment: att, width: min(280, config.maxBubbleWidth)) {
                     // messageBodyContent separates attachments with a 3 pt spacing.
                     total += layout.height + 3
@@ -170,7 +193,7 @@ final class ChatRowHeightCache {
                     let minLine = ceil(MetaEmojiText.inlineEmojiSize(for: config.fontSize))
                     textHeight = max(textHeight, ceil(emojiRect.height), minLine)
                 }
-                total += max(config.isCompact ? 30 : 34, textHeight + vPad)
+                total += max(config.isCompact ? 30 : 34, textHeight + (config.isZaloReactionStyle ? 17 : 0) + vPad)
             }
         }
 

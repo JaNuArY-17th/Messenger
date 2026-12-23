@@ -3,6 +3,7 @@ package zalo
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/amrakk/zcago/api"
 	"github.com/amrakk/zcago/model"
@@ -46,10 +47,15 @@ func (s *state) createGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if resp.GroupID != "" {
-		_, _ = s.db.ExecContext(r.Context(), `INSERT INTO zalo_threads(account,id,title,is_group) VALUES(?,?,?,1) ON CONFLICT(account,id) DO UPDATE SET title=excluded.title`, account, threadKey(resp.GroupID, true), strings.TrimSpace(in.Name))
+		gTitle := strings.TrimSpace(in.Name)
+		if gTitle == "" {
+			gTitle = "New Group"
+		}
+		now := time.Now().UnixMilli()
+		_, _ = s.db.ExecContext(r.Context(), `INSERT INTO zalo_threads(account,id,title,updated,is_group) VALUES(?,?,?,?,1) ON CONFLICT(account,id) DO UPDATE SET title=excluded.title, updated=MAX(zalo_threads.updated,excluded.updated), is_group=1`, account, threadKey(resp.GroupID, true), gTitle, now)
 	}
 	s.revision.Add(1)
-	httpapi.WriteJSON(w, resp)
+	httpapi.WriteJSON(w, map[string]any{"groupId": resp.GroupID, "threadID": threadKey(resp.GroupID, true)})
 }
 
 func (s *state) manageGroupMembers(w http.ResponseWriter, r *http.Request) {

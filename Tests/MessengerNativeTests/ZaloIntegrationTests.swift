@@ -26,7 +26,8 @@ struct ZaloIntegrationTests {
         }
     }
 
-    @Test func capabilitiesReflectSDKIntegration() {
+    @Test @MainActor func capabilitiesReflectSDKIntegration() {
+        #expect(ZaloAdapter().capabilities == .zalo)
         #expect(MessagingCapabilities.zalo.contains([.pinning, .outboxResolution, .replies, .reactions, .unsending, .deletion, .forwarding, .mentions, .groups, .groupManagement, .polls, .blocking, .stickers, .attachments]))
         #expect(!MessagingCapabilities.zalo.contains(.textRepliesOnly))
     }
@@ -35,6 +36,8 @@ struct ZaloIntegrationTests {
         #expect(ZaloMediaLoader.accepts(URL(string: "https://s120.avatar.zaloapp.com/a")!))
         #expect(ZaloMediaLoader.accepts(URL(string: "https://photo.zadn.vn/a")!))
         #expect(ZaloMediaLoader.accepts(URL(string: "https://photo-stal-32.zdn.vn/no/jxl/a.jxl")!))
+        #expect(ZaloMediaLoader.accepts(URL(string: "https://dlmd.me/abc/doc.pdf")!))
+        #expect(ZaloMediaLoader.accepts(URL(string: "https://dlfl.vn/abc/file.docx")!))
         for value in ["http://zadn.vn/a", "https://zadn.vn.evil.test/a",
                       "https://user@zaloapp.com/a", "https://zadn.vn:444/a"] {
             #expect(!ZaloMediaLoader.accepts(URL(string: value)!))

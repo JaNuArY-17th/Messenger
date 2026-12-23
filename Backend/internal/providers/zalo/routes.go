@@ -251,7 +251,7 @@ func (s *state) messages(w http.ResponseWriter, r *http.Request) {
 
 	const zaloPageSize = 60
 	queryPage := func() ([]message, bool, error) {
-		rows, err := s.db.QueryContext(r.Context(), `SELECT m.id,m.sender,m.name,m.body,m.ts,m.outgoing,m.recalled,coalesce(v.attachments,'[]'),coalesce(z.data,'null'),coalesce(meta.data,'null') FROM zalo_messages m LEFT JOIN zalo_message_media v ON v.account=m.account AND v.thread=m.thread AND v.message=m.id LEFT JOIN zalo_message_replies z ON z.account=m.account AND z.thread=m.thread AND z.message=m.id LEFT JOIN zalo_message_meta meta ON meta.account=m.account AND meta.thread=m.thread AND meta.message=m.id WHERE m.account=? AND m.thread=? AND (m.ts<? OR (m.ts=? AND m.id<?)) ORDER BY m.ts DESC,m.id DESC LIMIT ?`, account, key, before, before, beforeID, zaloPageSize+1)
+		rows, err := s.db.QueryContext(r.Context(), `SELECT m.id,m.sender,COALESCE(NULLIF(c.title,''),NULLIF(m.name,''),m.sender),COALESCE(c.avatar,''),m.body,m.ts,m.outgoing,m.recalled,coalesce(v.attachments,'[]'),coalesce(z.data,'null'),coalesce(meta.data,'null') FROM zalo_messages m LEFT JOIN zalo_contacts c ON c.account=m.account AND c.id=m.sender LEFT JOIN zalo_message_media v ON v.account=m.account AND v.thread=m.thread AND v.message=m.id LEFT JOIN zalo_message_replies z ON z.account=m.account AND z.thread=m.thread AND z.message=m.id LEFT JOIN zalo_message_meta meta ON meta.account=m.account AND meta.thread=m.thread AND meta.message=m.id WHERE m.account=? AND m.thread=? AND (m.ts<? OR (m.ts=? AND m.id<?)) ORDER BY m.ts DESC,m.id DESC LIMIT ?`, account, key, before, before, beforeID, zaloPageSize+1)
 		if err != nil {
 			return nil, false, err
 		}
@@ -261,7 +261,7 @@ func (s *state) messages(w http.ResponseWriter, r *http.Request) {
 		for rows.Next() {
 			var v message
 			var media, replyRaw, metaRaw string
-			if scanErr := rows.Scan(&v.ID, &v.SenderID, &v.SenderName, &v.Body, &v.Timestamp, &v.Outgoing, &v.Recalled, &media, &replyRaw, &metaRaw); scanErr != nil {
+			if scanErr := rows.Scan(&v.ID, &v.SenderID, &v.SenderName, &v.SenderAvatarURL, &v.Body, &v.Timestamp, &v.Outgoing, &v.Recalled, &media, &replyRaw, &metaRaw); scanErr != nil {
 				return nil, false, scanErr
 			}
 			if !v.Recalled {
@@ -583,12 +583,12 @@ func (s *state) members(w http.ResponseWriter, r *http.Request) {
 	}
 	info, err := c.GetGroupInfo(r.Context(), id)
 	if err != nil || info == nil {
-		http.Error(w, "Group unavailable", 502)
+		s.writeCachedMembersFallback(w, r, account, key)
 		return
 	}
 	group, exists := info.GridInfoMap[id]
 	if !exists {
-		http.Error(w, "Members unavailable", 403)
+		s.writeCachedMembersFallback(w, r, account, key)
 		return
 	}
 	type memberOut struct {
@@ -632,17 +632,19 @@ func (s *state) members(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	missing := make([]string, 0)
-	for _, mid := range group.MemberIDs {
+	for _, mid := range extractGroupMemberIDs(group) {
 		if mid == "" {
 			continue
 		}
-		if _, seen := byID[mid]; !seen {
+		if existing, seen := byID[mid]; !seen {
 			missing = append(missing, mid)
 			isAdmin := adminSet[mid]
 			byID[mid] = memberOut{ContactID: mid, Name: mid, IsAdmin: &isAdmin, IsSelf: mid == account}
+		} else if existing.Name == "" || existing.Name == mid {
+			missing = append(missing, mid)
 		}
 	}
-	if len(missing) > 0 {
+	if s.db != nil && len(missing) > 0 {
 		for _, mid := range missing {
 			var title, avatar string
 			if s.db.QueryRowContext(r.Context(), "SELECT title,avatar FROM zalo_contacts WHERE account=? AND id=?", account, mid).Scan(&title, &avatar) == nil {
@@ -699,11 +701,18 @@ func (s *state) members(w http.ResponseWriter, r *http.Request) {
 			}
 			if p.ZaloName != "" {
 				m.Name = p.ZaloName
+			} else if p.DisplayName != "" {
+				m.Name = p.DisplayName
 			}
 			if p.Avatar != "" {
 				m.AvatarURL = p.Avatar
 			}
 			byID[id] = m
+			if s.db != nil && m.Name != "" {
+				_, _ = s.db.ExecContext(r.Context(), `INSERT INTO zalo_contacts(account,id,title,avatar) VALUES(?,?,?,?)
+					ON CONFLICT(account,id) DO UPDATE SET title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE zalo_contacts.title END, avatar=CASE WHEN excluded.avatar<>'' THEN excluded.avatar ELSE zalo_contacts.avatar END`,
+					account, id, m.Name, m.AvatarURL)
+			}
 		}
 	}
 	aliases := map[string]string{}

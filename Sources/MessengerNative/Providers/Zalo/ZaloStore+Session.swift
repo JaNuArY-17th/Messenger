@@ -61,11 +61,12 @@ extension ZaloStore {
         await refreshOutbox()
         startEvents()
     }
-    func refreshInbox() async {
-        guard let api, let account else { return }
+    @discardableResult
+    func refreshInbox() async -> Bool {
+        guard let api, let account else { return false }
         do {
             let rows = try await api.inbox()
-            guard self.account == account else { return }
+            guard self.account == account else { return false }
             let fresh = rows.map(\.conversation)
             let unsent = threads.filter { draft in
                 draftThreads.contains(draft.id) && !fresh.contains(where: { $0.id == draft.id })
@@ -74,7 +75,11 @@ extension ZaloStore {
             groupIDs = Set(rows.filter(\.isGroup).map(\.id))
             pinnedThreadIDs = rows.filter(\.pinned).map(\.id)
             unreadTotalCount = rows.filter(\.unread).count
-        } catch { if self.account == account { recoveryState = .offline } }
+            return true
+        } catch {
+            if self.account == account { recoveryState = .offline }
+            return false
+        }
     }
     func refreshOutbox() async {
         guard let api, let account, let items = try? await api.outbox(), self.account == account else { return }
@@ -104,10 +109,10 @@ extension ZaloStore {
                     self.historyConnectionStatus = status.state == "online" ? "connected" : "disconnected"
                 } else { self.recoveryState = .offline; self.historyConnectionStatus = "disconnected" }
                 if let revision = try? await api.revision(), revision != last {
-                    await self.refreshInbox()
+                    let inboxOK = await self.refreshInbox()
                     await self.refreshOutbox()
                     if let id = self.selectedThreadID { await self.loadMessages(id, refresh: true) }
-                    last = revision
+                    if inboxOK { last = revision }
                 }
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
             }
@@ -120,11 +125,12 @@ extension ZaloStore {
         selectedThreadID = thread.id
         currentDraft = drafts[thread.id] ?? ""
         pendingDraftMentions = []
+        replyingToMessage = nil
         threadParticipants = []
         showThreadInfo = false
         isOtherTyping = false
         historyLoadNeedsRetry = false
-        if groupIDs.contains(thread.id) {
+        if groupIDs.contains(thread.id) || thread.id.hasPrefix("g-") {
             loadZaloThreadParticipants(threadID: thread.id)
         }
         let hasCached = !(messageCache[thread.id] ?? []).isEmpty
@@ -138,7 +144,7 @@ extension ZaloStore {
     }
 
     func loadZaloThreadParticipants(threadID: String) {
-        guard groupIDs.contains(threadID), let api else {
+        guard (groupIDs.contains(threadID) || threadID.hasPrefix("g-")), let api else {
             threadParticipants = []
             return
         }
@@ -163,15 +169,32 @@ extension ZaloStore {
 
     func applyZaloSenderAvatars(_ members: [ThreadParticipant], to threadID: String) {
         var avatars: [String: String] = [:]
-        for member in members where !member.avatarURL.isEmpty {
-            avatars[member.contactID] = member.avatarURL
+        var names: [String: String] = [:]
+        for member in members {
+            if !member.avatarURL.isEmpty { avatars[member.contactID] = member.avatarURL }
+            if !member.displayName.isEmpty { names[member.contactID] = member.displayName }
         }
-        guard !avatars.isEmpty, var list = messageCache[threadID] else { return }
+        guard (!avatars.isEmpty || !names.isEmpty), var list = messageCache[threadID] else { return }
         var changed = false
         for i in list.indices where !list[i].isOutgoing {
-            guard let sid = list[i].senderID, let url = avatars[sid], list[i].senderAvatarURL != url else { continue }
-            list[i].senderAvatarURL = url
-            changed = true
+            guard let sid = list[i].senderID else { continue }
+            if let url = avatars[sid], list[i].senderAvatarURL != url {
+                list[i].senderAvatarURL = url
+                changed = true
+            }
+            if let resolvedName = names[sid],
+               list[i].senderName.isEmpty || list[i].senderName == sid || list[i].senderName.allSatisfy(\.isNumber) {
+                let old = list[i]
+                list[i] = Message(
+                    id: old.id, senderName: resolvedName, senderID: old.senderID,
+                    isOutgoing: old.isOutgoing, text: old.text, timestampText: old.timestampText,
+                    timestampMs: old.timestampMs, sectionTimestamp: old.sectionTimestamp,
+                    attachments: old.attachments, reactions: old.reactions,
+                    replyTo: old.replyTo, deliveryStatus: old.deliveryStatus,
+                    isOptimistic: old.isOptimistic, poll: old.poll, mentions: old.mentions
+                )
+                changed = true
+            }
         }
         if changed {
             setZaloMessages(list, for: threadID)
@@ -352,6 +375,7 @@ extension ZaloStore {
             sendingPastedThreadID = id
             Task {
                 defer { if generation == current && sendingPastedThreadID == id { sendingPastedThreadID = nil } }
+                var sentCount = 0
                 do {
                     for (index, img) in imagesToSend.enumerated() {
                         let ext = (img.filename as NSString).pathExtension.isEmpty ? "png" : (img.filename as NSString).pathExtension
@@ -360,6 +384,7 @@ extension ZaloStore {
                         defer { try? FileManager.default.removeItem(at: stagedURL) }
                         let caption = (index == 0 && !trimmed.isEmpty) ? body : ""
                         _ = try await api.sendPhoto(thread: id, filePath: stagedURL.path, caption: caption)
+                        sentCount += 1
                     }
                     guard generation == current else { return }
                     draftThreads.remove(id)
@@ -368,11 +393,19 @@ extension ZaloStore {
                     outgoingSendThreadID = id; outgoingSendRevision += 1
                 } catch {
                     guard generation == current else { return }
+                    let remaining = Array(imagesToSend.dropFirst(sentCount))
+                    if !remaining.isEmpty {
+                        pastedImagesByThread[id] = remaining + (pastedImagesByThread[id] ?? [])
+                    }
+                    if sentCount == 0 && !trimmed.isEmpty && currentDraft.isEmpty {
+                        currentDraft = body
+                    }
                     fileSendErrorMessage = error.localizedDescription
                 }
             }
             return
         }
+        let replyMessageSnapshot = replyingToMessage
         Task {
             do {
                 let result = try await api.send(body, thread: id, requestID: UUID().uuidString, replyTo: replyID, mentions: mentionsToSend)
@@ -384,8 +417,18 @@ extension ZaloStore {
                 outgoingSendThreadID = id; outgoingSendRevision += 1
             } catch {
                 guard generation == current else { return }
-                fileSendErrorMessage = ZaloError.uncertain.localizedDescription
-                await refreshOutbox()
+                if case BackendTransportError.httpFailure(let code, _) = error, (400..<500).contains(code) {
+                    if selectedThreadID == id, currentDraft.isEmpty {
+                        currentDraft = body
+                        replyingToMessage = replyMessageSnapshot
+                    } else {
+                        drafts[id] = body
+                    }
+                    fileSendErrorMessage = error.localizedDescription
+                } else {
+                    fileSendErrorMessage = ZaloError.uncertain.localizedDescription
+                    await refreshOutbox()
+                }
             }
         }
     }
@@ -449,6 +492,8 @@ extension ZaloStore {
         account = nil; profile = nil; draftThreads = []; threads = []; messageCache = [:]; groupIDs = []
         groupingByThread = [:]; groupingRevisionByThread = [:]; groupingGenerationByThread = [:]; olderHistoryRequestID = nil
         selectedThreadID = nil; currentDraft = ""; replyingToMessage = nil; drafts = [:]; uncertainSends = []
+        pastedImagesByThread = [:]; sendingPastedThreadID = nil; groupDraftSelections = []
+        threadParticipants = []; pendingDraftMentions = []; pinnedThreadIDs = []; stickerCatalog = []
         historyExhausted = []; historyLoadNeedsRetry = false
         unreadTotalCount = 0; showThreadInfo = false
         authState = .needsAuth(AuthPromptInfo(stage: "zalo", title: "Sign in to Zalo", message: ""))
@@ -462,7 +507,13 @@ extension ZaloStore {
             do {
                 try await api.resolve(item.clientRequestID, delivered: delivered)
                 uncertainSends.removeAll { $0.clientRequestID == item.clientRequestID }
-                if !delivered, selectedThreadID == item.threadID { currentDraft = item.body }
+                if !delivered {
+                    if selectedThreadID == item.threadID {
+                        if currentDraft.isEmpty { currentDraft = item.body }
+                    } else if (drafts[item.threadID] ?? "").isEmpty {
+                        drafts[item.threadID] = item.body
+                    }
+                }
             } catch { fileSendErrorMessage = error.localizedDescription }
         }
     }
@@ -485,10 +536,26 @@ extension ZaloStore {
                 do { try await api.flags(threadID, muted: muted); await refreshInbox() }
                 catch { threadActionErrorMessage = error.localizedDescription }
             }
+        case .delete:
+            Task {
+                do {
+                    try await api.deleteThread(threadID: threadID)
+                    if selectedThreadID == threadID { selectedThreadID = nil }
+                    await refreshInbox()
+                } catch { threadActionErrorMessage = error.localizedDescription }
+            }
+        case .block(let blocked):
+            let uid = threadID.hasPrefix("u-") ? String(threadID.dropFirst(2)) : threadID
+            Task {
+                do {
+                    try await api.friendAction(userID: uid, action: blocked ? "block" : "unblock")
+                    await refreshInbox()
+                } catch { threadActionErrorMessage = error.localizedDescription }
+            }
         case .profile:
             guard threadID.hasPrefix("u-"), let url = URL(string: "https://zalo.me/" + String(threadID.dropFirst(2))) else { return }
             NSWorkspace.shared.open(url)
-        default: break
+        case .archive: break
         }
     }
     func acceptActiveMessageRequest() {}

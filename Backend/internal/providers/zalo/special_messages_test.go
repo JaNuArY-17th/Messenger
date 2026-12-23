@@ -1,6 +1,11 @@
 package zalo
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/amrakk/zcago/api"
+	"github.com/amrakk/zcago/model"
+)
 
 func TestParseZaloLocation(t *testing.T) {
 	att, title, ok := parseZaloLocation("m1", "", map[string]any{
@@ -78,5 +83,37 @@ func TestMessageWireRefFallbackToMessagesTable(t *testing.T) {
 	ref, err := s.messageWireRef(t.Context(), "acc", "u-1", "999111")
 	if err != nil || ref.MsgID != "999111" || ref.CliMsgID != "999111" || ref.TS != 1700000000000 {
 		t.Fatalf("expected fallback wireRef, got %+v err=%v", ref, err)
+	}
+}
+
+func TestParseZaloVideoAndFileCards(t *testing.T) {
+	// U05 / U06: top-level oriUrl + duration
+	videoJSON := `{"title":"","oriUrl":"https://video-stal.zdn.vn/clip.mp4","thumbUrl":"https://photo-stal.zdn.vn/thumb.jpg","duration":47000,"params":"{\"width\":720,\"height\":1280}"}`
+	_, vCards, ok := parseZaloRich(videoJSON)
+	if !ok || len(vCards) != 1 || vCards[0].Kind != "video" || vCards[0].DurationMs != 47000 {
+		t.Fatalf("expected video attachment, got ok=%v cards=%+v", ok, vCards)
+	}
+	// U08 / C05: file card on dlmd.me / dlfl.vn stays Kind="file", not "link"
+	fileJSON := `{"title":"report.docx","href":"https://dlmd.me/abc/report.docx","params":"{\"fileSize\":12345}"}`
+	_, fCards, ok := parseZaloRich(fileJSON)
+	if !ok || len(fCards) != 1 || fCards[0].Kind != "file" || fCards[0].Title != "report.docx" || fCards[0].FileSize != 12345 {
+		t.Fatalf("expected file attachment, got ok=%v cards=%+v", ok, fCards)
+	}
+}
+
+func TestExtractGroupMemberIDsFromMemVerList(t *testing.T) {
+	g := api.GroupInfo{
+		GroupInfo: model.GroupInfo{
+			CreatorID: "100",
+			AdminIDs:  []string{"200"},
+		},
+		MemVerList: []string{"100_0", "200_1", "300_2", "400_5"},
+	}
+	ids := extractGroupMemberIDs(g)
+	if len(ids) != 4 || ids[0] != "100" || ids[3] != "400" {
+		t.Fatalf("unexpected extracted group member IDs: %v", ids)
+	}
+	if cnt := groupTotalMemberCount(g); cnt != 4 {
+		t.Fatalf("expected total count 4, got %d", cnt)
 	}
 }

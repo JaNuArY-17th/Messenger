@@ -98,6 +98,9 @@ extension MessengerStore {
             if selectedThreadID == tid { replyingToMessage = nil }
         }
         var currentMessages = messagesByThread[tid] ?? []
+        let baselineCount = currentMessages.suffix(10).filter {
+            $0.isOutgoing && MessageReconciler.normalizeMessageText($0.text) == ""
+        }.count
         let baseTimestamp = Int64(Date().timeIntervalSince1970 * 1000)
         for (offset, image) in images.enumerated() {
             let optimisticID = "opt_paste_" + image.id.uuidString
@@ -107,7 +110,8 @@ extension MessengerStore {
                                                title: image.filename, mimeType: image.mimeType)
             currentMessages.append(Message(id: optimisticID, senderName: "You", isOutgoing: true, text: "",
                 timestampMs: baseTimestamp + Int64(offset), attachments: [attachment],
-                deliveryStatus: "sending", isOptimistic: true))
+                deliveryStatus: "sending", isOptimistic: true,
+                optimisticCreatedAt: Date(), optimisticBaselineCount: baselineCount + offset))
         }
         setMessages(currentMessages, for: tid)
         recordOutgoingSend(in: tid)
@@ -156,10 +160,14 @@ extension MessengerStore {
                     guard result.state == "sent" else {
                         throw BackendAPIError.fileSendUncertain
                     }
+                    self.markOptimisticAsSent(id: optimisticID, in: tid)
                     if self.selectedThreadID == tid {
                         try? await self.loadNativeMessages(threadID: tid, socketPath: socketPath)
                     }
-                    self.removeOptimisticPaste(optimisticID, threadID: tid)
+                    if let serverID = result.messageID, !serverID.isEmpty,
+                       self.messagesByThread[tid]?.contains(where: { $0.id == serverID }) == true {
+                        self.removeOptimisticPaste(optimisticID, threadID: tid)
+                    }
                 } catch {
                     guard !Task.isCancelled, BackendProcess.shared.activeAccountID == account else { return }
                     let api = BackendAPIClient(socketPath: socketPath, accountID: account)

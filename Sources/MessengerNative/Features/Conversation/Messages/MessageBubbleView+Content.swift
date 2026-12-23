@@ -136,7 +136,7 @@ extension MessageBubbleView {
                     onPreviewImage(attachment.url)
                 }
                 .overlay {
-                    if message.isOptimistic || message.deliveryStatus == "sending" {
+                    if message.deliveryStatus?.lowercased() == "sending" || (message.isOptimistic && message.deliveryStatus == nil) {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .fill(Color.black.opacity(0.32))
                             .overlay {
@@ -163,9 +163,9 @@ extension MessageBubbleView {
                     totalFrames: attachment.totalFrames,
                     frameDurationMs: attachment.durationMs
                 ) {}
-                .opacity((message.isOptimistic || message.deliveryStatus == "sending") ? 0.72 : 1.0)
+                .opacity((message.deliveryStatus?.lowercased() == "sending" || (message.isOptimistic && message.deliveryStatus == nil)) ? 0.72 : 1.0)
                 .overlay {
-                    if message.isOptimistic || message.deliveryStatus == "sending" {
+                    if message.deliveryStatus?.lowercased() == "sending" || (message.isOptimistic && message.deliveryStatus == nil) {
                         ProgressView()
                             .controlSize(.small)
                             .allowsHitTesting(false)
@@ -264,7 +264,7 @@ extension MessageBubbleView {
             switch item.kind {
             case "image": images.append(item)
             case "sticker": stickers.append(item)
-            case "file", "video", "audio": files.append(item)
+            case "file", "video", "audio", "zalo_contact", "zalo_call": files.append(item)
             case "link", "location", "board": links.append(item)
             default: break
             }
@@ -277,18 +277,28 @@ extension MessageBubbleView {
     }
 
     var textBubble: some View {
-        MetaEmojiText.makeSwiftUIText(
-            text: message.text,
-            font: .googleSans(size: fontSize, weight: .regular),
-            pointSize: fontSize,
-            mentions: message.mentions,
-            isOutgoing: message.isOutgoing,
-            includeLinks: true,
-            mentionLinkScheme: capabilities.contains(.outboxResolution) ? "zalo-mention" : nil
-        )
-            .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
-            .foregroundStyle(message.isOutgoing ? (themeOutgoingText ?? .white) : (themeIncomingText ?? .primary))
+        VStack(alignment: .leading, spacing: 3) {
+            MetaEmojiText.makeSwiftUIText(
+                text: message.text,
+                font: .googleSans(size: fontSize, weight: .regular),
+                pointSize: fontSize,
+                mentions: message.mentions,
+                isOutgoing: message.isOutgoing,
+                includeLinks: true,
+                mentionLinkScheme: capabilities.contains(.outboxResolution) ? "zalo-mention" : nil
+            )
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .foregroundStyle(message.isOutgoing ? (themeOutgoingText ?? .white) : (themeIncomingText ?? .primary))
+            if isZaloReactionStyle {
+                let shortTime = FastTextMessageCellView.shortTimeText(for: message)
+                if !shortTime.isEmpty {
+                    Text(shortTime)
+                        .font(.googleSans(size: 11))
+                        .foregroundStyle(message.isOutgoing ? Color.white.opacity(0.72) : Color.secondary)
+                }
+            }
+        }
             .opacity(message.isOptimistic ? 0.68 : 1)
             .padding(.horizontal, isCompact ? 12 : 14)
             .padding(.vertical, isCompact ? 7 : 9)

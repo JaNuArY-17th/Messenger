@@ -415,10 +415,20 @@ func mobileMessageLabel(msgType int64, content string) (string, string) {
 	switch msgType {
 	case 3:
 		kind, placeholder = "chat.photo", "[Hình ảnh]"
+	case 6:
+		kind, placeholder = "chat.voice", "[Tin nhắn thoại]"
 	case 10:
 		kind, placeholder = "chat.sticker", "[Nhãn dán]"
 	case 12:
 		kind, placeholder = "chat.link", "[Liên kết]"
+	case 18:
+		kind, placeholder = "chat.location.new", "[Vị trí]"
+	case 19, 25:
+		kind, placeholder = "chat.video.msg", "[Video]"
+	case 22:
+		kind, placeholder = "share.file", "[Tập tin]"
+	case 23:
+		kind, placeholder = "chat.gif", "[GIF]"
 	}
 	if text == "" || (kind != "webchat" && strings.HasPrefix(text, "{")) {
 		text = placeholder

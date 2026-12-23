@@ -7,7 +7,7 @@ final class ZaloAdapter: MessagingProvider {
     let id = MessagingProviderID.zalo
     let store = ZaloStore()
     var session: any MessagingSession { store }
-    var capabilities: MessagingCapabilities { .outboxResolution }
+    var capabilities: MessagingCapabilities { .zalo }
     var accountID: MessagingAccountID? {
         store.account.map { MessagingAccountID(provider: id, value: $0) }
     }

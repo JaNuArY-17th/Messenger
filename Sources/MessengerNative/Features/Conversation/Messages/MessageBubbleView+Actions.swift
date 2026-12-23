@@ -195,37 +195,22 @@ extension MessageBubbleView {
     }
 
     var zaloCornerHeartButton: some View {
-        GeometryReader { geometry in
-            Image(systemName: "heart")
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 22, height: 22)
-                .background(
-                    (colorScheme == .dark ? Color(white: 0.22) : Color(white: 0.94)),
-                    in: Circle()
-                )
-                .overlay(
-                    Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
-                )
-                .contentShape(Circle())
-                .onTapGesture {
-                    onReact("❤️")
-                }
-                .onLongPressGesture(minimumDuration: 0.35) {
-                    let frame = geometry.frame(in: .global)
-                    reactionPicker.toggle(
-                        ownerMessageID: message.id,
-                        anchorFrameInGlobal: frame,
-                        selectedEmojis: selectedNormalizedEmojis,
-                        insertEmojiLabel: l10n.insertEmoji,
-                        emojis: ReactionPickerController.zaloEmojis,
-                        showFullPickerButton: false,
-                        onReact: onReact,
-                        onOpenFullPicker: {}
-                    )
-                }
-                .help(l10n.react)
-        }
-        .frame(width: 22, height: 22)
+        Image(systemName: "heart")
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(.secondary)
+            .frame(width: 22, height: 22)
+            .background(
+                (colorScheme == .dark ? Color(white: 0.22) : Color(white: 0.94)),
+                in: Circle()
+            )
+            .overlay(
+                Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+            )
+            .contentShape(Circle())
+            .onTapGesture {
+                onReact("❤️")
+            }
+            .help(l10n.react)
+            .frame(width: 22, height: 22)
     }
 }

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/amrakk/zcago/api"
 	"github.com/amrakk/zcago/listener"
 	"github.com/amrakk/zcago/model"
 )
@@ -49,7 +50,7 @@ func TestGroupAvatarMembersStableAndLimited(t *testing.T) {
 		{ID: "1", ZaloName: "First", Avatar: "https://a.zadn.vn/1"},
 	}}
 	for i := 0; i < 10; i++ {
-		members := groupAvatarMembers(group)
+		members := groupAvatarMembers(api.GroupInfo{GroupInfo: group})
 		if len(members) != 4 || members[0].ID != "1" || members[0].Name != "First" || members[1].AvatarURL == "" || members[2].Name != "3" || members[3].Name != "4" {
 			t.Fatalf("members %+v", members)
 		}

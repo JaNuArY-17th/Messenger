@@ -227,6 +227,9 @@ extension MessengerStore {
         let requestID = UUID().uuidString
         let optimisticID = "opt_picker_\(requestID)"
         var current = messagesByThread[threadID] ?? []
+        let baselineCount = current.suffix(10).filter {
+            $0.isOutgoing && MessageReconciler.normalizeMessageText($0.text) == ""
+        }.count
         current.append(Message(
             id: optimisticID,
             senderName: "You",
@@ -235,7 +238,9 @@ extension MessengerStore {
             timestampMs: Int64(Date().timeIntervalSince1970 * 1000),
             attachments: [optimisticAttachment],
             deliveryStatus: "sending",
-            isOptimistic: true
+            isOptimistic: true,
+            optimisticCreatedAt: Date(),
+            optimisticBaselineCount: baselineCount
         ))
         setMessages(current, for: threadID)
         recordOutgoingSend(in: threadID)
@@ -251,13 +256,13 @@ extension MessengerStore {
                 let result = try await perform(BackendAPIClient(socketPath: socketPath), requestID)
                 guard result.state == "sent" else { throw BackendAPIError.fileSendUncertain }
                 guard let self else { return }
+                self.markOptimisticAsSent(id: optimisticID, in: threadID)
                 try await self.loadNativeMessages(threadID: threadID, socketPath: socketPath)
-                if var messages = self.messagesByThread[threadID] {
-                    let beforeCount = messages.count
+                if let serverID = result.messageID, !serverID.isEmpty,
+                   var messages = self.messagesByThread[threadID],
+                   messages.contains(where: { $0.id == serverID }) {
                     messages.removeAll { $0.id == optimisticID }
-                    if messages.count != beforeCount {
-                        self.setMessages(messages, for: threadID)
-                    }
+                    self.setMessages(messages, for: threadID)
                 }
                 if reloadCatalogAfterSend {
                     self.loadStickerCatalog(force: true)
@@ -346,6 +351,10 @@ extension MessengerStore {
             title: filename,
             mimeType: mimeType
         )
+        var current = messagesByThread[threadID] ?? []
+        let baselineCount = current.suffix(10).filter {
+            $0.isOutgoing && MessageReconciler.normalizeMessageText($0.text) == ""
+        }.count
         let optimisticMsg = Message(
             id: optimisticID,
             senderName: "You",
@@ -354,13 +363,48 @@ extension MessengerStore {
             timestampMs: Int64(Date().timeIntervalSince1970 * 1000),
             attachments: [attachment],
             deliveryStatus: "sending",
-            isOptimistic: true
+            isOptimistic: true,
+            optimisticCreatedAt: Date(),
+            optimisticBaselineCount: baselineCount
         )
-        var current = messagesByThread[threadID] ?? []
         current.append(optimisticMsg)
         setMessages(current, for: threadID)
         recordOutgoingSend(in: threadID)
         latestRevision &+= 1
+    }
+
+    func markOptimisticAsSent(id optimisticID: String, in threadID: String) {
+        guard var list = messagesByThread[threadID],
+              let idx = list.firstIndex(where: { $0.id == optimisticID }) else { return }
+        let old = list[idx]
+        list[idx] = Message(
+            id: old.id,
+            senderName: old.senderName,
+            senderID: old.senderID,
+            senderAvatarURL: old.senderAvatarURL,
+            isOutgoing: old.isOutgoing,
+            text: old.text,
+            timestampText: old.timestampText,
+            timestampMs: old.timestampMs,
+            offlineThreadingID: old.offlineThreadingID,
+            sectionTimestamp: old.sectionTimestamp,
+            attachments: old.attachments,
+            reactions: old.reactions,
+            replyTo: old.replyTo,
+            deliveryStatus: "sent",
+            seenByAvatars: old.seenByAvatars,
+            readReceipts: old.readReceipts,
+            dataSource: old.dataSource,
+            isOptimistic: true,
+            isEdited: old.isEdited,
+            isPinned: old.isPinned,
+            canForward: old.canForward,
+            poll: old.poll,
+            mentions: old.mentions,
+            optimisticCreatedAt: old.optimisticCreatedAt,
+            optimisticBaselineCount: old.optimisticBaselineCount
+        )
+        setMessages(list, for: threadID)
     }
 
     func sendNativeFile(data: Data, filename: String, mimeType: String, threadID: String, requestID: String = UUID().uuidString, optimisticID: String? = nil) {
@@ -508,13 +552,13 @@ extension MessengerStore {
                 let encoded = attID.addingPercentEncoding(withAllowedCharacters: allowed) ?? attID
                 NativeMediaCache.shared.seedImage(data: previewImageData, for: "messengernative-media://media/\(encoded)")
             }
+            markOptimisticAsSent(id: optimisticID, in: threadID)
             try await loadNativeMessages(threadID: threadID, socketPath: socketPath)
-            if var current = messagesByThread[threadID] {
-                let beforeCount = current.count
+            if let serverID = result.messageID, !serverID.isEmpty,
+               var current = messagesByThread[threadID],
+               current.contains(where: { $0.id == serverID }) {
                 current.removeAll { $0.id == optimisticID }
-                if current.count != beforeCount {
-                    setMessages(current, for: threadID)
-                }
+                setMessages(current, for: threadID)
             }
             fileSendErrorMessage = nil
         } catch {

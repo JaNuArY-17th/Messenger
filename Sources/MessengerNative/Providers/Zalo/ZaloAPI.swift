@@ -46,6 +46,7 @@ struct ZaloMessage: Decodable, Sendable {
     let id: String
     let senderID: String
     let senderName: String
+    let senderAvatarURL: String?
     let body: String
     let timestamp: Int64
     let outgoing: Bool
@@ -53,16 +54,18 @@ struct ZaloMessage: Decodable, Sendable {
     let replyTo: ReplyPreview?
     let reactions: [ZaloReactionSummary]?
     let poll: PollContent?
+    let mentions: [MessageMention]?
     func message(previous: Int64?) -> Message {
         let dates = InstagramDates.message(timestamp, previous: previous)
         let displayBody = attachments.contains { $0.kind == "link" && $0.title == body } ? "" : body
         let mappedReactions = (reactions ?? []).map {
             MessageReaction(emoji: $0.emoji, count: $0.count, actorIDs: $0.userIDs ?? [])
         }
-        return Message(id: id, senderName: outgoing ? "You" : senderName, senderID: senderID,
+        let avatar = (senderAvatarURL?.isEmpty == false) ? senderAvatarURL : nil
+        return Message(id: id, senderName: outgoing ? "You" : senderName, senderID: senderID, senderAvatarURL: avatar,
                        isOutgoing: outgoing, text: displayBody, timestampText: dates.time,
                        timestampMs: timestamp > 0 ? timestamp : nil, sectionTimestamp: dates.section,
-                       attachments: attachments, reactions: mappedReactions, replyTo: replyTo, poll: poll)
+                       attachments: attachments, reactions: mappedReactions, replyTo: replyTo, poll: poll, mentions: mentions ?? [])
     }
     static func ordered(_ rows: [Self]) -> [Message] {
         var previous: Int64?

@@ -561,9 +561,11 @@ final class FastInboxRowCellView: NSTableCellView {
                     // Z-order lowest -> highest: bottom-left -> top-left -> top-right -> bottom-right.
                     pt = [CGPoint(x: 0.30, y: 0.70), CGPoint(x: 0.30, y: 0.30), CGPoint(x: 0.70, y: 0.30), CGPoint(x: 0.70, y: 0.70)][min(idx, 3)]
                 }
+                // avatarContainer is a non-flipped NSView (origin bottom-left), so invert Y.
+                let flippedY = 1.0 - pt.y
                 iv.frame = CGRect(
                     x: avatarSize * pt.x - diameter * 0.5,
-                    y: avatarSize * pt.y - diameter * 0.5,
+                    y: avatarSize * flippedY - diameter * 0.5,
                     width: diameter,
                     height: diameter
                 )

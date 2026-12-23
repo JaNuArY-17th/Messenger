@@ -63,7 +63,6 @@ struct ChatTableActions {
     let onUnsend: (Message) -> Void
     let onForward: (Message) -> Void
     let onVotePoll: (Message, PollOptionContent) -> Void
-    var onOpenReactionPicker: ((Message, CGRect) -> Void)? = nil
     let onUserScrolled: () -> Void
     let onVisibleTopIndexChanged: (Int) -> Void
 }
@@ -503,6 +502,7 @@ struct NativeMessageTableView: NSViewRepresentable {
             if let oldID, let oldIdx = rows.firstIndex(where: { $0.stableID == oldID }),
                let oldRowView = tableView.rowView(atRow: oldIdx, makeIfNecessary: false) {
                 oldRowView.layer?.zPosition = 0
+                (tableView.view(atColumn: 0, row: oldIdx, makeIfNecessary: false) as? FastTextMessageCellView)?.setZaloHovered(false)
             }
             hoveredMessageID = newID
 
@@ -516,6 +516,9 @@ struct NativeMessageTableView: NSViewRepresentable {
                 newRowView.wantsLayer = true
                 newRowView.layer?.masksToBounds = false
                 newRowView.layer?.zPosition = 1000
+            }
+            if let cell = tableView.view(atColumn: 0, row: hovered.rowIndex, makeIfNecessary: false) as? FastTextMessageCellView {
+                cell.setZaloHovered(true)
             }
             guard FastTextMessageCellView.canRender(hovered.msg),
                   !hovered.msg.isOptimistic,

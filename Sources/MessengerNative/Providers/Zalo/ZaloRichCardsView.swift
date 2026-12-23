@@ -6,9 +6,10 @@ import SwiftUI
 struct ZaloContactCardView: View {
     let attachment: MessageAttachment
     var onOpenDirect: ((String, String, String?) -> Void)? = nil
-    var onAddFriend: ((String) -> Void)? = nil
+    var onAddFriend: ((String) async -> Bool)? = nil
     var onPreviewQR: ((String) -> Void)? = nil
     @State private var requested = false
+    @State private var addFriendFailed = false
 
     private var userID: String {
         if !attachment.id.isEmpty { return attachment.id }
@@ -51,12 +52,19 @@ struct ZaloContactCardView: View {
             if !userID.isEmpty {
                 HStack(spacing: 0) {
                     Button {
-                        requested = true
-                        onAddFriend?(userID)
+                        addFriendFailed = false
+                        Task {
+                            let ok = await (onAddFriend?(userID) ?? false)
+                            if ok {
+                                requested = true
+                            } else {
+                                addFriendFailed = true
+                            }
+                        }
                     } label: {
-                        Text(requested ? "Đã gửi lời mời" : "Kết bạn")
+                        Text(requested ? "Đã gửi lời mời" : (addFriendFailed ? "Thử lại" : "Kết bạn"))
                             .font(.googleSans(size: 12.5, weight: .semibold))
-                            .foregroundStyle(requested ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.accentColor))
+                            .foregroundStyle(requested ? AnyShapeStyle(.secondary) : AnyShapeStyle(addFriendFailed ? Color.red : Color.accentColor))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
                             .contentShape(Rectangle())

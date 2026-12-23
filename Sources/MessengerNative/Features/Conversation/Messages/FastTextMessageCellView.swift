@@ -62,6 +62,7 @@ final class FastTextMessageCellView: NSTableCellView {
     private let bubbleMaskLayer = CAShapeLayer()
     private let bubbleGradientLayer = CAGradientLayer()
     private let messageLabel = NSTextField(wrappingLabelWithString: "")
+    private let timeLabel = NSTextField(labelWithString: "")
     private let reactionButton = NSButton(title: "", target: nil, action: nil)
     private let statusLabel = NSTextField(labelWithString: "")
 
@@ -117,6 +118,13 @@ final class FastTextMessageCellView: NSTableCellView {
         messageLabel.allowsEditingTextAttributes = false
         bubbleContainer.addSubview(messageLabel)
 
+        timeLabel.isEditable = false
+        timeLabel.isSelectable = false
+        timeLabel.lineBreakMode = .byTruncatingTail
+        timeLabel.maximumNumberOfLines = 1
+        timeLabel.font = GoogleSansFont.nsFont(size: 11, weight: .regular)
+        bubbleContainer.addSubview(timeLabel)
+
         reactionButton.isBordered = false
         reactionButton.wantsLayer = true
         reactionButton.alignment = .center
@@ -126,9 +134,6 @@ final class FastTextMessageCellView: NSTableCellView {
         reactionButton.layer?.shadowOffset = CGSize(width: 0, height: -1.5)
         reactionButton.target = self
         reactionButton.action = #selector(handleReactionTap)
-        let press = NSPressGestureRecognizer(target: self, action: #selector(handleReactionLongPress(_:)))
-        press.minimumPressDuration = 0.35
-        reactionButton.addGestureRecognizer(press)
         addSubview(reactionButton)
 
         statusLabel.alignment = .right
@@ -142,8 +147,24 @@ final class FastTextMessageCellView: NSTableCellView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private var isZaloHovered = false
+
+    func setZaloHovered(_ hovered: Bool) {
+        guard isZaloHovered != hovered else { return }
+        isZaloHovered = hovered
+        guard let msg = currentMessage,
+              let config = currentConfig,
+              config.isZaloReactionStyle,
+              msg.reactions.isEmpty,
+              !msg.isOptimistic,
+              config.capabilities.contains(.reactions) else { return }
+        reactionButton.isHidden = !hovered
+        needsLayout = true
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
+        isZaloHovered = false
         avatarTask?.cancel()
         avatarTask = nil
         bubbleContainer.layer?.removeAnimation(forKey: "replyHighlightPulse")
@@ -187,8 +208,11 @@ final class FastTextMessageCellView: NSTableCellView {
         avatarView.isHidden = !showAvatar
         if showAvatar {
             let url = message.senderAvatarURL ?? (config.isGroup ? nil : config.headerAvatarURL)
-            loadAvatarIfNeeded(urlString: url)
+            let fallbackTitle = message.senderName.isEmpty ? config.headerTitle : message.senderName
+            loadAvatarIfNeeded(urlString: url, fallbackTitle: fallbackTitle)
         } else {
+            lastAvatarURL = nil
+            avatarView.image = nil
             avatarTask?.cancel()
             avatarTask = nil
         }
@@ -219,6 +243,18 @@ final class FastTextMessageCellView: NSTableCellView {
                 let white: CGFloat = isDark ? 0.30 : 0.91
                 bubbleContainer.layer?.backgroundColor = NSColor(srgbRed: white, green: white, blue: white, alpha: 1).cgColor
             }
+        }
+
+        if config.isZaloReactionStyle {
+            let shortTime = Self.shortTimeText(for: message)
+            timeLabel.stringValue = shortTime
+            timeLabel.isHidden = shortTime.isEmpty
+            timeLabel.textColor = message.isOutgoing
+                ? NSColor.white.withAlphaComponent(0.72)
+                : NSColor.secondaryLabelColor
+        } else {
+            timeLabel.isHidden = true
+            timeLabel.stringValue = ""
         }
 
         let boldFont = GoogleSansFont.nsFont(size: config.fontSize, weight: .semibold)
@@ -287,7 +323,7 @@ final class FastTextMessageCellView: NSTableCellView {
             reactionButton.layer?.shadowRadius = isDark ? 4 : 3
             reactionButton.layer?.shadowOffset = CGSize(width: 0, height: isDark ? -1.5 : -1)
         } else if config.isZaloReactionStyle && !message.isOptimistic && config.capabilities.contains(.reactions) {
-            reactionButton.isHidden = false
+            reactionButton.isHidden = !isZaloHovered
             reactionButton.attributedTitle = NSAttributedString(string: "")
             let img = NSImage(systemSymbolName: "heart", accessibilityDescription: "React")?
                 .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .medium))
@@ -321,10 +357,10 @@ final class FastTextMessageCellView: NSTableCellView {
         needsLayout = true
     }
 
-    private func loadAvatarIfNeeded(urlString: String?) {
+    private func loadAvatarIfNeeded(urlString: String?, fallbackTitle: String) {
         guard let urlString, !urlString.isEmpty else {
             lastAvatarURL = nil
-            avatarView.image = nil
+            avatarView.image = Self.initialsAvatarImage(for: fallbackTitle, size: 26)
             return
         }
         if let cached = NativeMediaCache.shared.cachedImage(for: urlString, maxPixelSize: 52) {
@@ -338,12 +374,41 @@ final class FastTextMessageCellView: NSTableCellView {
             return
         }
         lastAvatarURL = urlString
-        avatarView.image = nil
+        avatarView.image = Self.initialsAvatarImage(for: fallbackTitle, size: 26)
         avatarTask?.cancel()
         avatarTask = Task { @MainActor [weak self] in
             let loaded = await NativeMediaCache.shared.loadImage(from: urlString, maxPixelSize: 52)
             guard !Task.isCancelled, let self, self.lastAvatarURL == urlString else { return }
-            self.avatarView.image = loaded
+            if let loaded {
+                self.avatarView.image = loaded
+            }
+        }
+    }
+
+    private static func initialsAvatarImage(for title: String, size: CGFloat) -> NSImage {
+        let words = title.split(whereSeparator: { $0.isWhitespace })
+        let initials: String = if words.count >= 2 {
+            String(words[0].prefix(1) + words[1].prefix(1)).uppercased()
+        } else {
+            String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2)).uppercased()
+        }
+        let palette: [NSColor] = [
+            .systemBlue, .systemIndigo, .systemPurple, .systemTeal, .systemPink, .systemOrange
+        ]
+        let hash = title.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
+        let bg = palette[abs(hash) % palette.count]
+        return NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            bg.setFill()
+            NSBezierPath(ovalIn: rect).fill()
+            let text = initials.isEmpty ? "?" : initials
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: GoogleSansFont.nsFont(size: size * 0.40, weight: .semibold),
+                .foregroundColor: NSColor.white
+            ]
+            let sz = (text as NSString).size(withAttributes: attrs)
+            let pt = NSPoint(x: (rect.width - sz.width) * 0.5, y: (rect.height - sz.height) * 0.5)
+            (text as NSString).draw(at: pt, withAttributes: attrs)
+            return true
         }
     }
 
@@ -394,15 +459,23 @@ final class FastTextMessageCellView: NSTableCellView {
         } else {
             textH = min(ceil(fitted.height), measuredH)
         }
-        let bubbleW = max(36, textW + hPad * 2)
-        let bubbleH = max(config.isCompact ? 30 : 34, textH + vPad * 2)
+        let timeExtraH: CGFloat = !timeLabel.isHidden ? 17 : 0
+        let timeW: CGFloat = !timeLabel.isHidden ? ceil(timeLabel.sizeThatFits(NSSize(width: maxTextW, height: 16)).width) : 0
+        let contentW = max(textW, timeW)
+        let bubbleW = max(36, contentW + hPad * 2)
+        let bubbleH = max(config.isCompact ? 30 : 34, textH + timeExtraH + vPad * 2)
 
         let bubbleX: CGFloat = message.isOutgoing
             ? max(sideInset, width - sideInset - bubbleW)
             : (sideInset + avatarSlotWidth)
 
         bubbleContainer.frame = CGRect(x: bubbleX, y: y, width: bubbleW, height: bubbleH)
-        messageLabel.frame = CGRect(x: hPad, y: (bubbleH - textH) * 0.5, width: textW, height: textH)
+        if !timeLabel.isHidden {
+            messageLabel.frame = CGRect(x: hPad, y: vPad, width: textW, height: textH)
+            timeLabel.frame = CGRect(x: hPad, y: vPad + textH + 3, width: contentW, height: 14)
+        } else {
+            messageLabel.frame = CGRect(x: hPad, y: (bubbleH - textH) * 0.5, width: textW, height: textH)
+        }
 
         if !avatarView.isHidden {
             avatarView.frame = CGRect(x: sideInset, y: y + bubbleH - 26, width: 26, height: 26)
@@ -616,6 +689,19 @@ final class FastTextMessageCellView: NSTableCellView {
         currentActions?.onUnsend(msg)
     }
 
+    private static let zaloShortTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    static func shortTimeText(for message: Message) -> String {
+        if let ms = message.timestampMs, ms > 0 {
+            return zaloShortTimeFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(ms) / 1000))
+        }
+        return message.timestampText
+    }
+
     @objc private func handleReactionTap() {
         guard let msg = currentMessage else { return }
         if currentConfig?.isZaloReactionStyle == true && msg.reactions.isEmpty {
@@ -623,19 +709,5 @@ final class FastTextMessageCellView: NSTableCellView {
             return
         }
         currentActions?.onShowReactionDetails(msg)
-    }
-
-    @objc private func handleReactionLongPress(_ recognizer: NSPressGestureRecognizer) {
-        guard recognizer.state == .began,
-              let msg = currentMessage,
-              let config = currentConfig,
-              let actions = currentActions,
-              config.isZaloReactionStyle,
-              let window = reactionButton.window,
-              let contentView = window.contentView else { return }
-        let inWindow = reactionButton.convert(reactionButton.bounds, to: nil)
-        let topLeftY = contentView.bounds.height - inWindow.maxY
-        let globalRect = CGRect(x: inWindow.minX, y: topLeftY, width: inWindow.width, height: inWindow.height)
-        actions.onOpenReactionPicker?(msg, globalRect)
     }
 }
