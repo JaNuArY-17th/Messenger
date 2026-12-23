@@ -33,7 +33,9 @@ enum ThreadPageMerger {
             customEmoji: row.customEmoji,
             customEmojiImageURL: row.customEmojiImageURL,
             isMuted: row.muted,
-            lastActivityTimestampMs: row.updatedAt > 0 ? row.updatedAt : nil
+            lastActivityTimestampMs: row.updatedAt > 0 ? row.updatedAt : nil,
+            lastMessageOutgoing: row.lastMessageOutgoing ?? false,
+            lastSenderName: row.lastSenderName
         )
     }
 

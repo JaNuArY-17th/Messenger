@@ -126,6 +126,9 @@ final class FastTextMessageCellView: NSTableCellView {
         reactionButton.layer?.shadowOffset = CGSize(width: 0, height: -1.5)
         reactionButton.target = self
         reactionButton.action = #selector(handleReactionTap)
+        let press = NSPressGestureRecognizer(target: self, action: #selector(handleReactionLongPress(_:)))
+        press.minimumPressDuration = 0.35
+        reactionButton.addGestureRecognizer(press)
         addSubview(reactionButton)
 
         statusLabel.alignment = .right
@@ -183,7 +186,7 @@ final class FastTextMessageCellView: NSTableCellView {
         let showAvatar = !message.isOutgoing && (grouping.position == .single || grouping.position == .bottom)
         avatarView.isHidden = !showAvatar
         if showAvatar {
-            let url = message.senderAvatarURL ?? config.headerAvatarURL
+            let url = message.senderAvatarURL ?? (config.isGroup ? nil : config.headerAvatarURL)
             loadAvatarIfNeeded(urlString: url)
         } else {
             avatarTask?.cancel()
@@ -274,14 +277,29 @@ final class FastTextMessageCellView: NSTableCellView {
             let paragraph = NSMutableParagraphStyle()
             paragraph.alignment = .center
             attr.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: attr.length))
+            reactionButton.image = nil
             reactionButton.attributedTitle = attr
+            reactionButton.layer?.cornerRadius = ReactionBadgeStyle.cornerRadius
             reactionButton.layer?.backgroundColor = colors.background.cgColor
             reactionButton.layer?.borderWidth = 0
             reactionButton.layer?.borderColor = nil
             reactionButton.layer?.shadowOpacity = colors.shadowOpacity
             reactionButton.layer?.shadowRadius = isDark ? 4 : 3
             reactionButton.layer?.shadowOffset = CGSize(width: 0, height: isDark ? -1.5 : -1)
+        } else if config.isZaloReactionStyle && !message.isOptimistic && config.capabilities.contains(.reactions) {
+            reactionButton.isHidden = false
+            reactionButton.attributedTitle = NSAttributedString(string: "")
+            let img = NSImage(systemSymbolName: "heart", accessibilityDescription: "React")?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .medium))
+            reactionButton.image = img
+            reactionButton.contentTintColor = .secondaryLabelColor
+            reactionButton.layer?.cornerRadius = 11
+            reactionButton.layer?.backgroundColor = (isDark ? NSColor(white: 0.22, alpha: 1) : NSColor(white: 0.94, alpha: 1)).cgColor
+            reactionButton.layer?.borderWidth = 0.5
+            reactionButton.layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.12).cgColor
+            reactionButton.layer?.shadowOpacity = 0
         } else {
+            reactionButton.image = nil
             reactionButton.isHidden = true
         }
 
@@ -394,18 +412,30 @@ final class FastTextMessageCellView: NSTableCellView {
 
         var cutoutRect: CGRect?
         if !reactionButton.isHidden {
-            let summary = ReactionSummary.summarize(message.reactions)
-            let isSingle = summary.displayedEmojis.count == 1 && summary.totalCount == 1
-            let hPad = isSingle ? ReactionBadgeStyle.singleHorizontalPadding : ReactionBadgeStyle.multiHorizontalPadding
-            let contentWidth = ceil(reactionButton.attributedTitle.size().width)
-            let rW = max(isSingle ? ReactionBadgeStyle.minSingleWidth : 28, contentWidth + hPad * 2)
-            let badgeFrame = ReactionBadgeStyle.frame(
-                bubbleFrame: bubbleContainer.frame,
-                isOutgoing: message.isOutgoing,
-                badgeWidth: rW,
-                containerWidth: width,
-                sideInset: sideInset
-            )
+            let isPlaceholderHeart = message.reactions.isEmpty
+            let badgeFrame: CGRect
+            if isPlaceholderHeart {
+                badgeFrame = ReactionBadgeStyle.frame(
+                    bubbleFrame: bubbleContainer.frame,
+                    isOutgoing: message.isOutgoing,
+                    badgeWidth: 22,
+                    containerWidth: width,
+                    sideInset: sideInset
+                )
+            } else {
+                let summary = ReactionSummary.summarize(message.reactions)
+                let isSingle = summary.displayedEmojis.count == 1 && summary.totalCount == 1
+                let hPad = isSingle ? ReactionBadgeStyle.singleHorizontalPadding : ReactionBadgeStyle.multiHorizontalPadding
+                let contentWidth = ceil(reactionButton.attributedTitle.size().width)
+                let rW = max(isSingle ? ReactionBadgeStyle.minSingleWidth : 28, contentWidth + hPad * 2)
+                badgeFrame = ReactionBadgeStyle.frame(
+                    bubbleFrame: bubbleContainer.frame,
+                    isOutgoing: message.isOutgoing,
+                    badgeWidth: rW,
+                    containerWidth: width,
+                    sideInset: sideInset
+                )
+            }
             reactionButton.frame = badgeFrame
             cutoutRect = badgeFrame
                 .offsetBy(dx: -bubbleContainer.frame.minX, dy: -bubbleContainer.frame.minY)
@@ -588,6 +618,24 @@ final class FastTextMessageCellView: NSTableCellView {
 
     @objc private func handleReactionTap() {
         guard let msg = currentMessage else { return }
+        if currentConfig?.isZaloReactionStyle == true && msg.reactions.isEmpty {
+            currentActions?.onReact(msg, "❤️")
+            return
+        }
         currentActions?.onShowReactionDetails(msg)
+    }
+
+    @objc private func handleReactionLongPress(_ recognizer: NSPressGestureRecognizer) {
+        guard recognizer.state == .began,
+              let msg = currentMessage,
+              let config = currentConfig,
+              let actions = currentActions,
+              config.isZaloReactionStyle,
+              let window = reactionButton.window,
+              let contentView = window.contentView else { return }
+        let inWindow = reactionButton.convert(reactionButton.bounds, to: nil)
+        let topLeftY = contentView.bounds.height - inWindow.maxY
+        let globalRect = CGRect(x: inWindow.minX, y: topLeftY, width: inWindow.width, height: inWindow.height)
+        actions.onOpenReactionPicker?(msg, globalRect)
     }
 }

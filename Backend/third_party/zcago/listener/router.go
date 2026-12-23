@@ -344,7 +344,7 @@ func (ln *listener) handleControls(ctx context.Context, body BaseWSMessage) {
 		content := ctrl.Content
 
 		switch content.ActionType {
-		case "syncmsgmb", "transfer_msg":
+		case "syncmsgmb", "transfer_msg", "transfer_sync2", "sync_v2":
 			if len(content.RawData) > 0 {
 				select {
 				case ln.ch.SyncEvent <- SyncEvent{Action: content.Action, Data: content.RawData}:

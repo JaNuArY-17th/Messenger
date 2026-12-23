@@ -69,6 +69,12 @@ extension BackendAPIClient {
         return try await get("/v1/search/threads?q=\(encoded)")
     }
 
+    func searchMessagesInThread(threadID: String, query: String, limit: Int = 50) async throws -> [InThreadMessageMatch] {
+        let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+#"))
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        return try await get("/v1/threads/\(encodedPathSegment(threadID))/messages/search?q=\(encoded)&limit=\(limit)")
+    }
+
     func searchUsers(_ query: String) async throws -> [BackendUserSearchResult] {
         let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+#"))
         let encoded = query.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""

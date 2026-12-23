@@ -43,6 +43,7 @@ func persistContactsAndParticipants(ctx context.Context, tx *sql.Tx, batch *tabl
 			return err
 		}
 	}
+	hasDeliveryReceiptsTable := schema.TxTableExists(ctx, tx, "thread_delivery_receipts")
 	for _, participant := range batch.LSAddParticipantIdToGroupThread {
 		if participant.ThreadKey == 0 || participant.ContactId == 0 {
 			continue
@@ -52,6 +53,11 @@ func persistContactsAndParticipants(ctx context.Context, tx *sql.Tx, batch *tabl
 		nickname := strings.TrimSpace(participant.Nickname)
 		if _, err := tx.ExecContext(ctx, `INSERT INTO thread_participants (thread_id, contact_id, nickname) VALUES (?, ?, ?) ON CONFLICT(thread_id, contact_id) DO UPDATE SET nickname=CASE WHEN excluded.nickname='' THEN thread_participants.nickname ELSE excluded.nickname END`, threadID, contactID, nickname); err != nil {
 			return err
+		}
+		if hasDeliveryReceiptsTable && participant.DeliveredWatermarkTimestampMs > 0 && (selfUserID == 0 || participant.ContactId != selfUserID) {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO thread_delivery_receipts (thread_id, contact_id, delivered_at) VALUES (?, ?, ?) ON CONFLICT(thread_id, contact_id) DO UPDATE SET delivered_at=MAX(thread_delivery_receipts.delivered_at, excluded.delivered_at)`, threadID, contactID, participant.DeliveredWatermarkTimestampMs); err != nil {
+				return err
+			}
 		}
 	}
 	for _, participant := range batch.LSVerifyContactParticipantExist {

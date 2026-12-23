@@ -10,8 +10,7 @@ final class WorkspaceStore {
     private(set) var activeProviderID: MessagingProviderID {
         didSet {
             guard activeProviderID != oldValue else { return }
-            let order = MessagingProviderID.allCases
-            providerMovingForward = (order.firstIndex(of: activeProviderID) ?? 0) > (order.firstIndex(of: oldValue) ?? 0)
+            providerMovingForward = (providerOrder.firstIndex(of: activeProviderID) ?? 0) > (providerOrder.firstIndex(of: oldValue) ?? 0)
         }
     }
     private(set) var providerMovingForward = true
@@ -19,7 +18,7 @@ final class WorkspaceStore {
     private(set) var route: WorkspaceRoute = .unified {
         didSet {
             if route != oldValue {
-                headerMovingForward = route.navigationIndex > oldValue.navigationIndex
+                headerMovingForward = route.navigationIndex(in: providerOrder) > oldValue.navigationIndex(in: providerOrder)
             }
         }
     }
@@ -30,6 +29,7 @@ final class WorkspaceStore {
     func inboxScrollOffset(for route: WorkspaceRoute) -> CGFloat? { inboxScrollOffsets[route] }
 
     var showQuickSwitcher = false
+    var threadInfoSearchRequestID: UUID?
     var unifiedSearch = ""
     var unifiedUnreadOnly = false {
         didSet {
@@ -41,9 +41,16 @@ final class WorkspaceStore {
         }
     }
 
+    func openInThreadSearch() {
+        showThreadInfo = true
+        threadInfoSearchRequestID = UUID()
+    }
+
     private static let unifiedPinsKey = "unified.inbox.pins"
+    private static let providerOrderKey = "workspace.provider.order"
     @ObservationIgnored private let userDefaults: UserDefaults
     private(set) var unifiedPinnedStorageKeys: [String]
+    private(set) var providerOrder: [MessagingProviderID]
 
     init(providers suppliedProviders: [any MessagingProvider]? = nil, userDefaults: UserDefaults = .standard) {
         let settings = SettingsService()
@@ -51,6 +58,7 @@ final class WorkspaceStore {
         self.settingsService = settings
         self.userDefaults = userDefaults
         self.unifiedPinnedStorageKeys = userDefaults.stringArray(forKey: Self.unifiedPinsKey) ?? []
+        self.providerOrder = Self.normalizedProviderOrder(from: userDefaults.stringArray(forKey: Self.providerOrderKey))
         precondition(!providers.isEmpty)
         precondition(Set(providers.map(\.id)).count == providers.count)
         self.providers = Dictionary(uniqueKeysWithValues: providers.map { ($0.id, $0) })
@@ -67,13 +75,42 @@ final class WorkspaceStore {
     var session: any MessagingSession { activeProvider.session }
     var zaloSession: ZaloStore? { (providers[.zalo] as? ZaloAdapter)?.store }
     var availableProviders: [MessagingProviderID] {
-        MessagingProviderID.allCases.filter { providers[$0] != nil }
+        providerOrder.filter { providers[$0] != nil }
     }
     func accountID(for provider: MessagingProviderID) -> MessagingAccountID? {
         providers[provider]?.accountID
     }
     var connectedProviders: [MessagingProviderID] {
-        MessagingProviderID.allCases.filter { providers[$0]?.accountID != nil }
+        providerOrder.filter { providers[$0]?.accountID != nil }
+    }
+
+    func moveConnectedProvider(_ provider: MessagingProviderID, to targetConnectedIndex: Int) {
+        let currentConnected = connectedProviders
+        guard let fromIndex = currentConnected.firstIndex(of: provider),
+              currentConnected.indices.contains(targetConnectedIndex),
+              fromIndex != targetConnectedIndex else { return }
+
+        var reorderedConnected = currentConnected
+        let moved = reorderedConnected.remove(at: fromIndex)
+        reorderedConnected.insert(moved, at: targetConnectedIndex)
+
+        let disconnected = providerOrder.filter { providers[$0]?.accountID == nil }
+        providerOrder = reorderedConnected + disconnected
+        userDefaults.set(providerOrder.map(\.rawValue), forKey: Self.providerOrderKey)
+    }
+
+    private static func normalizedProviderOrder(from savedRawValues: [String]?) -> [MessagingProviderID] {
+        var seen = Set<MessagingProviderID>()
+        var result: [MessagingProviderID] = []
+        for raw in savedRawValues ?? [] {
+            if let id = MessagingProviderID(rawValue: raw), seen.insert(id).inserted {
+                result.append(id)
+            }
+        }
+        for id in MessagingProviderID.allCases where seen.insert(id).inserted {
+            result.append(id)
+        }
+        return result
     }
     var hasConnectedAccount: Bool { !connectedProviders.isEmpty }
     var totalUnreadCount: Int {

@@ -127,7 +127,8 @@ final class ChatRowHeightCache {
                 total += 56
             case "link":
                 hasLinks = true
-                if let layout = LinkPreviewLayout(attachment: att, width: min(280, config.maxBubbleWidth)) {
+                if att.compact == true { total += ZaloCompactLinkCard.height + 3 }
+                else if let layout = LinkPreviewLayout(attachment: att, width: min(280, config.maxBubbleWidth)) {
                     // messageBodyContent separates attachments with a 3 pt spacing.
                     total += layout.height + 3
                 }

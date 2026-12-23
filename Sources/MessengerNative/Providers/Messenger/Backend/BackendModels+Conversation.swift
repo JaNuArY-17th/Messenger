@@ -26,6 +26,7 @@ struct BackendMessagesPage: Decodable, Sendable {
     let threadEmoji: ThreadEmojiResponse?
     let messages: [BackendMessage]
     let hasMoreCached: Bool
+    let hasMoreAfter: Bool?
     let historyState: String
     let hasMoreBefore: Bool?
     let connectionStatus: String

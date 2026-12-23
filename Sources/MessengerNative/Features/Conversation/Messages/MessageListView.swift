@@ -33,6 +33,7 @@ struct IndexedMessages: RandomAccessCollection {
 
 struct MessageListView: View {
     let store: WorkspaceStore
+    @Environment(ReactionPickerController.self) private var reactionPicker
     var stabilizedMaxBubbleWidth: CGFloat? = nil
     var isPanelAnimating: Bool = false
     @Environment(\.colorScheme) private var colorScheme
@@ -107,7 +108,7 @@ struct MessageListView: View {
         let matchedHeader = store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader : nil
         let headerTitle = matchedHeader?.title ?? store.activeThread?.title ?? store.activeHeader?.title ?? ""
         let tid = store.selectedThreadID ?? matchedHeader?.threadId ?? ""
-        let group = matchedHeader?.isGroup ?? (store.incomingSendersByThread[tid]?.contains { $0 != headerTitle } ?? false)
+        let group = matchedHeader?.isGroup ?? (store.activeThreadIsGroup || (store.incomingSendersByThread[tid]?.contains { $0 != headerTitle } ?? false))
         let headerAvatar = group ? nil : (matchedHeader?.avatarURL ?? store.activeThread?.avatarURL ?? matchedHeader?.avatarURL)
 
         if let stabilizedMaxBubbleWidth {
@@ -161,7 +162,8 @@ struct MessageListView: View {
                 isVietnamese: store.l10n.isVietnamese,
                 capabilities: store.capabilities,
                 colorScheme: colorScheme,
-                liquidGlassEnabled: liquidGlassEnabled
+                liquidGlassEnabled: liquidGlassEnabled,
+                isZaloReactionStyle: store.activeProviderID == .zalo
             )
             let tableActions = ChatTableActions(
                 l10n: store.l10n,
@@ -178,6 +180,19 @@ struct MessageListView: View {
                 onUnsend: { store.pendingUnsendMessage = $0 },
                 onForward: { store.forwardingMessage = $0 },
                 onVotePoll: { msg, option in store.voteOnPoll(msg, option: option) },
+                onOpenReactionPicker: { msg, globalRect in
+                    let selected = Set(msg.reactions.map { ReactionSummary.normalizeEmoji($0.emoji) })
+                    reactionPicker.toggle(
+                        ownerMessageID: msg.id,
+                        anchorFrameInGlobal: globalRect,
+                        selectedEmojis: selected,
+                        insertEmojiLabel: store.l10n.insertEmoji,
+                        emojis: (store.activeProviderID == .zalo) ? ReactionPickerController.zaloEmojis : ReactionPickerController.standardEmojis,
+                        showFullPickerButton: store.activeProviderID != .zalo,
+                        onReact: { emoji in store.react(to: msg, emoji: emoji) },
+                        onOpenFullPicker: {}
+                    )
+                },
                 onUserScrolled: { cancelReplyNavigation() },
                 onVisibleTopIndexChanged: { topIdx in
                     scheduleUpcomingImagePreload(topMessageIndex: topIdx, maxBubbleWidth: maxBubbleWidth)
@@ -273,7 +288,7 @@ struct MessageListView: View {
             }
             .overlay(alignment: .bottom) {
                 Group {
-                    if !isNearLatest && !messages.isEmpty {
+                    if (!isNearLatest && !messages.isEmpty) || store.isViewingSearchSlice {
                         Button {
                             scroll.jump(store)
                         } label: {
@@ -313,9 +328,13 @@ struct MessageListView: View {
                 }
             }
             .overlay {
-                if messages.isEmpty {
+                if messages.isEmpty || store.isJumpingToMessage {
                     emptyThreadStateOverlay
                 }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .jumpToThreadMessage)) { note in
+                guard let match = note.object as? InThreadMessageMatch else { return }
+                navigateToSearchMatch(match)
             }
     }
 
@@ -323,6 +342,17 @@ struct MessageListView: View {
     private var emptyThreadStateOverlay: some View {
         let tid = store.selectedThreadID ?? store.activeHeader?.threadId
         let isE2EE = store.activeThread?.isE2EE ?? (store.activeHeader?.threadId == tid ? store.activeHeader?.isE2EE : nil) ?? false
+        if store.isJumpingToMessage {
+            ZStack(alignment: .top) {
+                ChatMessagesSkeletonView(accent: accent)
+                loadingStatusPill(
+                    icon: isE2EE ? .lock : .chatRoundDots,
+                    text: store.l10n.loadingMessages
+                )
+                .padding(.top, 18)
+            }
+            .background(Color(nsColor: .controlBackgroundColor).opacity(0.65))
+        } else {
         switch store.threadLoadState {
         case .loading(let loadingID) where loadingID == tid:
             ZStack(alignment: .top) {
@@ -408,6 +438,7 @@ struct MessageListView: View {
                 EmptyView()
             }
         }
+        }
     }
 
     private func loadingStatusPill(icon: SolarIconName, text: String) -> some View {
@@ -485,6 +516,60 @@ struct MessageListView: View {
             guard isCurrent() else { return }
             highlightedMessageID = targetID
             do { try await Task.sleep(for: .milliseconds(1000)) } catch { return }
+            guard isCurrent() else { return }
+            highlightedMessageID = nil
+        }
+    }
+
+    private func navigateToSearchMatch(_ match: InThreadMessageMatch) {
+        guard let threadID = store.selectedThreadID else { return }
+        cancelReplyNavigation()
+        scroll.stop()
+        scroll.phase = .readingHistory
+        let navigationID = replyNavigationID
+        replyNavigationTask = Task { @MainActor in
+            @MainActor func isCurrent() -> Bool {
+                guard !Task.isCancelled, replyNavigationID == navigationID else { return false }
+                return store.selectedThreadID == threadID
+            }
+
+            let wasAlreadyLoaded = store.activeMessages.contains(where: { $0.id == match.id })
+            if !wasAlreadyLoaded {
+                let loadedAround = await store.loadMessagesAround(
+                    threadID: threadID,
+                    messageID: match.id,
+                    timestampMs: match.timestamp
+                )
+                if !loadedAround && isCurrent() {
+                    store.isJumpingToMessage = true
+                    defer { store.isJumpingToMessage = false }
+                    var attempts = 0
+                    while isCurrent() && attempts < 20 && !store.activeMessages.contains(where: { $0.id == match.id }) {
+                        attempts += 1
+                        if store.isLoadingOlderMessages {
+                            do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                            continue
+                        }
+                        guard await store.loadOlderPage(for: threadID) else { break }
+                    }
+                }
+            }
+            guard isCurrent() else { return }
+            guard store.activeMessages.contains(where: { $0.id == match.id }) else {
+                replyNotice = store.l10n.text("Không thể tìm thấy tin nhắn", "Message unavailable")
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                if isCurrent() { replyNotice = nil }
+                return
+            }
+            await Task.yield()
+            guard isCurrent() else { return }
+            scroll.onScrollToMessage?(match.id, wasAlreadyLoaded)
+            if wasAlreadyLoaded {
+                do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
+                guard isCurrent() else { return }
+            }
+            highlightedMessageID = match.id
+            do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
             guard isCurrent() else { return }
             highlightedMessageID = nil
         }

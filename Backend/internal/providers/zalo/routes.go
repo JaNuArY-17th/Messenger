@@ -58,6 +58,10 @@ func (s *state) routes(m *http.ServeMux) {
 	m.HandleFunc("GET /v1/zalo/phone-sync", s.phoneStatus)
 	m.HandleFunc("POST /v1/zalo/phone-sync", s.startPhoneSync)
 	m.HandleFunc("POST /v1/zalo/phone-sync/cancel", s.cancelPhoneSync)
+	m.HandleFunc("GET /v1/zalo/phone-sync/v2/plan", s.syncV2PlanHandler)
+	m.HandleFunc("POST /v1/zalo/phone-sync/v2/start", s.syncV2StartHandler)
+	m.HandleFunc("GET /v1/zalo/phone-sync/v2/status", s.syncV2StatusHandler)
+	m.HandleFunc("POST /v1/zalo/phone-sync/v2/cancel", s.syncV2CancelHandler)
 	m.HandleFunc("POST /v1/zalo/sync", func(w http.ResponseWriter, r *http.Request) {
 		s.triggerSync()
 		httpapi.WriteJSON(w, map[string]string{"state": "requested"})
@@ -73,6 +77,73 @@ func (s *state) routes(m *http.ServeMux) {
 	m.HandleFunc("POST /v1/zalo/history/{id}", s.historyPage)
 	m.HandleFunc("POST /v1/zalo/send/{id}", s.send)
 	m.HandleFunc("POST /v1/zalo/read/{id}", s.read)
+	m.HandleFunc("POST /v1/zalo/react/{id}", s.reactMessage)
+	m.HandleFunc("POST /v1/zalo/unsend/{id}", s.unsendMessage)
+	m.HandleFunc("POST /v1/zalo/delete/{id}", s.deleteMessageForMe)
+	m.HandleFunc("POST /v1/zalo/typing/{id}", s.sendTyping)
+	// Phase 3: Media, Stickers, Forward, Contact Cards
+	m.HandleFunc("GET /v1/zalo/stickers", s.searchStickers)
+	m.HandleFunc("GET /v1/zalo/stickers/packs", s.listStickerPacks)
+	m.HandleFunc("GET /v1/zalo/stickers/packs/{id}", s.getStickerPack)
+	m.HandleFunc("GET /v1/zalo/stickers/recent", s.recentStickers)
+	m.HandleFunc("POST /v1/zalo/stickers/send/{id}", s.sendSticker)
+	m.HandleFunc("POST /v1/zalo/card/send/{id}", s.sendCard)
+	m.HandleFunc("POST /v1/zalo/forward", s.forwardMessage)
+	m.HandleFunc("POST /v1/zalo/upload/{id}", s.uploadAttachment)
+	m.HandleFunc("POST /v1/zalo/threads/{id}/photos", s.sendPhoto)
+	m.HandleFunc("POST /v1/zalo/threads/{id}/files", s.sendAttachmentFile)
+	m.HandleFunc("GET /v1/zalo/zinstant", s.fetchZinstantSummary)
+	m.HandleFunc("GET /v1/zalo/profile/{id}", s.getProfile)
+	// Phase 4: Library, FTS5 History Search, Thread Prefs & Message Flags
+	m.HandleFunc("GET /v1/zalo/threads/{id}/library", s.threadLibrary)
+	m.HandleFunc("GET /v1/zalo/messages/search", s.searchMessages)
+	m.HandleFunc("GET /v1/zalo/threads/{id}/prefs", s.getThreadPrefs)
+	m.HandleFunc("PUT /v1/zalo/threads/{id}/prefs", s.updateThreadPrefs)
+	m.HandleFunc("POST /v1/zalo/threads/{id}/flags/message", s.toggleMessageFlag)
+	// Phase 5: Contacts, Friend Requests, Blocklist, Aliases & Groups
+	m.HandleFunc("GET /v1/zalo/friends", s.listFriends)
+	m.HandleFunc("GET /v1/zalo/lookup-phone", s.lookupPhone)
+	m.HandleFunc("GET /v1/zalo/friend-requests", s.friendRequests)
+	m.HandleFunc("POST /v1/zalo/friends/{id}/{action}", s.friendAction)
+	m.HandleFunc("GET /v1/zalo/blocklist", s.blocklist)
+	m.HandleFunc("GET /v1/zalo/aliases", s.listAliases)
+	m.HandleFunc("POST /v1/zalo/groups", s.createGroup)
+	m.HandleFunc("POST /v1/zalo/groups/{id}/members", s.manageGroupMembers)
+	m.HandleFunc("PUT /v1/zalo/groups/{id}/name", s.renameGroup)
+	m.HandleFunc("POST /v1/zalo/groups/{id}/leave", s.leaveOrDisbandGroup)
+	m.HandleFunc("DELETE /v1/zalo/groups/{id}", s.leaveOrDisbandGroup)
+	m.HandleFunc("GET /v1/zalo/groups/invites", s.groupInvites)
+	m.HandleFunc("POST /v1/zalo/groups/invites/{id}/join", s.joinGroupInvite)
+	m.HandleFunc("GET /v1/zalo/groups/{id}/board", s.groupBoard)
+	// Phase 6: Polls, Reminders, Quick Messages, Automation & Settings/2FA
+	m.HandleFunc("POST /v1/zalo/groups/{id}/polls", s.createPoll)
+	m.HandleFunc("GET /v1/zalo/polls/{pollID}", s.getPollDetail)
+	m.HandleFunc("POST /v1/zalo/polls/{pollID}/vote", s.votePoll)
+	m.HandleFunc("POST /v1/zalo/polls/{pollID}/lock", s.lockPoll)
+	m.HandleFunc("GET /v1/zalo/threads/{id}/reminders", s.listReminders)
+	m.HandleFunc("POST /v1/zalo/threads/{id}/reminders", s.createReminder)
+	m.HandleFunc("DELETE /v1/zalo/threads/{id}/reminders/{reminderID}", s.removeReminder)
+	m.HandleFunc("GET /v1/zalo/quick-messages", s.listQuickMessages)
+	m.HandleFunc("GET /v1/zalo/keyword-rules", s.listKeywordRules)
+	m.HandleFunc("POST /v1/zalo/keyword-rules", s.saveKeywordRule)
+	m.HandleFunc("DELETE /v1/zalo/keyword-rules/{ruleID}", s.deleteKeywordRule)
+	m.HandleFunc("GET /v1/zalo/scheduled", s.listScheduledMessages)
+	m.HandleFunc("POST /v1/zalo/scheduled", s.createScheduledMessage)
+	m.HandleFunc("DELETE /v1/zalo/scheduled/{schedID}", s.deleteScheduledMessage)
+	m.HandleFunc("GET /v1/zalo/settings", s.getAccountSettings)
+	m.HandleFunc("PUT /v1/zalo/settings", s.updateAccountSettings)
+	m.HandleFunc("POST /v1/zalo/settings/2fa", s.updateTwoFactor)
+	// Phase 7: Backup .zl.zip & Data Storage
+	m.HandleFunc("POST /v1/zalo/backup/import", s.handleImportBackup)
+	m.HandleFunc("GET /v1/zalo/data/storage", s.dataStorageStats)
+	m.HandleFunc("POST /v1/zalo/threads/{id}/unread", s.setThreadUnread)
+	m.HandleFunc("DELETE /v1/zalo/threads/{id}", s.deleteThread)
+	m.HandleFunc("GET /v1/zalo/friends/online", s.friendOnlineStatus)
+	m.HandleFunc("GET /v1/zalo/groups/{id}/link", s.groupLink)
+	m.HandleFunc("POST /v1/zalo/groups/{id}/link", s.groupLink)
+	m.HandleFunc("DELETE /v1/zalo/groups/{id}/link", s.groupLink)
+	m.HandleFunc("GET /v1/zalo/groups/{id}/pending", s.groupPendingMembers)
+	m.HandleFunc("POST /v1/zalo/groups/{id}/notes", s.createGroupNote)
 	m.HandleFunc("GET /v1/zalo/search", s.search)
 	m.HandleFunc("GET /v1/zalo/outbox", s.outbox)
 	m.HandleFunc("POST /v1/zalo/outbox/{id}", s.resolveSend)
@@ -101,7 +172,7 @@ func (s *state) historyPage(w http.ResponseWriter, r *http.Request) {
 }
 func (s *state) inbox(w http.ResponseWriter, r *http.Request) {
 	account := httpapi.AccountID(r.Context())
-	rows, err := s.db.QueryContext(r.Context(), `SELECT t.id,t.title,t.avatar,t.snippet,t.updated,t.unread,t.is_group,coalesce(f.muted,0),coalesce(f.pinned,0),coalesce(a.members,'[]') FROM zalo_threads t LEFT JOIN zalo_flags f ON t.account=f.account AND t.id=f.id LEFT JOIN zalo_group_avatars a ON a.account=t.account AND a.id=t.id WHERE t.account=? AND t.updated>0 ORDER BY coalesce(f.pinned,0) DESC,t.updated DESC,t.id`, account)
+	rows, err := s.db.QueryContext(r.Context(), `SELECT t.id,t.title,t.avatar,t.snippet,COALESCE((SELECT m.outgoing FROM zalo_messages m WHERE m.account=t.account AND m.thread=t.id AND m.recalled=0 ORDER BY m.ts DESC LIMIT 1),0),CASE WHEN t.is_group=1 AND COALESCE((SELECT m.outgoing FROM zalo_messages m WHERE m.account=t.account AND m.thread=t.id AND m.recalled=0 ORDER BY m.ts DESC LIMIT 1),0)=0 THEN COALESCE((SELECT COALESCE(NULLIF(c.title,''),NULLIF(m.name,''),'') FROM zalo_messages m LEFT JOIN zalo_contacts c ON c.account=m.account AND c.id=m.sender WHERE m.account=t.account AND m.thread=t.id AND m.recalled=0 ORDER BY m.ts DESC LIMIT 1),'') ELSE '' END,t.updated,t.unread,t.is_group,coalesce(f.muted,0),coalesce(f.pinned,0),coalesce(a.members,'[]'),coalesce(a.member_count,0) FROM zalo_threads t LEFT JOIN zalo_flags f ON t.account=f.account AND t.id=f.id LEFT JOIN zalo_group_avatars a ON a.account=t.account AND a.id=t.id WHERE t.account=? AND t.updated>0 ORDER BY coalesce(f.pinned,0) DESC,t.updated DESC,t.id`, account)
 	if err != nil {
 		http.Error(w, "Database unavailable", 500)
 		return
@@ -111,7 +182,7 @@ func (s *state) inbox(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var t thread
 		var members string
-		if rows.Scan(&t.ID, &t.Title, &t.AvatarURL, &t.Snippet, &t.UpdatedAt, &t.Unread, &t.IsGroup, &t.Muted, &t.Pinned, &members) != nil {
+		if rows.Scan(&t.ID, &t.Title, &t.AvatarURL, &t.Snippet, &t.LastMessageOutgoing, &t.LastSenderName, &t.UpdatedAt, &t.Unread, &t.IsGroup, &t.Muted, &t.Pinned, &members, &t.MemberCount) != nil {
 			http.Error(w, "Database unavailable", 500)
 			return
 		}
@@ -121,6 +192,37 @@ func (s *state) inbox(w http.ResponseWriter, r *http.Request) {
 	if rows.Err() != nil {
 		http.Error(w, "Database unavailable", 500)
 		return
+	}
+	// Release the single SQLite connection before running fallback queries for unhydrated groups.
+	_ = rows.Close()
+	for i := range result {
+		t := &result[i]
+		if !t.IsGroup || t.AvatarURL != "" || len(t.Members) > 0 {
+			continue
+		}
+		var senderCount int
+		_ = s.db.QueryRowContext(r.Context(), "SELECT count(DISTINCT sender) FROM zalo_messages WHERE account=? AND thread=? AND sender<>'' AND sender<>'0'", account, t.ID).Scan(&senderCount)
+		if senderCount > t.MemberCount {
+			t.MemberCount = senderCount
+		}
+		mRows, mErr := s.db.QueryContext(r.Context(), `SELECT m.sender, COALESCE(NULLIF(c.title,''), NULLIF(m.name,''), m.sender), COALESCE(c.avatar,'')
+			FROM (SELECT sender, MAX(name) AS name, MAX(ts) AS last_ts FROM zalo_messages WHERE account=? AND thread=? AND sender<>'' AND sender<>'0' GROUP BY sender ORDER BY last_ts DESC LIMIT 4) m
+			LEFT JOIN zalo_contacts c ON c.account=? AND c.id=m.sender`, account, t.ID, account)
+		if mErr == nil {
+			for mRows.Next() {
+				var am avatarMember
+				if mRows.Scan(&am.ID, &am.Name, &am.AvatarURL) == nil && am.ID != "" {
+					t.Members = append(t.Members, am)
+				}
+			}
+			_ = mRows.Close()
+		}
+		s.mu.RLock()
+		c := s.client
+		s.mu.RUnlock()
+		if c != nil && c.GetOwnID() == account && s.ctx != nil {
+			go s.hydrateThread(s.ctx, c, account, t.ID)
+		}
 	}
 	httpapi.WriteJSON(w, result)
 }
@@ -149,37 +251,91 @@ func (s *state) messages(w http.ResponseWriter, r *http.Request) {
 
 	const zaloPageSize = 60
 	queryPage := func() ([]message, bool, error) {
-		rows, err := s.db.QueryContext(r.Context(), `SELECT m.id,m.sender,m.name,m.body,m.ts,m.outgoing,coalesce(v.attachments,'[]'),coalesce(z.data,'null'),coalesce(meta.data,'null') FROM zalo_messages m LEFT JOIN zalo_message_media v ON v.account=m.account AND v.thread=m.thread AND v.message=m.id LEFT JOIN zalo_message_replies z ON z.account=m.account AND z.thread=m.thread AND z.message=m.id LEFT JOIN zalo_message_meta meta ON meta.account=m.account AND meta.thread=m.thread AND meta.message=m.id WHERE m.account=? AND m.thread=? AND (m.ts<? OR (m.ts=? AND m.id<?)) ORDER BY m.ts DESC,m.id DESC LIMIT ?`, account, key, before, before, beforeID, zaloPageSize+1)
+		rows, err := s.db.QueryContext(r.Context(), `SELECT m.id,m.sender,m.name,m.body,m.ts,m.outgoing,m.recalled,coalesce(v.attachments,'[]'),coalesce(z.data,'null'),coalesce(meta.data,'null') FROM zalo_messages m LEFT JOIN zalo_message_media v ON v.account=m.account AND v.thread=m.thread AND v.message=m.id LEFT JOIN zalo_message_replies z ON z.account=m.account AND z.thread=m.thread AND z.message=m.id LEFT JOIN zalo_message_meta meta ON meta.account=m.account AND meta.thread=m.thread AND meta.message=m.id WHERE m.account=? AND m.thread=? AND (m.ts<? OR (m.ts=? AND m.id<?)) ORDER BY m.ts DESC,m.id DESC LIMIT ?`, account, key, before, before, beforeID, zaloPageSize+1)
 		if err != nil {
 			return nil, false, err
 		}
 		defer rows.Close()
 		out := []message{}
+		msgIDs := make([]string, 0, zaloPageSize)
 		for rows.Next() {
 			var v message
 			var media, replyRaw, metaRaw string
-			if scanErr := rows.Scan(&v.ID, &v.SenderID, &v.SenderName, &v.Body, &v.Timestamp, &v.Outgoing, &media, &replyRaw, &metaRaw); scanErr != nil {
+			if scanErr := rows.Scan(&v.ID, &v.SenderID, &v.SenderName, &v.Body, &v.Timestamp, &v.Outgoing, &v.Recalled, &media, &replyRaw, &metaRaw); scanErr != nil {
 				return nil, false, scanErr
+			}
+			if !v.Recalled {
+				v.Body = displayEmoticons(v.Body)
 			}
 			_ = json.Unmarshal([]byte(media), &v.Attachments)
 			_ = json.Unmarshal([]byte(replyRaw), &v.ReplyTo)
 			var tmsg model.TGroupMessage
-			if metaRaw != "" && metaRaw != "null" && json.Unmarshal([]byte(metaRaw), &tmsg) == nil && len(tmsg.Mentions) > 0 {
-				for _, tm := range tmsg.Mentions {
-					if tm == nil || tm.Len <= 0 || tm.Pos < 0 {
-						continue
+			if metaRaw != "" && metaRaw != "null" && json.Unmarshal([]byte(metaRaw), &tmsg) == nil {
+				v.MsgType = tmsg.MsgType
+				if v.MsgType == "group.poll" || strings.Contains(v.MsgType, "poll") {
+					rawP := ""
+					if tmsg.Content.String != nil {
+						rawP = *tmsg.Content.String
+					} else if tmsg.Content.Raw != nil {
+						rawP = string(tmsg.Content.Raw)
 					}
-					kind := "person"
-					if tm.Type == model.MentionAll || tm.UID == model.MentionAllUID {
-						kind = "everyone"
+					v.Poll = parseZaloPoll(rawP, tmsg.Content.Other)
+				}
+				if len(tmsg.Mentions) > 0 {
+					for _, tm := range tmsg.Mentions {
+						if tm == nil || tm.Len <= 0 || tm.Pos < 0 {
+							continue
+						}
+						kind := "person"
+						if tm.Type == model.MentionAll || tm.UID == model.MentionAllUID {
+							kind = "everyone"
+						}
+						v.Mentions = append(v.Mentions, textMention{UserID: tm.UID, Offset: tm.Pos, Length: tm.Len, Type: kind})
 					}
-					v.Mentions = append(v.Mentions, textMention{UserID: tm.UID, Offset: tm.Pos, Length: tm.Len, Type: kind})
 				}
 			}
+			if !v.Recalled && len(v.Attachments) == 0 {
+				var rawContent string
+				if tmsg.Content.String != nil {
+					rawContent = *tmsg.Content.String
+				} else if tmsg.Content.Raw != nil {
+					rawContent = string(tmsg.Content.Raw)
+				}
+				if strings.HasPrefix(v.MsgType, "chat.sticker") || mobileStickerCodeRe.MatchString(strings.TrimSpace(v.Body)) {
+					attParams := ""
+					if tmsg.Content.Attachment != nil {
+						attParams = tmsg.Content.Attachment.Params
+					}
+					if info, ok := parseZaloSticker(rawContent, tmsg.Content.Other, attParams); ok {
+						info = s.enrichStickerInfo(r.Context(), info)
+						v.Attachments = append(v.Attachments, stickerAttachment(v.ID, info))
+						if v.Body == "[Sticker]" || v.Body == "[Nhãn dán]" || mobileStickerCodeRe.MatchString(strings.TrimSpace(v.Body)) || strings.HasPrefix(v.Body, "{") {
+							v.Body = ""
+						}
+					} else if info, ok := parseZaloSticker(v.Body, nil, ""); ok {
+						info = s.enrichStickerInfo(r.Context(), info)
+						v.Attachments = append(v.Attachments, stickerAttachment(v.ID, info))
+						v.Body = ""
+					}
+				}
+			}
+			if !v.Recalled && len(v.Attachments) == 0 && typ == model.ThreadTypeGroup && (v.MsgType == "" || v.MsgType == "webchat" || v.MsgType == "chat.system") {
+				if isGroupNotice(v.Body, v.SenderID, v.SenderName) {
+					v.MsgType = "chat.system"
+				}
+			}
+			msgIDs = append(msgIDs, v.ID)
 			out = append(out, v)
 		}
 		if err := rows.Err(); err != nil {
 			return nil, false, err
+		}
+		if rxMap := s.loadMessageReactions(r.Context(), account, key, msgIDs); len(rxMap) > 0 {
+			for i := range out {
+				if agg, ok := rxMap[out[i].ID]; ok {
+					out[i].Reactions = agg
+				}
+			}
 		}
 		more := len(out) > zaloPageSize
 		if more {
@@ -245,6 +401,7 @@ func (s *state) messages(w http.ResponseWriter, r *http.Request) {
 		"hasMore":       more,
 		"hasMoreRemote": hasMoreRemote,
 		"historyState":  historyState,
+		"typing":        s.activeTyping(key),
 	})
 }
 func (s *state) search(w http.ResponseWriter, r *http.Request) {
@@ -276,10 +433,12 @@ func (s *state) read(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid thread", 400)
 		return
 	}
-	if _, err := s.db.ExecContext(r.Context(), "UPDATE zalo_threads SET unread=0 WHERE account=? AND id=?", httpapi.AccountID(r.Context()), key); err != nil {
+	account := httpapi.AccountID(r.Context())
+	if _, err := s.db.ExecContext(r.Context(), "UPDATE zalo_threads SET unread=0 WHERE account=? AND id=?", account, key); err != nil {
 		http.Error(w, "Database unavailable", 500)
 		return
 	}
+	go s.sendSeenForThread(context.Background(), account, key)
 	s.revision.Add(1)
 	httpapi.WriteJSON(w, map[string]string{"state": "read"})
 }
@@ -316,11 +475,20 @@ func (s *state) send(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var d model.TMessage
-		if json.Unmarshal([]byte(raw), &d) != nil || d.Content.String == nil || d.MsgID == "" || (d.MsgType != "" && d.MsgType != "webchat") {
-			http.Error(w, "Only text messages can be quoted", 400)
+		if json.Unmarshal([]byte(raw), &d) != nil || d.MsgID == "" {
+			http.Error(w, "Reply target unavailable", 409)
 			return
 		}
-		quote = &api.SendMessageQuote{MsgID: d.MsgID, CliMsgID: d.CliMsgID, MsgType: "webchat", UIDFrom: d.UIDFrom, Content: d.Content, PropertyExt: d.PropertyExt, TS: d.TS, TTL: d.TTL}
+		msgType := d.MsgType
+		if msgType == "" {
+			msgType = "webchat"
+		}
+		content := d.Content
+		if content.String == nil && content.Attachment == nil {
+			fallback := "[Attachment]"
+			content.String = &fallback
+		}
+		quote = &api.SendMessageQuote{MsgID: d.MsgID, CliMsgID: d.CliMsgID, MsgType: msgType, UIDFrom: d.UIDFrom, Content: content, PropertyExt: d.PropertyExt, TS: d.TS, TTL: d.TTL}
 		quoteName = d.DName
 		if quoteName == "" {
 			quoteName = d.UIDFrom
@@ -373,7 +541,16 @@ func (s *state) send(w http.ResponseWriter, r *http.Request) {
 		d := model.TMessage{MsgID: msgID, UIDFrom: account, IDTo: id, DName: name, TS: strconv.FormatInt(time.Now().UnixMilli(), 10), Content: model.Content{String: &in.Body}}
 		if quote != nil {
 			n, _ := strconv.ParseInt(quote.MsgID, 10, 64)
-			d.Quote = &model.TQuote{OwnerID: quote.UIDFrom, GlobalMsgID: n, FromD: quoteName, Msg: *quote.Content.String}
+			quoteSnippet := ""
+			if quote.Content.String != nil {
+				quoteSnippet = *quote.Content.String
+			} else if quote.Content.Attachment != nil {
+				quoteSnippet = quote.Content.Attachment.Title
+				if quoteSnippet == "" {
+					quoteSnippet = "[Attachment]"
+				}
+			}
+			d.Quote = &model.TQuote{OwnerID: quote.UIDFrom, GlobalMsgID: n, FromD: quoteName, Msg: quoteSnippet}
 		}
 		if typ == model.ThreadTypeGroup {
 			gm := model.TGroupMessage{TMessage: d}

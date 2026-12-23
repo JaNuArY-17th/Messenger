@@ -32,8 +32,8 @@ func TestLoadAvatarMembersOnlyForGroupsWithoutPictures(t *testing.T) {
 		t.Fatal(err)
 	}
 	members := threads[0].AvatarMembers
-	if len(members) != 3 || members[0].ID != "a" || members[0].Name != "Al" ||
-		members[0].AvatarURL != "https://example.com/a" || members[1].AvatarURL != "" || members[2].ID != "c" {
+	if len(members) != 4 || members[0].ID != "a" || members[0].Name != "Al" ||
+		members[0].AvatarURL != "https://example.com/a" || members[1].AvatarURL != "" || members[2].ID != "c" || members[3].ID != "d" {
 		t.Fatalf("unexpected members: %+v", members)
 	}
 	if len(threads[1].AvatarMembers) != 0 || len(threads[2].AvatarMembers) != 0 {

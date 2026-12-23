@@ -9,6 +9,7 @@ struct InboxRowModel: Equatable {
     let selectionColor: Color
     let isCompact: Bool
     let tapToOpenText: String
+    var youLabel: String = "You"
     let hasUncertainSend: Bool
     let uncertainSendHelp: String
     let isPinned: Bool
@@ -63,14 +64,18 @@ private enum ProviderBadgeImageCache {
     private static var maskCache: [String: CGImage] = [:]
 
     static func badgeImage(for provider: MessagingProviderID, size: CGFloat) -> NSImage? {
-        let key = "\(provider.rawValue)@\(Int(size.rounded()))"
+        let scale = NSScreen.main?.backingScaleFactor ?? 2.0
+        let key = "\(provider.rawValue)@\(Int((size * scale).rounded()))"
         if let existing = badgeCache[key] {
             return existing
         }
-        let view = ProviderMark(provider: provider, size: size)
+        let renderSize = provider == .messenger ? size * 1.10 : size
+        let view = ProviderMark(provider: provider, size: renderSize)
             .frame(width: size, height: size)
+            .clipShape(Circle())
+            .environment(\.displayScale, scale)
         let renderer = ImageRenderer(content: view)
-        renderer.scale = NSScreen.main?.backingScaleFactor ?? 2.0
+        renderer.scale = scale
         if let image = renderer.nsImage {
             badgeCache[key] = image
             return image
@@ -78,31 +83,24 @@ private enum ProviderBadgeImageCache {
         return nil
     }
 
-    /// Pre-renders the dilated destinationOut silhouette mask once per (provider, avatarSize)
+    /// Pre-renders the circular destinationOut mask once per (avatarSize, gap)
     /// so avatar cutout stays truly transparent at locked 120fps without 17x SwiftUI redraws per row.
-    static func cutoutMaskImage(for provider: MessagingProviderID, avatarSize: CGFloat, gap: CGFloat = 2) -> CGImage? {
-        let key = "\(provider.rawValue):\(Int(avatarSize.rounded())):\(Int(gap.rounded()))"
+    static func cutoutMaskImage(for provider: MessagingProviderID, avatarSize: CGFloat, gap: CGFloat = 1) -> CGImage? {
+        let key = "circle:\(Int(avatarSize.rounded())):\(Int(gap.rounded()))"
         if let existing = maskCache[key] {
             return existing
         }
-        let markSize = avatarSize * 0.48
+        let markSize = avatarSize * 0.576
+        let cutoutSize = markSize + gap * 2
         let offset = CGSize(width: -avatarSize * 0.30, height: -avatarSize * 0.30)
-        let steps = 16
         let maskView = Rectangle()
             .fill(Color.black)
             .frame(width: avatarSize, height: avatarSize)
             .overlay {
-                ZStack {
-                    ProviderMark(provider: provider, size: markSize)
-                    ForEach(0..<steps, id: \.self) { i in
-                        let angle = Double(i) / Double(steps) * 2 * .pi
-                        ProviderMark(provider: provider, size: markSize)
-                            .offset(x: CGFloat(cos(angle)) * gap, y: CGFloat(sin(angle)) * gap)
-                    }
-                }
-                .frame(width: markSize, height: markSize)
-                .offset(offset)
-                .blendMode(.destinationOut)
+                Circle()
+                    .frame(width: cutoutSize, height: cutoutSize)
+                    .offset(offset)
+                    .blendMode(.destinationOut)
             }
             .compositingGroup()
         let renderer = ImageRenderer(content: maskView)
@@ -128,7 +126,7 @@ final class FastInboxRowCellView: NSTableCellView {
     private let avatarContainer = NSView()
     private let avatarMaskLayer = CALayer()
     private let primaryAvatarView = NSImageView()
-    private let groupAvatarViews: [NSImageView] = (0..<3).map { _ in NSImageView() }
+    private let groupAvatarViews: [NSImageView] = (0..<4).map { _ in NSImageView() }
     private let unreadRingLayer = CAShapeLayer()
     private let providerBadgeView = NSImageView()
 
@@ -301,7 +299,7 @@ final class FastInboxRowCellView: NSTableCellView {
             timestampLabel.isHidden = true
         }
 
-        snippetLabel.stringValue = thread.snippet.isEmpty ? model.tapToOpenText : thread.snippet
+        snippetLabel.stringValue = thread.formattedSnippet(youLabel: model.youLabel, fallback: model.tapToOpenText)
         snippetLabel.font = GoogleSansFont.nsFont(size: 12, weight: thread.isUnread ? .medium : .regular)
         snippetLabel.textColor = selectedTextWhite
             ? NSColor.white.withAlphaComponent(0.84)
@@ -326,8 +324,8 @@ final class FastInboxRowCellView: NSTableCellView {
         if let provider = model.provider {
             providerBadgeView.isHidden = false
             let size: CGFloat = model.isCompact ? 36 : 44
-            providerBadgeView.image = ProviderBadgeImageCache.badgeImage(for: provider, size: size * 0.48)
-            if let maskCG = ProviderBadgeImageCache.cutoutMaskImage(for: provider, avatarSize: size, gap: 2) {
+            providerBadgeView.image = ProviderBadgeImageCache.badgeImage(for: provider, size: size * 0.576)
+            if let maskCG = ProviderBadgeImageCache.cutoutMaskImage(for: provider, avatarSize: size, gap: 1) {
                 avatarMaskLayer.contents = maskCG
                 avatarMaskLayer.contentsGravity = .resize
                 avatarContainer.layer?.mask = avatarMaskLayer
@@ -403,10 +401,13 @@ final class FastInboxRowCellView: NSTableCellView {
 
     private func configureAvatars(thread: Conversation, isCompact: Bool, isDark: Bool) {
         let size: CGFloat = isCompact ? 36 : 44
-        let members = Array((thread.avatarMembers ?? []).prefix(3))
+        let members = Array((thread.avatarMembers ?? []).prefix(4))
+        let totalCount = max(thread.memberCount ?? 0, members.count)
+        let showCountBadge = totalCount > 4
+        let tileCount = showCountBadge ? 4 : members.count
         let useGroup = (thread.avatarURL == nil || thread.avatarURL == "") && members.count >= 2
         let requestedURLs: [String] = useGroup
-            ? members.map(\.avatarURL)
+            ? members.prefix(showCountBadge ? 3 : 4).map(\.avatarURL) + (showCountBadge ? ["#count:\(totalCount)"] : [])
             : [(thread.avatarURL?.isEmpty == false ? thread.avatarURL : members.first?.avatarURL) ?? ""]
 
         if requestedURLs == loadedAvatarURLs && avatarTasks.isEmpty {
@@ -417,16 +418,24 @@ final class FastInboxRowCellView: NSTableCellView {
 
         if useGroup {
             primaryAvatarView.isHidden = true
-            let diameter = size * 0.62
+            let diameter = tileCount >= 4 ? size * 0.54 : size * 0.62
             let pixelTarget = diameter * 2
             for (idx, iv) in groupAvatarViews.enumerated() {
-                guard idx < members.count else {
+                guard idx < tileCount else {
                     iv.isHidden = true
                     continue
                 }
                 iv.isHidden = false
                 iv.layer?.cornerRadius = diameter * 0.5
                 iv.layer?.borderColor = NSColor.windowBackgroundColor.cgColor
+                if showCountBadge && idx == 3 {
+                    iv.image = memberCountBadgeImage(count: totalCount, size: diameter, isDark: isDark)
+                    continue
+                }
+                guard idx < members.count else {
+                    iv.isHidden = true
+                    continue
+                }
                 let url = members[idx].avatarURL
                 if let cached = NativeMediaCache.shared.cachedImage(for: url, maxPixelSize: pixelTarget) {
                     iv.image = cached
@@ -462,6 +471,24 @@ final class FastInboxRowCellView: NSTableCellView {
                 }
             }
         }
+    }
+
+    private func memberCountBadgeImage(count: Int, size: CGFloat, isDark: Bool) -> NSImage {
+        let label = count > 999 ? "999+" : "\(count)"
+        let image = NSImage(size: NSSize(width: size, height: size))
+        image.lockFocus()
+        let bg = isDark ? NSColor(white: 0.28, alpha: 1) : NSColor(white: 0.88, alpha: 1)
+        bg.setFill()
+        NSBezierPath(ovalIn: NSRect(x: 0, y: 0, width: size, height: size)).fill()
+        let fontRatio: CGFloat = label.count >= 4 ? 0.32 : (label.count == 3 ? 0.36 : 0.42)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: size * fontRatio, weight: .semibold),
+            .foregroundColor: isDark ? NSColor.white : NSColor(white: 0.20, alpha: 1)
+        ]
+        let textSize = label.size(withAttributes: attrs)
+        label.draw(at: NSPoint(x: (size - textSize.width) * 0.5, y: (size - textSize.height) * 0.5), withAttributes: attrs)
+        image.unlockFocus()
+        return image
     }
 
     private func fallbackInitialsImage(title: String, size: CGFloat, isDark: Bool) -> NSImage {
@@ -521,14 +548,18 @@ final class FastInboxRowCellView: NSTableCellView {
         unreadRingLayer.path = CGPath(ellipseIn: avatarContainer.bounds.insetBy(dx: 0.75, dy: 0.75), transform: nil)
 
         if !groupAvatarViews[0].isHidden {
-            let diameter = avatarSize * 0.62
             let membersCount = groupAvatarViews.filter { !$0.isHidden }.count
+            let diameter = membersCount >= 4 ? avatarSize * 0.54 : avatarSize * 0.62
             for (idx, iv) in groupAvatarViews.enumerated() where !iv.isHidden {
                 let pt: CGPoint
                 if membersCount == 2 {
-                    pt = idx == 0 ? CGPoint(x: 0.34, y: 0.34) : CGPoint(x: 0.66, y: 0.66)
+                    // Top-right (#0) is behind bottom-left (#1).
+                    pt = idx == 0 ? CGPoint(x: 0.66, y: 0.34) : CGPoint(x: 0.34, y: 0.66)
+                } else if membersCount == 3 {
+                    pt = [CGPoint(x: 0.5, y: 0.31), CGPoint(x: 0.30, y: 0.69), CGPoint(x: 0.70, y: 0.69)][idx]
                 } else {
-                    pt = [CGPoint(x: 0.5, y: 0.31), CGPoint(x: 0.30, y: 0.69), CGPoint(x: 0.70, y: 0.69)][min(idx, 2)]
+                    // Z-order lowest -> highest: bottom-left -> top-left -> top-right -> bottom-right.
+                    pt = [CGPoint(x: 0.30, y: 0.70), CGPoint(x: 0.30, y: 0.30), CGPoint(x: 0.70, y: 0.30), CGPoint(x: 0.70, y: 0.70)][min(idx, 3)]
                 }
                 iv.frame = CGRect(
                     x: avatarSize * pt.x - diameter * 0.5,
@@ -540,7 +571,7 @@ final class FastInboxRowCellView: NSTableCellView {
         }
 
         if !providerBadgeView.isHidden {
-            let markSize = avatarSize * 0.48
+            let markSize = avatarSize * 0.576
             let centerX = avatarX + avatarSize * 0.5 - avatarSize * 0.30
             let centerY = avatarY + avatarSize * 0.5 - avatarSize * 0.30
             providerBadgeView.frame = CGRect(

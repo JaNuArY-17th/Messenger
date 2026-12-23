@@ -60,9 +60,34 @@ extension ZaloStore {
     }
     func selectRemoteSearchResult(_ result: RemoteSearchResult) { selectNewChatRecipient(result) }
     func clearGroupDraftSelections() { groupDraftSelections = [] }
-    func isGroupSelected(_ result: RemoteSearchResult) -> Bool { false }
-    func toggleNewChatGroupSelection(_ result: RemoteSearchResult) {}
-    func createGroupFromDraft() {}
+    func isGroupSelected(_ result: RemoteSearchResult) -> Bool {
+        guard let uid = result.nativeUserID, !uid.isEmpty else { return false }
+        return groupDraftSelections.contains { $0.nativeUserID == uid }
+    }
+    func toggleNewChatGroupSelection(_ result: RemoteSearchResult) {
+        guard let uid = result.nativeUserID, !uid.isEmpty else { return }
+        if let idx = groupDraftSelections.firstIndex(where: { $0.nativeUserID == uid }) {
+            groupDraftSelections.remove(at: idx)
+        } else {
+            groupDraftSelections.append(result)
+        }
+    }
+    func createGroupFromDraft() {
+        let members = groupDraftSelections.compactMap(\.nativeUserID).filter { !$0.isEmpty }
+        guard let api, !members.isEmpty, !isCreatingGroup else { return }
+        isCreatingGroup = true
+        groupCreateErrorMessage = nil
+        Task {
+            defer { isCreatingGroup = false }
+            do {
+                _ = try await api.createGroup(name: "", members: members)
+                groupDraftSelections = []
+                showNewChatSheet = false
+            } catch {
+                groupCreateErrorMessage = error.localizedDescription
+            }
+        }
+    }
     func loadThreadParticipants() {
         if let id = selectedThreadID, !isThreadParticipantsLoading { loadZaloThreadParticipants(threadID: id) }
     }
@@ -78,48 +103,416 @@ extension ZaloStore {
             threadParticipants[i].nickname = nickname
         }
     }
-    func addThreadParticipant(_ contactID: String) {}
-    func removeThreadParticipant(_ contactID: String) {}
-    func renameActiveThread(_ name: String) {}
-    func searchThreadParticipantsToAdd(_ query: String) {}
-    func updateThreadParticipantAdmin(_ contactID: String, isAdmin: Bool) {}
+    func addThreadParticipant(_ contactID: String) {
+        guard let api, let threadID = selectedThreadID else { return }
+        Task {
+            try? await api.manageGroupMembers(groupID: threadID, action: "add", members: [contactID])
+            loadZaloThreadParticipants(threadID: threadID)
+        }
+    }
+    func removeThreadParticipant(_ contactID: String) {
+        guard let api, let threadID = selectedThreadID else { return }
+        Task {
+            try? await api.manageGroupMembers(groupID: threadID, action: "remove", members: [contactID])
+            loadZaloThreadParticipants(threadID: threadID)
+        }
+    }
+    func renameActiveThread(_ name: String) {
+        guard let api, let threadID = selectedThreadID, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        Task { try? await api.renameGroup(groupID: threadID, name: name) }
+    }
+    func searchThreadParticipantsToAdd(_ query: String) {
+        participantSearchQuery = query
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2, let api else {
+            participantSearchResults = []
+            return
+        }
+        let current = generation
+        Task {
+            do {
+                try await Task.sleep(for: .milliseconds(250))
+                let users = try await api.search(trimmed)
+                guard generation == current, participantSearchQuery == query else { return }
+                let existing = Set(threadParticipants.map(\.contactID))
+                participantSearchResults = users.enumerated().compactMap { idx, user in
+                    guard !existing.contains(user.userID) else { return nil }
+                    return RemoteSearchResult(index: idx, title: user.title, avatarURL: user.avatarURL, nativeUserID: user.userID)
+                }
+            } catch {
+                if generation == current { participantSearchResults = [] }
+            }
+        }
+    }
+    func updateThreadParticipantAdmin(_ contactID: String, isAdmin: Bool) {
+        guard let api, let threadID = selectedThreadID else { return }
+        let action = isAdmin ? "add_deputy" : "remove_deputy"
+        Task {
+            try? await api.manageGroupMembers(groupID: threadID, action: action, members: [contactID])
+            loadZaloThreadParticipants(threadID: threadID)
+        }
+    }
     func closeReactionDetails() { inspectingReactionsForMessage = nil; reactionDetails = [] }
-    func openReactionDetails(for message: Message) {}
-    func react(to message: Message, emoji: String) {}
+    func openReactionDetails(for message: Message) {
+        guard !message.reactions.isEmpty else { return }
+        inspectingReactionsForMessage = message
+        let selfID = api?.client.accountID ?? ""
+        var details: [MessageReactionDetail] = []
+        for reaction in message.reactions {
+            let actors = reaction.actorIDs.isEmpty ? [""] : reaction.actorIDs
+            for actorID in actors {
+                let isSelf = !selfID.isEmpty && (actorID == selfID || actorID == "0")
+                let participant = threadParticipants.first { $0.contactID == actorID }
+                let peerThread = actorID.isEmpty ? nil : threads.first { $0.id == "u-\(actorID)" }
+                let name: String = if isSelf {
+                    profile?.name ?? "You"
+                } else if let pName = participant?.displayName, !pName.isEmpty {
+                    pName
+                } else if let tTitle = peerThread?.title, !tTitle.isEmpty {
+                    tTitle
+                } else if !actorID.isEmpty {
+                    actorID
+                } else {
+                    "Zalo user"
+                }
+                let avatar = isSelf ? profile?.avatarURL : (participant?.avatarURL ?? peerThread?.avatarURL)
+                details.append(MessageReactionDetail(
+                    id: "\(message.id)#\(reaction.emoji)#\(actorID)#\(details.count)",
+                    reactorName: name,
+                    avatarURL: avatar,
+                    emoji: reaction.emoji,
+                    canRemove: isSelf
+                ))
+            }
+        }
+        reactionDetails = details
+    }
+    func react(to message: Message, emoji: String) {
+        guard !message.isOptimistic, let api, let threadID = selectedThreadID else { return }
+        let selfID = api.client.accountID ?? ""
+        let payloadEmoji = ReactionToggle.sendEmoji(tapped: emoji, on: message, selfID: selfID)
+        let previousMessages = messageCache[threadID]
+        if var list = previousMessages, let idx = list.firstIndex(where: { $0.id == message.id }) {
+            let updatedReactions = Self.optimisticallyToggledReactions(
+                list[idx].reactions,
+                emoji: payloadEmoji,
+                selfID: selfID
+            )
+            let old = list[idx]
+            list[idx] = Message(
+                id: old.id, senderName: old.senderName, senderID: old.senderID,
+                isOutgoing: old.isOutgoing, text: old.text, timestampText: old.timestampText,
+                timestampMs: old.timestampMs, sectionTimestamp: old.sectionTimestamp,
+                attachments: old.attachments, reactions: updatedReactions,
+                replyTo: old.replyTo, deliveryStatus: old.deliveryStatus,
+                isOptimistic: old.isOptimistic, poll: old.poll, mentions: old.mentions
+            )
+            messageCache[threadID] = list
+        }
+        let current = generation
+        Task {
+            do {
+                try await api.react(thread: threadID, messageID: message.id, emoji: payloadEmoji)
+                guard generation == current else { return }
+                await loadMessages(threadID, refresh: true)
+            } catch {
+                guard generation == current else { return }
+                if let previousMessages {
+                    messageCache[threadID] = previousMessages
+                }
+                fileSendErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private static func optimisticallyToggledReactions(_ current: [MessageReaction], emoji: String, selfID: String) -> [MessageReaction] {
+        var result: [MessageReaction] = []
+        for r in current {
+            let remaining = r.actorIDs.filter { $0 != selfID && $0 != "0" }
+            let newCount = r.count - (r.actorIDs.count - remaining.count)
+            if newCount > 0 {
+                result.append(MessageReaction(emoji: r.emoji, count: newCount, actorIDs: remaining))
+            }
+        }
+        if !emoji.isEmpty {
+            if let idx = result.firstIndex(where: { ReactionSummary.normalizeEmoji($0.emoji) == ReactionSummary.normalizeEmoji(emoji) }) {
+                let existing = result[idx]
+                result[idx] = MessageReaction(emoji: existing.emoji, count: existing.count + 1, actorIDs: existing.actorIDs + [selfID])
+            } else {
+                result.append(MessageReaction(emoji: emoji, count: 1, actorIDs: [selfID]))
+            }
+        }
+        return result
+    }
     func startEditingMessage(_ message: Message) {}
     func startReply(to message: Message) {
-        guard !message.text.isEmpty, message.attachments.isEmpty else { return }
         editingMessageID = nil
         replyingToMessage = message
         composerFocusTrigger += 1
     }
-    func unsendMessage(_ message: Message) {}
-    func sendQuickReaction() {}
-    func addPastedImages(_ images: [PastedChatImage]) { fileSendErrorMessage = ZaloError.unsupported.localizedDescription }
-    func removePastedImage(_ id: UUID) {}
-    func sendFile(at url: URL) { fileSendErrorMessage = ZaloError.unsupported.localizedDescription }
-    func sendFile(data: Data, filename: String, mimeType: String) { fileSendErrorMessage = ZaloError.unsupported.localizedDescription }
+    func unsendMessage(_ message: Message) {
+        guard let api, let threadID = selectedThreadID else { return }
+        Task { try? await api.unsend(thread: threadID, messageID: message.id) }
+    }
+    func deleteMessageForMe(_ message: Message) {
+        guard let api, let threadID = selectedThreadID else { return }
+        let current = generation
+        Task {
+            try? await api.deleteForMe(thread: threadID, messageID: message.id)
+            if generation == current { await loadMessages(threadID, refresh: true) }
+        }
+    }
+    func setThreadUnread(_ threadID: String, unread: Bool) {
+        guard let api else { return }
+        let current = generation
+        Task {
+            try? await api.setThreadUnread(threadID: threadID, unread: unread)
+            if generation == current { await refreshInbox() }
+        }
+    }
+    func deleteConversation(_ threadID: String) {
+        guard let api else { return }
+        let current = generation
+        Task {
+            try? await api.deleteThread(threadID: threadID)
+            if generation == current {
+                if selectedThreadID == threadID { selectedThreadID = nil }
+                await refreshInbox()
+            }
+        }
+    }
+    func sendQuickReaction() {
+        guard let api, let threadID = selectedThreadID else { return }
+        Task { _ = try? await api.send("👍", thread: threadID, requestID: UUID().uuidString) }
+    }
+    func addPastedImages(_ images: [PastedChatImage]) {
+        guard !images.isEmpty, !isSendingPastedImages, editingMessageID == nil, let tid = selectedThreadID else { return }
+        let maxBytes = 50 * 1024 * 1024
+        if images.contains(where: { $0.data.count > maxBytes }) {
+            fileSendErrorMessage = "An image exceeds the 50 MB limit."
+            return
+        }
+        var current = pastedImagesByThread[tid] ?? []
+        current.append(contentsOf: images)
+        pastedImagesByThread[tid] = current
+    }
+    func removePastedImage(_ id: UUID) {
+        guard !isSendingPastedImages, let tid = selectedThreadID else { return }
+        pastedImagesByThread[tid]?.removeAll { $0.id == id }
+        if pastedImagesByThread[tid]?.isEmpty == true {
+            pastedImagesByThread.removeValue(forKey: tid)
+        }
+    }
+    func sendFile(at url: URL) {
+        guard let api, let threadID = selectedThreadID, !isSendingFile else { return }
+        isSendingFile = true
+        fileSendErrorMessage = nil
+        let current = generation
+        Task {
+            defer { if generation == current { isSendingFile = false } }
+            let didAccess = url.startAccessingSecurityScopedResource()
+            defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+            let ext = url.pathExtension.isEmpty ? "jpg" : url.pathExtension
+            let stagedURL = FileManager.default.temporaryDirectory.appendingPathComponent("zalo-upload-\(UUID().uuidString).\(ext)")
+            do {
+                try FileManager.default.copyItem(at: url, to: stagedURL)
+                defer { try? FileManager.default.removeItem(at: stagedURL) }
+                _ = try await api.sendPhoto(thread: threadID, filePath: stagedURL.path, caption: "")
+                guard generation == current else { return }
+                await loadMessages(threadID, refresh: true)
+                await refreshInbox()
+                outgoingSendThreadID = threadID; outgoingSendRevision += 1
+            } catch {
+                guard generation == current else { return }
+                fileSendErrorMessage = error.localizedDescription
+            }
+        }
+    }
+    func sendFile(data: Data, filename: String, mimeType: String) {
+        guard let api, let threadID = selectedThreadID, !isSendingFile else { return }
+        let maxBytes = 50 * 1024 * 1024
+        guard data.count <= maxBytes else {
+            fileSendErrorMessage = "An image exceeds the 50 MB limit."
+            return
+        }
+        isSendingFile = true
+        fileSendErrorMessage = nil
+        let current = generation
+        Task {
+            defer { if generation == current { isSendingFile = false } }
+            let ext = (filename as NSString).pathExtension.isEmpty ? "jpg" : (filename as NSString).pathExtension
+            let stagedURL = FileManager.default.temporaryDirectory.appendingPathComponent("zalo-upload-\(UUID().uuidString).\(ext)")
+            do {
+                try data.write(to: stagedURL)
+                defer { try? FileManager.default.removeItem(at: stagedURL) }
+                _ = try await api.sendPhoto(thread: threadID, filePath: stagedURL.path, caption: "")
+                guard generation == current else { return }
+                await loadMessages(threadID, refresh: true)
+                await refreshInbox()
+                outgoingSendThreadID = threadID; outgoingSendRevision += 1
+            } catch {
+                guard generation == current else { return }
+                fileSendErrorMessage = error.localizedDescription
+            }
+        }
+    }
     func cancelEditing() { editingMessageID = nil }
     func cancelReply() { replyingToMessage = nil }
     func dismissE2EEPinChallenge() {}
     func openRestoreMessagesSheet() {}
-    func deleteFailedMessage(_ message: Message) {}
-    func retryFailedMessage(_ message: Message) {}
-    func jumpToLatest() {}
+    func deleteFailedMessage(_ message: Message) {
+        guard let api else { return }
+        let current = generation
+        Task {
+            try? await api.resolve(message.id, delivered: false)
+            if generation == current { await refreshOutbox() }
+        }
+    }
+    func retryFailedMessage(_ message: Message) {
+        guard let api, let threadID = selectedThreadID else { return }
+        let current = generation
+        Task {
+            do {
+                _ = try await api.send(message.text, thread: threadID, requestID: UUID().uuidString)
+                try? await api.resolve(message.id, delivered: true)
+                guard generation == current else { return }
+                await refreshOutbox()
+                await loadMessages(threadID, refresh: true)
+            } catch {
+                if generation == current { fileSendErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+    func jumpToLatest() {
+        guard let threadID = selectedThreadID else { return }
+        Task { await loadMessages(threadID, refresh: true) }
+    }
     func refreshProfileAvatar() {}
-    func forwardMessage(_ messageID: String, to threadID: String, requestID: String) async -> String { "failed" }
-    func forwardTargets(for messageID: String, query: String) async throws -> [ForwardTarget] { [] }
-    func submitPoll(question: String, options: [String]) {}
-    func voteOnPoll(_ message: Message, option: PollOptionContent) {}
-    func fetchStickerPack(_ id: String) async throws -> [PackSticker] { [] }
-    func fetchStickerPacks() async throws -> [StickerPack] { [] }
-    func searchPackStickers(_ query: String) async throws -> StickerSearchResult { StickerSearchResult(items: [], partial: false) }
+    func forwardMessage(_ messageID: String, to threadID: String, requestID: String) async -> String {
+        guard let api, let fromThread = selectedThreadID else { return "failed" }
+        do {
+            let ok = try await api.forward(fromThread: fromThread, messageID: messageID, toThreads: [threadID])
+            return ok > 0 ? "sent" : "failed"
+        } catch {
+            return "failed"
+        }
+    }
+    func forwardTargets(for messageID: String, query: String) async throws -> [ForwardTarget] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return threads.filter { q.isEmpty || $0.title.localizedCaseInsensitiveContains(q) }.map {
+            ForwardTarget(threadID: $0.id, title: $0.title, snippet: $0.snippet, avatarURL: $0.avatarURL)
+        }
+    }
+    func submitPoll(question: String, options: [String]) {
+        guard let api, let threadID = selectedThreadID, !isPollSending else { return }
+        isPollSending = true
+        pollSendErrorMessage = nil
+        Task {
+            defer { isPollSending = false }
+            do {
+                try await api.createPoll(groupID: threadID, question: question, options: options)
+            } catch {
+                pollSendErrorMessage = error.localizedDescription
+            }
+        }
+    }
+    func voteOnPoll(_ message: Message, option: PollOptionContent) {
+        guard let api, let threadID = selectedThreadID, let poll = message.poll else { return }
+        let current = generation
+        Task {
+            do {
+                try await api.votePoll(pollID: Int(poll.pollID), optionIDs: [Int(option.id)])
+                guard generation == current else { return }
+                await loadMessages(threadID, refresh: true)
+            } catch {
+                if generation == current { pollSendErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+    func fetchStickerPack(_ id: String) async throws -> [PackSticker] {
+        guard let api else { return [] }
+        return try await api.stickerPack(id)
+    }
+    func fetchStickerPacks() async throws -> [StickerPack] {
+        guard let api else { return [] }
+        return try await api.stickerPacks()
+    }
+    func searchPackStickers(_ query: String) async throws -> StickerSearchResult {
+        guard let api else { return StickerSearchResult(items: [], partial: false) }
+        return try await api.searchStickers(query)
+    }
     func isGiphyEnabled() async -> Bool { false }
     func loadGifCatalog(force: Bool) {}
-    func loadStickerCatalog(force: Bool) {}
+    func loadStickerCatalog(force: Bool) {
+        guard let api else { return }
+        if !force, !stickerCatalog.isEmpty { return }
+        let current = generation
+        Task {
+            guard let items = try? await api.recentStickers(), generation == current else { return }
+            stickerCatalog = items
+        }
+    }
     func searchGiphy(_ query: String) async throws -> [RemoteGIF] { [] }
     func sendGif(_ item: RecentGIF) {}
     func sendGiphy(_ item: RemoteGIF) {}
-    func sendPackSticker(_ item: PackSticker) {}
-    func sendSticker(_ item: StickerItem) {}
+    func sendPackSticker(_ item: PackSticker) {
+        guard let api, let threadID = selectedThreadID, !isSendingPickerMedia,
+              let stickerID = Int(item.stickerID) else { return }
+        isSendingPickerMedia = true
+        fileSendErrorMessage = nil
+        let current = generation
+        Task {
+            defer { if generation == current { isSendingPickerMedia = false } }
+            do {
+                _ = try await api.sendSticker(
+                    thread: threadID,
+                    id: stickerID,
+                    cateID: item.cateID ?? (Int(item.packID) ?? 0),
+                    type: item.stickerType ?? 7,
+                    url: item.url,
+                    spriteURL: item.spriteURL,
+                    totalFrames: item.totalFrames,
+                    frameDurationMs: item.frameDurationMs
+                )
+                guard generation == current else { return }
+                loadStickerCatalog(force: true)
+                await loadMessages(threadID, refresh: true)
+                await refreshInbox()
+                outgoingSendThreadID = threadID; outgoingSendRevision += 1
+            } catch {
+                guard generation == current else { return }
+                fileSendErrorMessage = error.localizedDescription
+            }
+        }
+    }
+    func sendSticker(_ item: StickerItem) {
+        guard let api, let threadID = selectedThreadID, !isSendingPickerMedia,
+              let stickerID = Int(item.stickerID) else { return }
+        isSendingPickerMedia = true
+        fileSendErrorMessage = nil
+        let current = generation
+        Task {
+            defer { if generation == current { isSendingPickerMedia = false } }
+            do {
+                _ = try await api.sendSticker(
+                    thread: threadID,
+                    id: stickerID,
+                    cateID: item.cateID ?? 0,
+                    type: item.stickerType ?? 7,
+                    url: item.url,
+                    spriteURL: item.spriteURL,
+                    totalFrames: item.totalFrames,
+                    frameDurationMs: item.frameDurationMs
+                )
+                guard generation == current else { return }
+                loadStickerCatalog(force: true)
+                await loadMessages(threadID, refresh: true)
+                await refreshInbox()
+                outgoingSendThreadID = threadID; outgoingSendRevision += 1
+            } catch {
+                guard generation == current else { return }
+                fileSendErrorMessage = error.localizedDescription
+            }
+        }
+    }
 }

@@ -34,6 +34,7 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
     public let timestampText: String
     public let avatarURL: String?
     public let avatarMembers: [ConversationAvatarMember]?
+    public let memberCount: Int?
     public let isUnread: Bool
     public let isActive: Bool
     public let isE2EE: Bool
@@ -46,6 +47,8 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
     public let participantIDs: [String]
     public let folder: String?
     public let dataSource: String?
+    public let lastMessageOutgoing: Bool
+    public let lastSenderName: String?
 
     public init(
         id: String,
@@ -55,6 +58,7 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
         timestampText: String,
         avatarURL: String? = nil,
         avatarMembers: [ConversationAvatarMember]? = nil,
+        memberCount: Int? = nil,
         isUnread: Bool = false,
         isActive: Bool = false,
         isE2EE: Bool = false,
@@ -66,7 +70,9 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
         muteExpireTimeMs: Int64? = nil,
         participantIDs: [String] = [],
         folder: String? = nil,
-        dataSource: String? = nil
+        dataSource: String? = nil,
+        lastMessageOutgoing: Bool = false,
+        lastSenderName: String? = nil
     ) {
         self.id = id
         self.href = href
@@ -75,6 +81,7 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
         self.timestampText = timestampText
         self.avatarURL = avatarURL
         self.avatarMembers = avatarMembers
+        self.memberCount = memberCount
         self.isUnread = isUnread
         self.isActive = isActive
         self.isE2EE = isE2EE
@@ -87,11 +94,14 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
         self.participantIDs = participantIDs
         self.folder = folder
         self.dataSource = dataSource
+        self.lastMessageOutgoing = lastMessageOutgoing
+        self.lastSenderName = lastSenderName
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, href, title, snippet, timestampText, avatarURL, avatarMembers, isUnread, isActive, isE2EE, isMuted, customEmoji, customEmojiImageURL
+        case id, href, title, snippet, timestampText, avatarURL, avatarMembers, memberCount, isUnread, isActive, isE2EE, isMuted, customEmoji, customEmojiImageURL
         case lastActivityTimestampMs, unreadCount, muteExpireTimeMs, participantIDs, folder, dataSource
+        case lastMessageOutgoing, lastSenderName
     }
 
     public init(from decoder: Decoder) throws {
@@ -103,6 +113,7 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
         timestampText = try c.decodeIfPresent(String.self, forKey: .timestampText) ?? ""
         avatarURL = try c.decodeIfPresent(String.self, forKey: .avatarURL)
         avatarMembers = try c.decodeIfPresent([ConversationAvatarMember].self, forKey: .avatarMembers)
+        memberCount = try c.decodeIfPresent(Int.self, forKey: .memberCount)
         isUnread = try c.decodeIfPresent(Bool.self, forKey: .isUnread) ?? false
         isActive = try c.decodeIfPresent(Bool.self, forKey: .isActive) ?? false
         isE2EE = try c.decodeIfPresent(Bool.self, forKey: .isE2EE) ?? false
@@ -115,6 +126,26 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
         participantIDs = try c.decodeIfPresent([String].self, forKey: .participantIDs) ?? []
         folder = try c.decodeIfPresent(String.self, forKey: .folder)
         dataSource = try c.decodeIfPresent(String.self, forKey: .dataSource)
+        lastMessageOutgoing = try c.decodeIfPresent(Bool.self, forKey: .lastMessageOutgoing) ?? false
+        lastSenderName = try c.decodeIfPresent(String.self, forKey: .lastSenderName)
+    }
+
+    public func formattedSnippet(youLabel: String, fallback: String) -> String {
+        let trimmed = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return fallback }
+        if lastMessageOutgoing {
+            if trimmed.hasPrefix("Bạn: ") || trimmed.hasPrefix("You: ") || trimmed.hasPrefix("\(youLabel): ") {
+                return trimmed
+            }
+            return "\(youLabel): \(trimmed)"
+        }
+        if let sender = lastSenderName?.trimmingCharacters(in: .whitespacesAndNewlines), !sender.isEmpty {
+            if trimmed.hasPrefix("\(sender): ") {
+                return trimmed
+            }
+            return "\(sender): \(trimmed)"
+        }
+        return trimmed
     }
 }
 

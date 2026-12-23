@@ -632,6 +632,20 @@ extension MessengerStore {
     }
 
     func jumpToLatest() {
+        if let threadID = selectedThreadID,
+           isViewingSearchSliceByThread[threadID] == true,
+           let socketPath = nativeBackendSocketPath {
+            isViewingSearchSliceByThread[threadID] = false
+            isJumpingToMessage = true
+            Task { [weak self] in
+                defer {
+                    self?.isJumpingToMessage = false
+                    self?.latestRevision &+= 1
+                }
+                try? await self?.loadNativeMessages(threadID: threadID, socketPath: socketPath)
+            }
+            return
+        }
         latestRevision &+= 1
     }
 

@@ -151,8 +151,8 @@ extension MessengerStore {
         return MessageReconciler.reconcileMessages(existing: existing, incoming: merged)
     }
 
-    func loadNativeMessages(threadID: String, socketPath: String, before: Int64? = nil, beforeMessageID: String? = nil, fetchRemote: Bool = false) async throws {
-        if before == nil, (messagesByThread[threadID] ?? []).isEmpty {
+    func loadNativeMessages(threadID: String, socketPath: String, before: Int64? = nil, beforeMessageID: String? = nil, around: Int64? = nil, aroundMessageID: String? = nil, fetchRemote: Bool = false) async throws {
+        if before == nil, around == nil, (messagesByThread[threadID] ?? []).isEmpty {
             threadLoadState = .loading(threadID: threadID)
         }
         defer {
@@ -165,11 +165,13 @@ extension MessengerStore {
                 threadID: threadID,
                 before: before,
                 beforeMessageID: beforeMessageID,
-                limit: before == nil ? 50 : MessageHistoryPage.size,
+                around: around,
+                aroundMessageID: aroundMessageID,
+                limit: (before == nil && around == nil) ? 50 : MessageHistoryPage.size,
                 fetchRemote: fetchRemote
             )
             guard selectedThreadID == threadID else { return }
-            if before == nil,
+            if before == nil, around == nil,
                page.messages.isEmpty,
                page.connectionStatus == "connected",
                page.historyState != "exhausted",
@@ -265,17 +267,29 @@ extension MessengerStore {
                 }
                 // Cursor order is already authoritative. Keep mapping, seam normalization,
                 // and O(n) overlap filter off MainActor so large histories never stall UI.
-                let combined = before == nil
-                    ? Self.mergeLatestPage(fetched, with: existing)
-                    : MessageSectionSeam.prepend(fetched, to: existing)
+                let combined: [Message]
+                if around != nil {
+                    combined = fetched
+                } else if before == nil {
+                    combined = Self.mergeLatestPage(fetched, with: existing)
+                } else {
+                    combined = MessageSectionSeam.prepend(fetched, to: existing)
+                }
                 return (fetched, combined, detailsMap)
             }.value
             guard selectedThreadID == threadID, nativeBackendSocketPath == socketPath else { return }
             // A send may have settled while the detached page mapper was running.
             let current = messagesByThread[threadID] ?? []
-            let combined = groupingGenerationByThread[threadID] == initialGeneration ? mergedPage : (before == nil
-                ? Self.mergeLatestPage(fetched, with: current)
-                : MessageSectionSeam.prepend(fetched, to: current))
+            let combined: [Message]
+            if groupingGenerationByThread[threadID] == initialGeneration {
+                combined = mergedPage
+            } else if around != nil {
+                combined = fetched
+            } else if before == nil {
+                combined = Self.mergeLatestPage(fetched, with: current)
+            } else {
+                combined = MessageSectionSeam.prepend(fetched, to: current)
+            }
             for (messageID, details) in reactionDetailsMap {
                 reactionDetailsByMessageID[messageID] = details
             }
@@ -285,11 +299,16 @@ extension MessengerStore {
         }
         hasMoreCachedHistory = page.hasMoreCached
         historyHasMoreBefore = page.hasMoreBefore
-        if before == nil, activeHeader?.threadId == threadID, let emoji = page.threadEmoji {
+        if around != nil {
+            isViewingSearchSliceByThread[threadID] = (page.hasMoreAfter == true)
+        } else if before == nil {
+            isViewingSearchSliceByThread[threadID] = false
+        }
+        if before == nil, around == nil, activeHeader?.threadId == threadID, let emoji = page.threadEmoji {
             activeHeader?.customEmoji = emoji.customEmoji.isEmpty ? nil : emoji.customEmoji
             activeHeader?.customEmojiImageURL = emoji.customEmojiImageURL.isEmpty ? nil : emoji.customEmojiImageURL
         }
-        if before == nil, activeHeader?.threadId == threadID, activeHeader?.theme != page.theme {
+        if before == nil, around == nil, activeHeader?.threadId == threadID, activeHeader?.theme != page.theme {
             activeHeader?.theme = page.theme
         }
         historyAvailability = page.historyState
@@ -297,7 +316,7 @@ extension MessengerStore {
         let timestampIndex = messageTimestampsByThread[threadID] ?? MessageTimestampIndex()
         for row in page.messages { timestampIndex.values[row.id] = row.timestamp }
         messageTimestampsByThread[threadID] = timestampIndex
-        if before != nil,
+        if before != nil, around == nil,
            let existing = messagesByThread[threadID],
            combined.count == fetched.count + existing.count,
            let existingFirst = existing.first,
@@ -468,5 +487,61 @@ extension MessengerStore {
             if historyRequest == requestID && !Task.isCancelled { historyLoadNeedsRetry = true }
             return false
         }
+    }
+
+    func setReadVisibility(threadID: String?, messageID: String?, timestamp: Int64) {
+        guard let threadID, let messageID,
+              threadID == selectedThreadID,
+              activeThread?.isUnread == true,
+              lastAutoReadMessageIDByThread[threadID] != messageID,
+              let socketPath = nativeBackendSocketPath else { return }
+        lastAutoReadMessageIDByThread[threadID] = messageID
+        Task {
+            _ = try? await BackendAPIClient(socketPath: socketPath).markThreadRead(threadID: threadID)
+        }
+    }
+
+    func loadMessagesAround(threadID: String, messageID: String, timestampMs: Int64) async -> Bool {
+        guard !Task.isCancelled, selectedThreadID == threadID,
+              let socketPath = nativeBackendSocketPath else { return false }
+        isJumpingToMessage = true
+        defer { isJumpingToMessage = false }
+        do {
+            try await loadNativeMessages(
+                threadID: threadID,
+                socketPath: socketPath,
+                around: timestampMs,
+                aroundMessageID: messageID
+            )
+            return activeMessages.contains(where: { $0.id == messageID })
+        } catch {
+            return false
+        }
+    }
+
+    func searchMessagesInThread(threadID: String, query: String) async -> [InThreadMessageMatch] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        if let socketPath = nativeBackendSocketPath {
+            do {
+                return try await BackendAPIClient(socketPath: socketPath)
+                    .searchMessagesInThread(threadID: threadID, query: trimmed)
+            } catch {
+                // Fall back to loaded messages if the backend request fails.
+            }
+        }
+        return (messagesByThread[threadID] ?? []).reversed()
+            .filter { !$0.text.isEmpty && $0.text.localizedStandardContains(trimmed) }
+            .map {
+                InThreadMessageMatch(
+                    id: $0.id,
+                    threadID: threadID,
+                    senderID: $0.senderID ?? "",
+                    senderName: $0.senderName,
+                    body: $0.text,
+                    timestamp: $0.timestampMs ?? 0,
+                    outgoing: $0.isOutgoing
+                )
+            }
     }
 }

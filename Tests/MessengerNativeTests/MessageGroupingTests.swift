@@ -3,7 +3,7 @@ import XCTest
 
 final class MessageGroupingTests: XCTestCase {
     func testSentRowsGroupUntilPendingOrFailedStatus() {
-        let rows = ["sent", "Sent", "sent", "sending", "failed", "sent"].enumerated().map { index, status in
+        let rows = ["sent", "Sent", "delivered", "sending", "failed", "delivered"].enumerated().map { index, status in
             ChatMessage(id: String(index), senderName: "Me", isOutgoing: true, text: "Hello", deliveryStatus: status)
         }
         XCTAssertEqual(MessageGrouping.compute(for: Array(rows.prefix(3))).map(\.position), [.top, .middle, .bottom])

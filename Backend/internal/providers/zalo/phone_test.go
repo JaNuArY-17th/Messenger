@@ -45,6 +45,21 @@ func TestPhoneEventsRequireMatchingRequest(t *testing.T) {
 	if s.phoneResult.State != "declined" || s.phone != nil || ctx.Err() == nil {
 		t.Fatal("decline did not cancel")
 	}
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	job2 := &phoneSync{ctx: ctx2, cancel: cancel2, account: "42", public: "test-key-2"}
+	s.phone = job2
+	s.phoneResult = phoneStatus{State: "transferring"}
+	s.handlePhoneEvent("42", listener.SyncEvent{Action: "transfer_error", Data: json.RawMessage(`{"public_key":"test-key-2","error_code":102}`)})
+	if s.phoneResult.State != "failed" || s.phoneResult.Detail != "transfer_error:error_code=102" {
+		t.Fatalf("expected transfer_error:error_code=102 detail, got %+v", s.phoneResult)
+	}
+
+	s.handlePhoneEvent("42", listener.SyncEvent{Action: "transfer_after_login", Data: json.RawMessage(`{"temp_key":"tk-xyz"}`)})
+	if s.mobileTempKey != "tk-xyz" {
+		t.Fatalf("expected mobileTempKey tk-xyz, got %q", s.mobileTempKey)
+	}
 }
 
 func TestDecryptZDBChunksAndHeader(t *testing.T) {
@@ -110,5 +125,40 @@ func TestImportPhoneThreadAndDeduplicate(t *testing.T) {
 	var outgoing bool
 	if err = s.db.QueryRow("SELECT outgoing FROM zalo_messages WHERE account='42' AND thread='u-123' AND id='1'").Scan(&outgoing); err != nil || !outgoing {
 		t.Fatalf("outgoing=%v %v", outgoing, err)
+	}
+}
+
+func TestPhoneBackupFallbackMapsUnseenThread(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "3_100_999.db")
+	db, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE messages(msgId TEXT, uidFrom TEXT, idTo TEXT, ts INTEGER, content TEXT);
+	INSERT INTO messages VALUES('m1','888','42',1700000000000,'stranger chat');`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, ok := inferThreadKeyFromBackupDB(context.Background(), dbPath, "42", "3_100_999.db")
+	if !ok || key != "u-888" {
+		t.Fatalf("expected inferred u-888, got %q ok=%v", key, ok)
+	}
+
+	grpPath := filepath.Join(dir, "4_100_777.db")
+	gdb, err := sql.Open("sqlite3", grpPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = gdb.Exec(`CREATE TABLE messages(msgId TEXT, uidFrom TEXT, idTo TEXT, ts INTEGER, content TEXT);
+	INSERT INTO messages VALUES('m2','42','g555',1700000000000,'group chat');`)
+	gdb.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gkey, gok := inferThreadKeyFromBackupDB(context.Background(), grpPath, "42", "4_100_777.db")
+	if !gok || gkey != "g-555" {
+		t.Fatalf("expected inferred g-555, got %q ok=%v", gkey, gok)
 	}
 }

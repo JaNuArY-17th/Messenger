@@ -197,6 +197,7 @@ func (s *state) activate(ctx context.Context, client zcago.API, raw []byte) erro
 	go s.listen(sessionCtx, client, account)
 	go s.syncContacts(sessionCtx, client, account)
 	go s.syncGroupCloud(sessionCtx, client, account, cloudWake)
+	go s.runScheduler(sessionCtx, account)
 	return nil
 }
 

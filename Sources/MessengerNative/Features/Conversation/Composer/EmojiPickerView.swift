@@ -1,3 +1,4 @@
+import CoreText
 import SwiftUI
 
 struct EmojiCatalogEntry: Identifiable, Hashable, Sendable {
@@ -25,6 +26,31 @@ enum EmojiCatalog {
     private static let skinToneScalarSet = Set(skinToneScalars)
     private static let categorySet = Set(categories)
 
+    static func isRenderable(_ emoji: String, font: CTFont? = nil) -> Bool {
+        if MetaEmojiStore.shared.hasImage(for: emoji) {
+            return true
+        }
+        let emojiFont = font ?? CTFontCreateWithName("AppleColorEmoji" as CFString, 20, nil)
+        let attr = NSAttributedString(string: emoji, attributes: [.font: emojiFont])
+        let line = CTLineCreateWithAttributedString(attr)
+        guard let runs = CTLineGetGlyphRuns(line) as? [CTRun], !runs.isEmpty else {
+            return false
+        }
+        for run in runs {
+            let attrs = CTRunGetAttributes(run) as NSDictionary
+            guard let runFontObj = attrs[kCTFontAttributeName as String] else { return false }
+            let runFont = runFontObj as! CTFont
+            let fontName = CTFontCopyPostScriptName(runFont) as String
+            let count = CTRunGetGlyphCount(run)
+            var glyphs = [CGGlyph](repeating: 0, count: count)
+            CTRunGetGlyphs(run, CFRangeMake(0, count), &glyphs)
+            if fontName != "AppleColorEmoji" || glyphs.contains(0) {
+                return false
+            }
+        }
+        return true
+    }
+
     static func containsSkinTone(_ emoji: String) -> Bool {
         emoji.unicodeScalars.contains { skinToneScalarSet.contains($0.value) }
     }
@@ -34,6 +60,7 @@ enum EmojiCatalog {
     }
 
     static func parseGroupedEntries(from text: String) -> [String: [EmojiCatalogEntry]] {
+        let appleEmojiFont = CTFontCreateWithName("AppleColorEmoji" as CFString, 20, nil)
         var category = ""
         var baseGrouped: [String: [EmojiCatalogEntry]] = [:]
         var keyToBaseEmoji: [[UInt32]: String] = [:]
@@ -55,7 +82,7 @@ enum EmojiCatalog {
             guard let spaceIdx = detail.firstIndex(where: \.isWhitespace) else { continue }
             let emoji = String(detail[..<spaceIdx])
             let name = String(detail[spaceIdx...].drop(while: \.isWhitespace))
-            guard !emoji.isEmpty, !name.isEmpty else { continue }
+            guard !emoji.isEmpty, !name.isEmpty, isRenderable(emoji, font: appleEmojiFont) else { continue }
 
             let tones = codepoints.filter { skinToneScalarSet.contains($0) }
             if tones.isEmpty {

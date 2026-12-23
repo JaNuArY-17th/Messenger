@@ -115,17 +115,22 @@ extension MessengerStore {
         pastedBatchTasks[key] = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.pastedBatchTasks[key] = nil }
-            for (index, image) in images.enumerated() {
+            for image in images {
                 let optimisticID = "opt_paste_" + image.id.uuidString
                 guard !Task.isCancelled, BackendProcess.shared.activeAccountID == account else { return }
                 let path = staging.appendingPathComponent(UUID().uuidString + "-" + image.filename)
                 do {
                     try await Task.detached { try image.data.write(to: path, options: .atomic) }.value
                 } catch {
-                    self.removeOptimisticPaste(optimisticID, threadID: tid)
-                    self.restorePastedImages(Array(images[index...]), key: key, firstState: .ready)
+                    self.markMessageAsFailed(id: optimisticID, in: tid)
+                    self.failedMediaPayloadsByMessageID["failed_\(optimisticID)"] = .data(
+                        data: image.data,
+                        filename: image.filename,
+                        mimeType: image.mimeType,
+                        threadID: tid
+                    )
                     self.fileSendErrorMessage = error.localizedDescription
-                    return
+                    continue
                 }
                 defer { try? FileManager.default.removeItem(at: path) }
                 guard !Task.isCancelled, BackendProcess.shared.activeAccountID == account else { return }
@@ -138,42 +143,51 @@ extension MessengerStore {
                         throw BackendAPIError.fileSendUncertain
                     }
                     if result.state == "failed" {
-                        self.removeOptimisticPaste(optimisticID, threadID: tid)
-                        self.restorePastedImages(Array(images[index...]), key: key, firstState: .ready)
+                        self.markMessageAsFailed(id: optimisticID, in: tid)
+                        self.failedMediaPayloadsByMessageID["failed_\(optimisticID)"] = .data(
+                            data: image.data,
+                            filename: image.filename,
+                            mimeType: image.mimeType,
+                            threadID: tid
+                        )
                         self.fileSendErrorMessage = self.l10n.text("Gửi ảnh thất bại.", "Image send failed.")
-                        return
+                        continue
                     }
                     guard result.state == "sent" else {
                         throw BackendAPIError.fileSendUncertain
                     }
-                    self.removeOptimisticPaste(optimisticID, threadID: tid)
                     if self.selectedThreadID == tid {
                         try? await self.loadNativeMessages(threadID: tid, socketPath: socketPath)
                     }
+                    self.removeOptimisticPaste(optimisticID, threadID: tid)
                 } catch {
                     guard !Task.isCancelled, BackendProcess.shared.activeAccountID == account else { return }
                     let api = BackendAPIClient(socketPath: socketPath, accountID: account)
                     let state = try? await api.outboxState(requestID: image.requestID.uuidString)
                     guard !Task.isCancelled, BackendProcess.shared.activeAccountID == account else { return }
-                    self.removeOptimisticPaste(optimisticID, threadID: tid)
                     if state == "sent" {
                         if self.selectedThreadID == tid {
                             try? await self.loadNativeMessages(threadID: tid, socketPath: socketPath)
                         }
+                        self.removeOptimisticPaste(optimisticID, threadID: tid)
                         continue
                     }
+                    self.markMessageAsFailed(id: optimisticID, in: tid)
+                    self.failedMediaPayloadsByMessageID["failed_\(optimisticID)"] = .data(
+                        data: image.data,
+                        filename: image.filename,
+                        mimeType: image.mimeType,
+                        threadID: tid
+                    )
                     if state == "failed" || (error as? BackendTransportError).map({ error in
                         if case .connectionFailed = error { return true }
                         return false
                     }) == true {
-                        self.restorePastedImages(Array(images[index...]), key: key, firstState: .ready)
                         self.fileSendErrorMessage = self.l10n.text("Gửi ảnh thất bại. Bạn có thể thử lại.", "Image send failed. You can retry.")
-                        return
+                    } else {
+                        self.fileSendErrorMessage = self.l10n.text("Kiểm tra hội thoại trước khi gửi lại ảnh chưa xác nhận.", "Check the conversation before retrying an unconfirmed image.")
+                        await self.reloadUncertainSends(socketPath: socketPath)
                     }
-                    self.restorePastedImages(Array(images[index...]), key: key, firstState: .uncertain)
-                    self.fileSendErrorMessage = self.l10n.text("Kiểm tra hội thoại trước khi gửi lại ảnh chưa xác nhận.", "Check the conversation before retrying an unconfirmed image.")
-                    await self.reloadUncertainSends(socketPath: socketPath)
-                    return
                 }
             }
             guard !Task.isCancelled, BackendProcess.shared.activeAccountID == account else { return }
@@ -294,11 +308,30 @@ extension MessengerStore {
     }
 
     public func retryFailedMessage(_ message: Message) {
+        if let payload = failedMediaPayloadsByMessageID.removeValue(forKey: message.id) {
+            deleteFailedMessage(message)
+            switch payload {
+            case .file(let url, _):
+                sendFile(at: url)
+            case .data(let data, let filename, let mimeType, _):
+                sendFile(data: data, filename: filename, mimeType: mimeType)
+            case .sticker(let item, _):
+                sendSticker(item)
+            case .packSticker(let item, _):
+                sendPackSticker(item)
+            case .gif(let item, _):
+                sendGif(item)
+            case .giphy(let item, _):
+                sendGiphy(item)
+            }
+            return
+        }
         deleteFailedMessage(message)
         sendTextMessage(message.text, clearDraft: false, retryReply: message.replyTo)
     }
 
     public func deleteFailedMessage(_ message: Message) {
+        failedMediaPayloadsByMessageID.removeValue(forKey: message.id)
         let tid = selectedThreadID ?? activeHeader?.threadId ?? "active"
         guard var list = messagesByThread[tid] else { return }
         list.removeAll { $0.id == message.id }

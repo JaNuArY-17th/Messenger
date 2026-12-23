@@ -39,9 +39,14 @@ struct NativeComposerTextView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
+        let clipView = ComposerClipView()
+        clipView.drawsBackground = false
+        scrollView.contentView = clipView
         scrollView.hasVerticalScroller = false
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.verticalScrollElasticity = .none
 
         let textView = ComposerNSTextView()
         textView.delegate = context.coordinator
@@ -51,6 +56,8 @@ struct NativeComposerTextView: NSViewRepresentable {
         textView.drawsBackground = false
         textView.font = GoogleSansFont.nsFont(size: 13.5, weight: .regular)
         textView.textContainerInset = NSSize(width: 0, height: 6)
+        textView.minSize = NSSize(width: 0, height: 30)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
@@ -302,20 +309,56 @@ struct NativeComposerTextView: NSViewRepresentable {
             measuredText = textView.string
             measuredFont = textView.font
             textView.layoutManager?.ensureLayout(for: textContainer)
-            let used = textView.layoutManager?.usedRect(for: textContainer).height ?? 20
-            let clamped = min(max(ceil((used > 0 ? used : 20) + 12), 30), 110)
-            scrollView?.hasVerticalScroller = clamped >= 110
-            if abs(parent.dynamicHeight - clamped) > 1 {
+            let rawUsed = textView.layoutManager?.usedRect(for: textContainer).height ?? 0
+            let used = rawUsed > 0 ? rawUsed : 18
+            let targetInsetY: CGFloat = used <= 18 ? max(4, floor((30 - used) / 2)) : 6
+            if abs(textView.textContainerInset.height - targetInsetY) > 0.5 {
+                textView.textContainerInset = NSSize(width: 0, height: targetInsetY)
+            }
+            let clamped = min(max(ceil(used + targetInsetY * 2), 30), 110)
+            let shouldScroll = clamped >= 110
+            scrollView?.hasVerticalScroller = shouldScroll
+            scrollView?.verticalScrollElasticity = shouldScroll ? .allowed : .none
+            if let clipView = scrollView?.contentView as? ComposerClipView {
+                clipView.isVerticalScrollLocked = !shouldScroll
+                if !shouldScroll && abs(clipView.bounds.origin.y) > 0.5 {
+                    clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: 0))
+                    scrollView?.reflectScrolledClipView(clipView)
+                }
+            }
+            if abs(parent.dynamicHeight - clamped) > 0.5 {
                 DispatchQueue.main.async { [weak self] in
                     MainActor.assumeIsolated {
                         guard let self else { return }
-                        if abs(self.parent.dynamicHeight - clamped) > 1 {
+                        if abs(self.parent.dynamicHeight - clamped) > 0.5 {
                             self.parent.dynamicHeight = clamped
                         }
                     }
                 }
             }
         }
+    }
+}
+
+final class ComposerClipView: NSClipView {
+    var isVerticalScrollLocked = true
+
+    nonisolated override var isFlipped: Bool { true }
+
+    @objc dynamic override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        var constrained = super.constrainBoundsRect(proposedBounds)
+        if isVerticalScrollLocked {
+            constrained.origin.y = 0
+        }
+        return constrained
+    }
+
+    @objc dynamic override func setBoundsOrigin(_ newOrigin: NSPoint) {
+        var target = newOrigin
+        if isVerticalScrollLocked {
+            target.y = 0
+        }
+        super.setBoundsOrigin(target)
     }
 }
 

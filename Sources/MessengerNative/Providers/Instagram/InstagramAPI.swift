@@ -22,6 +22,8 @@ struct InstagramThread: Decodable, Sendable {
     let urlID: String
     let title: String
     let snippet: String
+    let lastMessageOutgoing: Bool?
+    let lastSenderName: String?
     let avatarURL: String
     let avatarMembers: [ConversationAvatarMember]?
     let updatedAt: Int64
@@ -35,7 +37,8 @@ struct InstagramThread: Decodable, Sendable {
         Conversation(id: id, href: "https://www.instagram.com/direct/t/\(urlID)/",
                      title: title, snippet: snippet, timestampText: InstagramDates.inbox(updatedAt),
                      avatarURL: avatarURL.isEmpty ? nil : avatarURL, avatarMembers: isGroup ? avatarMembers : nil, isUnread: unread,
-                     isMuted: muted, lastActivityTimestampMs: updatedAt, folder: folder.isEmpty ? nil : folder)
+                     isMuted: muted, lastActivityTimestampMs: updatedAt, folder: folder.isEmpty ? nil : folder,
+                     lastMessageOutgoing: lastMessageOutgoing ?? false, lastSenderName: lastSenderName)
     }
 }
 struct InstagramInboxPage: Decodable, Sendable {

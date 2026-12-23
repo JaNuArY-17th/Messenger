@@ -5,6 +5,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
     let message: Message
     let groupPosition: BubbleGroupPosition
     var isThreadFinal: Bool = false
+    var isZaloReactionStyle: Bool = false
     let showSenderLabel: Bool
     var topSpacing: CGFloat = 2
     var maxBubbleWidth: CGFloat = 420
@@ -43,6 +44,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
         lhs.message == rhs.message &&
         lhs.groupPosition == rhs.groupPosition &&
         lhs.isThreadFinal == rhs.isThreadFinal &&
+        lhs.isZaloReactionStyle == rhs.isZaloReactionStyle &&
         lhs.showSenderLabel == rhs.showSenderLabel &&
         lhs.topSpacing == rhs.topSpacing &&
         lhs.maxBubbleWidth == rhs.maxBubbleWidth &&
@@ -69,16 +71,12 @@ struct MessageBubbleView: View, @MainActor Equatable {
     @State var isHoveringBubble = false
     @State var showBubbleTimestamp = false
     @State var bubbleTimestampTask: Task<Void, Never>?
-    @State var showReactionPicker = false
     @State var showFullEmojiPicker = false
-    @State var hoveredReactionEmoji: String?
-    @State var isHoveringReactionBar = false
-    @State var reactionDismissMonitor: Any?
     @State var showReactionDetails = false
-    @State var reactButtonMidXInContainer: CGFloat = 0
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.liquidGlassEnabled) var liquidGlassEnabled
     @Environment(AppActionMenuController.self) var actionMenu
+    @Environment(ReactionPickerController.self) var reactionPicker
 
     let quickEmojis = ["❤️", "😆", "😮", "😢", "😠", "👍"]
 
@@ -115,11 +113,17 @@ struct MessageBubbleView: View, @MainActor Equatable {
     }
 
     @Environment(\.chatMoving) var chatMoving
+    var isReactionPickerOpenForThisMessage: Bool {
+        reactionPicker.presentation?.ownerMessageID == message.id
+    }
+
     var showHoverToolbar: Bool {
         !chatMoving &&
         !message.isOptimistic && !message.id.hasPrefix("failed_") &&
-        (isHovering || isHoveringToolbar || showReactionPicker || showFullEmojiPicker ||
-         actionMenu.presentation?.ownerMessageID == message.id)
+        (actionMenu.presentation?.ownerMessageID == message.id ||
+         isReactionPickerOpenForThisMessage ||
+         showFullEmojiPicker ||
+         (reactionPicker.presentation == nil && actionMenu.presentation == nil && (isHovering || isHoveringToolbar)))
     }
 
     var body: some View {
@@ -171,7 +175,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
                     HStack(alignment: .center, spacing: 8) {
                         if message.isOutgoing {
                             hoverToolbarSlot
-                                .zIndex(showReactionPicker ? 1000 : (showHoverToolbar ? 50 : 1))
+                                .zIndex(showHoverToolbar ? 50 : 1)
                         }
 
                         CappedWidthLayout(maxWidth: maxBubbleWidth) {
@@ -208,6 +212,9 @@ struct MessageBubbleView: View, @MainActor Equatable {
                                         reactionBadgeSize = size
                                     }
                                     .offset(x: ReactionBadgeStyle.trailingOffset, y: ReactionBadgeStyle.bottomProtrusion)
+                            } else if isZaloReactionStyle && !message.isOptimistic && capabilities.contains(.reactions) {
+                                zaloCornerHeartButton
+                                    .offset(x: ReactionBadgeStyle.trailingOffset, y: ReactionBadgeStyle.bottomProtrusion)
                             }
                         }
                         .overlay {
@@ -218,10 +225,10 @@ struct MessageBubbleView: View, @MainActor Equatable {
 
                         if !message.isOutgoing {
                             hoverToolbarSlot
-                                .zIndex(showReactionPicker ? 1000 : (showHoverToolbar ? 50 : 1))
+                                .zIndex(showHoverToolbar ? 50 : 1)
                         }
                     }
-                    .padding(.bottom, message.reactions.isEmpty ? 0 : 14)
+                    .padding(.bottom, (!message.reactions.isEmpty || (isZaloReactionStyle && !message.isOptimistic && capabilities.contains(.reactions))) ? 14 : 0)
 
                     // Delivery status / Failed retry
                     if message.id.hasPrefix("failed_") {
@@ -278,7 +285,6 @@ struct MessageBubbleView: View, @MainActor Equatable {
         }
         .padding(.top, topSpacing)
         .frame(maxWidth: .infinity)
-        .zIndex(showReactionPicker ? 1000 : 0)
         .contentShape(Rectangle())
         .onHover { hovering in
             isHovering = hovering

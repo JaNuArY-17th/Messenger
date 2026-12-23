@@ -46,6 +46,11 @@ extension MessengerStore {
         set { mediaService.isSendingPickerMedia = newValue }
         _modify { yield &mediaService.isSendingPickerMedia }
     }
+    var activePickerSendCount: Int {
+        get { mediaService.activePickerSendCount }
+        set { mediaService.activePickerSendCount = newValue }
+        _modify { yield &mediaService.activePickerSendCount }
+    }
     var stickerCatalogRequest: UUID? {
         get { mediaService.stickerCatalogRequest }
         set { mediaService.stickerCatalogRequest = newValue }
@@ -60,6 +65,11 @@ extension MessengerStore {
         get { mediaService.pendingFileQueue }
         set { mediaService.pendingFileQueue = newValue }
         _modify { yield &mediaService.pendingFileQueue }
+    }
+    var failedMediaPayloadsByMessageID: [String: FailedMediaSendPayload] {
+        get { mediaService.failedMediaPayloadsByMessageID }
+        set { mediaService.failedMediaPayloadsByMessageID = newValue }
+        _modify { yield &mediaService.failedMediaPayloadsByMessageID }
     }
     var pastedImagesByDraft: [String: [PastedChatImage]] {
         get { mediaService.pastedImagesByDraft }

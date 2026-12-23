@@ -53,7 +53,9 @@ type state struct {
 	phone          *phoneSync
 	phoneResult    phoneStatus
 	syncStatus     string
+	mobileTempKey  string
 	hydrated       sync.Map
+	typing         map[string]map[string]time.Time
 }
 
 func (Runtime) Run(cfg provider.Config) {
@@ -87,6 +89,9 @@ func (Runtime) Run(cfg provider.Config) {
 	db.SetMaxOpenConns(1)
 	if err = initSchema(db); err != nil {
 		log.Fatal(err)
+	}
+	if err = migrateZaloRichHistory(db); err != nil {
+		log.Printf("zalo rich history migration: %v", err)
 	}
 	if err = os.Chmod(cfg.Database, 0600); err != nil {
 		log.Fatal(err)
@@ -143,7 +148,9 @@ func (s *state) disconnect() {
 	s.preloadWake = nil
 	s.cloudWake = nil
 	s.syncStatus = ""
+	s.mobileTempKey = ""
 	s.hydrated.Clear()
+	s.typing = nil
 	s.client = nil
 	s.account = ""
 	s.name = ""

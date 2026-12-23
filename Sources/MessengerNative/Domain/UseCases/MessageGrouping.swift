@@ -157,7 +157,8 @@ public enum MessageGrouping {
         guard first.seenByAvatars.isEmpty && first.readReceipts.isEmpty else { return false }
         guard first.reactions.isEmpty && second.reactions.isEmpty else { return false }
         if let status = first.deliveryStatus, !status.isEmpty {
-            guard first.isOutgoing && status.lowercased() == "sent" else { return false }
+            let normalized = status.lowercased()
+            guard first.isOutgoing && (normalized == "sent" || normalized == "delivered") else { return false }
         }
         guard second.replyTo == nil else { return false }
         guard !first.isStandaloneBigEmoji && !second.isStandaloneBigEmoji else { return false }

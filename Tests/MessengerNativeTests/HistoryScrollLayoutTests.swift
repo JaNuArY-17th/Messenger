@@ -7,6 +7,7 @@ import XCTest
     let store = WorkspaceStore()
     let scroll = ChatScrollCoordinator()
     let actionMenu = AppActionMenuController()
+    let reactionPicker = ReactionPickerController()
     var messages: [Message] = (40..<140).map { idx in
         Message(id: "\(idx)", senderName: "Alice", isOutgoing: idx % 2 == 0, text: "Message \(idx)")
     }
@@ -73,6 +74,7 @@ private struct NativeTableLayoutFixtureView: View {
             actions: actions
         )
         .environment(fixture.actionMenu)
+        .environment(fixture.reactionPicker)
         .frame(width: 400, height: 400)
     }
 }

@@ -7,6 +7,12 @@ public struct StickerItem: Decodable, Identifiable, Sendable {
     public let width: Int64?
     public let height: Int64?
     public let updatedAt: Int64?
+    public var cateID: Int? = nil
+    public var stickerType: Int? = nil
+    public var url: String? = nil
+    public var spriteURL: String? = nil
+    public var totalFrames: Int? = nil
+    public var frameDurationMs: Int? = nil
 
     public var id: String { stickerID }
 
@@ -19,6 +25,7 @@ public struct StickerItem: Decodable, Identifiable, Sendable {
 struct StickerPack: Decodable, Identifiable, Sendable {
     let id: String
     let name: String
+    var iconURL: String? = nil
 }
 
 struct PackSticker: Decodable, Identifiable, Sendable {
@@ -28,6 +35,11 @@ struct PackSticker: Decodable, Identifiable, Sendable {
     let url: String
     let width: Int
     let height: Int
+    var cateID: Int? = nil
+    var stickerType: Int? = nil
+    var spriteURL: String? = nil
+    var totalFrames: Int? = nil
+    var frameDurationMs: Int? = nil
 
     var id: String { stickerID }
     var aspectRatio: Double? {

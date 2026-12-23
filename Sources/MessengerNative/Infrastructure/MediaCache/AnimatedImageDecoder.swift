@@ -31,6 +31,33 @@ public enum AnimatedImageDecoder {
     public static let defaultFrameDelay: TimeInterval = 0.1
     public static let minimumFrameDelay: TimeInterval = 0.02
 
+    public static func decodeSpriteStrip(data: Data, totalFrames: Int, frameDurationMs: Int) -> DecodedAnimatedImage? {
+        guard !data.isEmpty,
+              totalFrames > 1,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let sheet = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            return nil
+        }
+        let count = min(totalFrames, maxFrameCount)
+        let frameWidth = sheet.width / totalFrames
+        let frameHeight = sheet.height
+        guard frameWidth > 0, frameHeight > 0 else { return nil }
+        let delay = max(minimumFrameDelay, TimeInterval(frameDurationMs > 0 ? frameDurationMs : 250) / 1000.0)
+        var frames: [CGImage] = []
+        var delays: [TimeInterval] = []
+        frames.reserveCapacity(count)
+        delays.reserveCapacity(count)
+        for index in 0..<count {
+            let rect = CGRect(x: index * frameWidth, y: 0, width: frameWidth, height: frameHeight)
+            if let cropped = sheet.cropping(to: rect) {
+                frames.append(cropped)
+                delays.append(delay)
+            }
+        }
+        guard frames.count > 1 else { return nil }
+        return DecodedAnimatedImage(frames: frames, delays: delays)
+    }
+
     public static func decode(data: Data, maxPixelSize: CGFloat?) -> DecodedAnimatedImage? {
         guard !data.isEmpty,
               let source = CGImageSourceCreateWithData(data as CFData, nil) else {

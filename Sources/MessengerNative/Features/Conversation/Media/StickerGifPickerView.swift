@@ -68,7 +68,10 @@ struct StickerPickerView: View {
                                         ratio: item.aspectRatio.map { CGFloat($0) },
                                         cornerRadius: 12,
                                         playOnlyOnHover: true,
-                                        pauseDuration: 2.0
+                                        pauseDuration: 2.0,
+                                        spriteURL: item.spriteURL,
+                                        totalFrames: item.totalFrames,
+                                        frameDurationMs: item.frameDurationMs
                                     ) {
                                         onSelectPack(item)
                                     }
@@ -97,12 +100,15 @@ struct StickerPickerView: View {
                             LazyVGrid(columns: pickerColumns, spacing: 8) {
                                 ForEach(store.stickerCatalog) { item in
                                     AnimatedStickerView(
-                                        urlString: store.mediaURL(attachmentID: item.attachmentID) ?? "",
+                                        urlString: item.url ?? store.mediaURL(attachmentID: item.attachmentID) ?? "",
                                         maxWidth: pickerThumbnailSize,
                                         ratio: item.aspectRatio.map { CGFloat($0) },
                                         cornerRadius: 12,
                                         playOnlyOnHover: true,
-                                        pauseDuration: 2.0
+                                        pauseDuration: 2.0,
+                                        spriteURL: item.spriteURL,
+                                        totalFrames: item.totalFrames,
+                                        frameDurationMs: item.frameDurationMs
                                     ) {
                                         onSelect(item)
                                     }
@@ -172,8 +178,13 @@ private struct StickerPackRow: View {
         .padding(6)
         .contentShape(Rectangle())
         .task(id: pack.id) {
-            guard let stickers = try? await store.fetchStickerPack(pack.id),
-                  let url = stickers.first?.url else { return }
+            let url: String?
+            if let iconURL = pack.iconURL, !iconURL.isEmpty {
+                url = iconURL
+            } else {
+                url = (try? await store.fetchStickerPack(pack.id))?.first?.url
+            }
+            guard let url else { return }
             let image = await NativeMediaCache.shared.loadImage(from: url, maxPixelSize: 64)
             if !Task.isCancelled { preview = image }
         }

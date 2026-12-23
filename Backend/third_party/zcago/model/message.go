@@ -256,6 +256,7 @@ func (m *TMention) IsValid() bool {
 }
 
 type Content struct {
+	Raw            json.RawMessage
 	String         *string
 	Attachment     *TAttachmentContent
 	DeletedContent []TDeletedContent
@@ -265,6 +266,15 @@ type Content struct {
 
 func (c *Content) UnmarshalJSON(data []byte) error {
 	*c = Content{}
+	if len(data) > 0 && data[0] == '[' {
+		var cards []struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(data, &cards) == nil && len(cards) > 0 && (cards[0].Type == "l.a.header.only" || cards[0].Type == "l.a.header.full" || cards[0].Type == "l.a.child.full") {
+			c.Raw = append(json.RawMessage(nil), data...)
+			return nil
+		}
+	}
 	if len(data) > 0 && data[0] == '{' {
 		// Keep the complete object. Photo payloads can contain a title and
 		// additional URL fields that TAttachmentContent does not represent.
@@ -307,6 +317,9 @@ func (c *Content) UnmarshalJSON(data []byte) error {
 }
 
 func (c Content) MarshalJSON() ([]byte, error) {
+	if c.Raw != nil {
+		return c.Raw, nil
+	}
 	if c.String != nil {
 		return json.Marshal(c.String)
 	}

@@ -42,32 +42,44 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 			return
 		}
 		threadID := r.PathValue("threadID")
-		isOlderPage := beforeID != "" || r.URL.Query().Get("before") != ""
+		var around int64
+		aroundID := r.URL.Query().Get("aroundID")
+		hasAround := false
+		if value := r.URL.Query().Get("around"); value != "" {
+			parsed, err := strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				http.Error(w, "around must be a timestamp in milliseconds", http.StatusBadRequest)
+				return
+			}
+			around = parsed
+			hasAround = true
+		}
+		if aroundID != "" && !hasAround {
+			http.Error(w, "around timestamp is required with aroundID", http.StatusBadRequest)
+			return
+		}
+		isOlderPage := !hasAround && (beforeID != "" || r.URL.Query().Get("before") != "")
 		fetchRemote := r.URL.Query().Get("fetchRemote") == "1"
 
 		type messageRow struct {
 			id, threadID, senderID, senderName, senderAvatarURL, body string
-			timestamp, sendStatus, isEdited                           int64
+			timestamp, sendStatus, deliveredAt, isEdited              int64
 			outgoing                                                  bool
 			replyToID, replyToSenderName, replyToSnippet, mentions    string
 		}
-		queryCachedPage := func() ([]messageRow, bool, error) {
-			rows, err := messengermessages.QueryPage(r.Context(), state.db, threadID, before, beforeID, limit+1)
-			if err != nil {
-				return nil, false, err
-			}
-			out := make([]messageRow, 0, limit)
+		scanRows := func(rows *sql.Rows, maxRows int) ([]messageRow, bool, error) {
+			out := make([]messageRow, 0, maxRows)
 			more := false
 			for rows.Next() {
 				var message messageRow
-				if err := rows.Scan(&message.id, &message.threadID, &message.senderID, &message.senderName, &message.senderAvatarURL, &message.body, &message.timestamp, &message.outgoing, &message.sendStatus, &message.isEdited, &message.replyToID, &message.replyToSenderName, &message.replyToSnippet, &message.mentions); err != nil {
+				if err := rows.Scan(&message.id, &message.threadID, &message.senderID, &message.senderName, &message.senderAvatarURL, &message.body, &message.timestamp, &message.outgoing, &message.sendStatus, &message.deliveredAt, &message.isEdited, &message.replyToID, &message.replyToSenderName, &message.replyToSnippet, &message.mentions); err != nil {
 					rows.Close()
 					return nil, false, err
 				}
 				out = append(out, message)
-				if len(out) > limit {
+				if len(out) > maxRows {
 					more = true
-					out = out[:limit]
+					out = out[:maxRows]
 					break
 				}
 			}
@@ -80,8 +92,46 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 			}
 			return out, more, nil
 		}
+		queryCachedPage := func() ([]messageRow, bool, bool, error) {
+			if hasAround {
+				afterCap := limit / 2
+				afterRowsRaw, err := messengermessages.QueryAfter(r.Context(), state.db, threadID, around, aroundID, afterCap+1)
+				if err != nil {
+					return nil, false, false, err
+				}
+				afterRows, moreAfter, err := scanRows(afterRowsRaw, afterCap)
+				if err != nil {
+					return nil, false, false, err
+				}
+				for i, j := 0, len(afterRows)-1; i < j; i, j = i+1, j-1 {
+					afterRows[i], afterRows[j] = afterRows[j], afterRows[i]
+				}
+				beforeCap := limit - len(afterRows)
+				if beforeCap < 1 {
+					beforeCap = 1
+				}
+				beforeRowsRaw, err := messengermessages.QueryAtOrBefore(r.Context(), state.db, threadID, around, aroundID, beforeCap+1)
+				if err != nil {
+					return nil, false, false, err
+				}
+				beforeRows, moreBefore, err := scanRows(beforeRowsRaw, beforeCap)
+				if err != nil {
+					return nil, false, false, err
+				}
+				combined := make([]messageRow, 0, len(afterRows)+len(beforeRows))
+				combined = append(combined, afterRows...)
+				combined = append(combined, beforeRows...)
+				return combined, moreBefore, moreAfter, nil
+			}
+			rows, err := messengermessages.QueryPage(r.Context(), state.db, threadID, before, beforeID, limit+1)
+			if err != nil {
+				return nil, false, false, err
+			}
+			out, more, err := scanRows(rows, limit)
+			return out, more, false, err
+		}
 
-		baseMessages, hasMoreCached, err := queryCachedPage()
+		baseMessages, hasMoreCached, hasMoreAfter, err := queryCachedPage()
 		if err != nil {
 			http.Error(w, "database unavailable", http.StatusInternalServerError)
 			return
@@ -110,7 +160,7 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 				if res.restoreRequired {
 					restoreRequired = true
 				} else {
-					baseMessages, hasMoreCached, err = queryCachedPage()
+					baseMessages, hasMoreCached, hasMoreAfter, err = queryCachedPage()
 					if err != nil {
 						http.Error(w, "database unavailable", http.StatusInternalServerError)
 						return
@@ -170,6 +220,7 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 				}
 			}
 		}
+		maxDeliveredWatermark := loadMaxDeliveredWatermark(r.Context(), state.db, threadID, selfUserID)
 		pollsByMessage, err := loadPollsForMessages(r.Context(), state.db, messageIDs, selfUserID)
 		if err != nil {
 			http.Error(w, "poll data read failed", http.StatusInternalServerError)
@@ -248,13 +299,12 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 				entry["replyTo"] = reply
 			}
 			if message.outgoing && message.sendStatus > 0 {
-				switch message.sendStatus {
-				case 1:
+				if message.sendStatus == 1 {
 					entry["deliveryStatus"] = "sending"
-				case 2:
-					entry["deliveryStatus"] = "sent"
-				default:
+				} else if message.deliveredAt > 0 || (maxDeliveredWatermark > 0 && message.timestamp <= maxDeliveredWatermark) {
 					entry["deliveryStatus"] = "delivered"
+				} else {
+					entry["deliveryStatus"] = "sent"
 				}
 			}
 			if receipts := readReceiptsByMessage[message.id]; len(receipts) > 0 {
@@ -286,6 +336,7 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 		response := map[string]any{
 			"messages":         messages,
 			"hasMoreCached":    hasMoreCached,
+			"hasMoreAfter":     hasMoreAfter,
 			"historyState":     availability.State,
 			"hasMoreBefore":    availability.HasMoreBefore,
 			"connectionStatus": connectionStatus,

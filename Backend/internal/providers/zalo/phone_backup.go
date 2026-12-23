@@ -36,85 +36,109 @@ type backupInfo struct {
 	Checksum string `json:"checksum_code"`
 }
 
-func (s *state) importPhoneBackup(job *phoneSync, raw json.RawMessage) (int, int, error) {
+type phoneBackupResult struct {
+	imported       int
+	skipped        int
+	entriesTotal   int
+	entriesMatched int
+	detail         string
+	err            error
+}
+
+func (s *state) importPhoneBackup(job *phoneSync, raw json.RawMessage) phoneBackupResult {
 	var info backupInfo
 	if json.Unmarshal(raw, &info) != nil || info.Size < 0 || info.Size > maxPhoneBackup {
-		return 0, 0, errPhoneBackup
+		return phoneBackupResult{detail: "invalid_syncmsg_info", err: errPhoneBackup}
 	}
 	u, err := url.Parse(info.URL)
 	if err != nil || !trustedCDN(u) {
-		return 0, 0, errPhoneBackup
+		return phoneBackupResult{detail: "untrusted_cdn_url", err: errPhoneBackup}
 	}
 	enc, err := base64.StdEncoding.DecodeString(info.Key)
 	if err != nil {
-		return 0, 0, errPhoneBackup
+		return phoneBackupResult{detail: "invalid_encrypted_key", err: errPhoneBackup}
 	}
 	secret, err := rsa.DecryptPKCS1v15(nil, job.key, enc)
 	if err != nil || len(secret) < 16 {
-		return 0, 0, errPhoneBackup
+		return phoneBackupResult{detail: "rsa_decrypt_failed", err: errPhoneBackup}
 	}
 	key := []byte(strings.ToUpper(hex.EncodeToString(secret))[:32])
 	defer clear(secret)
 	defer clear(key)
 	dir, err := os.MkdirTemp("", "messenger-zalo-sync-")
 	if err != nil {
-		return 0, 0, err
+		return phoneBackupResult{detail: "temp_dir_failed", err: err}
 	}
 	defer os.RemoveAll(dir)
 	encrypted := filepath.Join(dir, "backup.enc")
 	if err = downloadPhoneBackup(job.ctx, job, info, encrypted); err != nil {
-		return 0, 0, err
+		return phoneBackupResult{detail: "download_failed", err: err}
 	}
 	plain := filepath.Join(dir, "backup.zdb")
 	if err = decryptPhoneBackup(encrypted, plain, key); err != nil {
-		return 0, 0, err
+		return phoneBackupResult{detail: "aes_decrypt_failed", err: err}
 	}
 	f, err := os.Open(plain)
 	if err != nil {
-		return 0, 0, err
+		return phoneBackupResult{detail: "open_plain_failed", err: err}
 	}
 	defer f.Close()
 	entries, err := readZDBHeader(f)
 	if err != nil {
-		return 0, 0, err
+		return phoneBackupResult{detail: "zdb_header_invalid", err: err}
 	}
 	reader, err := (xz.ReaderConfig{DictCap: 64 << 20}).NewReader(f)
 	if err != nil {
-		return 0, 0, err
+		return phoneBackupResult{detail: "xz_reader_failed", err: err}
 	}
 	mapping := s.backupThreadMapping(job, entries)
-	imported, skipped := 0, 0
+	res := phoneBackupResult{entriesTotal: len(entries), entriesMatched: len(mapping)}
 	for _, entry := range entries {
 		if err = job.ctx.Err(); err != nil {
-			return imported, skipped, err
+			res.err = err
+			return res
 		}
 		target, ok := mapping[entry.name]
-		if !ok {
-			if _, err = io.CopyN(io.Discard, reader, entry.size); err != nil {
-				return imported, skipped, err
-			}
-			skipped++
-			continue
-		}
 		path := filepath.Join(dir, "thread.db")
 		out, e := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 		if e != nil {
-			return imported, skipped, e
+			res.err = e
+			return res
 		}
 		_, e = io.CopyN(out, reader, entry.size)
 		closeErr := out.Close()
 		if e != nil || closeErr != nil {
-			return imported, skipped, errPhoneBackup
+			_ = os.Remove(path)
+			res.detail = "xz_entry_read_failed"
+			res.err = errPhoneBackup
+			return res
+		}
+		if !ok {
+			if inferred, found := inferThreadKeyFromBackupDB(job.ctx, path, job.account, entry.name); found {
+				target = inferred
+				ok = true
+				res.entriesMatched++
+			}
+		}
+		if !ok {
+			_ = os.Remove(path)
+			res.skipped++
+			continue
 		}
 		count, miss, e := s.importPhoneThread(job, path, target)
 		_ = os.Remove(path)
-		imported += count
-		skipped += miss
+		res.imported += count
+		res.skipped += miss
 		if e != nil {
-			return imported, skipped, e
+			res.detail = "thread_import_failed"
+			res.err = e
+			return res
 		}
 	}
-	return imported, skipped, nil
+	if res.entriesTotal > 0 && res.entriesMatched == 0 {
+		res.detail = "no_entries_matched"
+	}
+	return res
 }
 
 func downloadPhoneBackup(ctx context.Context, job *phoneSync, info backupInfo, path string) error {
@@ -273,20 +297,48 @@ func (s *state) backupThreadMapping(job *phoneSync, entries []zdbEntry) map[stri
 		return result
 	}
 	var users, groups []string
+	seenUsers := map[string]bool{}
+	seenGroups := map[string]bool{}
 	for rows.Next() {
 		var id string
 		if rows.Scan(&id) == nil {
 			value, typ, ok := parseThread(id)
 			if ok {
 				if typ == model.ThreadTypeGroup {
-					groups = append(groups, value)
-				} else {
+					if !seenGroups[value] {
+						seenGroups[value] = true
+						groups = append(groups, value)
+					}
+				} else if !seenUsers[value] {
+					seenUsers[value] = true
 					users = append(users, value)
 				}
 			}
 		}
 	}
 	rows.Close()
+	// Ensure all friends and groups are included even if syncContacts hasn't finished yet.
+	s.mu.RLock()
+	client := s.client
+	s.mu.RUnlock()
+	if client != nil {
+		if fr, err := client.GetAllFriends(job.ctx, model.OffsetPaginationOptions{Count: 200, Page: 1}); err == nil && fr != nil {
+			for _, u := range *fr {
+				if u.UserId != "" && !seenUsers[u.UserId] {
+					seenUsers[u.UserId] = true
+					users = append(users, u.UserId)
+				}
+			}
+		}
+		if gr, err := client.GetAllGroups(job.ctx); err == nil && gr != nil {
+			for gid := range gr.GridVerMap {
+				if gid != "" && !seenGroups[gid] {
+					seenGroups[gid] = true
+					groups = append(groups, gid)
+				}
+			}
+		}
+	}
 	available := map[string]bool{}
 	for _, e := range entries {
 		available[e.name] = true
@@ -497,4 +549,99 @@ func (s *state) importPhoneThread(job *phoneSync, path, target string) (int, int
 		skipped++
 	}
 	return imported, skipped, nil
+}
+
+// inferThreadKeyFromBackupDB inspects an unmapped ZDB sqlite entry (e.g. a
+// non-friend 1-1 chat or uncached group) for a valid numeric peer/group ID.
+func inferThreadKeyFromBackupDB(ctx context.Context, path, account, entryName string) (string, bool) {
+	isGroup := strings.HasPrefix(entryName, "4_")
+	if !isGroup && !strings.HasPrefix(entryName, "3_") {
+		return "", false
+	}
+	u := url.URL{Scheme: "file", Path: path}
+	q := u.Query()
+	q.Set("mode", "ro")
+	q.Set("immutable", "1")
+	u.RawQuery = q.Encode()
+	db, err := sql.Open("sqlite3", u.String())
+	if err != nil {
+		return "", false
+	}
+	defer db.Close()
+	tables, err := db.QueryContext(ctx, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+	if err != nil {
+		return "", false
+	}
+	var names []string
+	for tables.Next() {
+		var n string
+		if tables.Scan(&n) == nil {
+			names = append(names, n)
+		}
+	}
+	tables.Close()
+	quote := func(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
+	normalize := func(s string) string { return strings.ToLower(strings.ReplaceAll(s, "_", "")) }
+	for _, table := range names {
+		rows, e := db.QueryContext(ctx, "PRAGMA table_info("+quote(table)+")")
+		if e != nil {
+			continue
+		}
+		cols := map[string]string{}
+		for rows.Next() {
+			var cid, notnull, pk int
+			var name, kind string
+			var def any
+			if rows.Scan(&cid, &name, &kind, &notnull, &def, &pk) == nil {
+				cols[normalize(name)] = name
+			}
+		}
+		rows.Close()
+		col := ""
+		if isGroup {
+			col = cols["idto"]
+		} else {
+			if cols["uidfrom"] != "" {
+				rs, e := db.QueryContext(ctx, "SELECT DISTINCT "+quote(cols["uidfrom"])+" FROM "+quote(table)+" LIMIT 20")
+				if e == nil {
+					for rs.Next() {
+						var v string
+						if rs.Scan(&v) == nil {
+							v = strings.TrimSpace(v)
+							if v != "" && v != "0" && v != account {
+								if _, _, ok := parseThread(threadKey(v, false)); ok {
+									rs.Close()
+									return threadKey(v, false), true
+								}
+							}
+						}
+					}
+					rs.Close()
+				}
+			}
+			col = cols["idto"]
+		}
+		if col == "" {
+			continue
+		}
+		rs, e := db.QueryContext(ctx, "SELECT DISTINCT "+quote(col)+" FROM "+quote(table)+" LIMIT 20")
+		if e != nil {
+			continue
+		}
+		for rs.Next() {
+			var v string
+			if rs.Scan(&v) == nil {
+				v = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(v, "g-"), "g"))
+				if v != "" && v != "0" && v != account {
+					k := threadKey(v, isGroup)
+					if _, _, ok := parseThread(k); ok {
+						rs.Close()
+						return k, true
+					}
+				}
+			}
+		}
+		rs.Close()
+	}
+	return "", false
 }

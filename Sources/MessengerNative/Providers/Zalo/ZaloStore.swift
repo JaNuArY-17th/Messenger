@@ -28,7 +28,7 @@ final class ZaloStore: MessagingSession {
     var selectedThreadID: String?
     var renderedMessages: [Message] { selectedThreadID.flatMap { messageCache[$0] } ?? [] }
     var isE2EEPinChallengeActive: Bool { false }
-    var canCreatePollInActiveThread: Bool { false }
+    var canCreatePollInActiveThread: Bool { activeThreadIsGroup }
     var pastedImagesByThread: [String: [PastedChatImage]] = [:]
     var sendingPastedThreadID: String?
     var pastedImages: [PastedChatImage] { selectedThreadID.flatMap { pastedImagesByThread[$0] } ?? [] }

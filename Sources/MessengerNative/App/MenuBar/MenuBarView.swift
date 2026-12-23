@@ -126,7 +126,7 @@ private struct MenuBarThreadRow: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         HStack(spacing: 9) {
-            ConversationAvatarView(urlString: thread.avatarURL, title: thread.title, members: thread.avatarMembers, size: 28)
+            ConversationAvatarView(urlString: thread.avatarURL, title: thread.title, members: thread.avatarMembers, size: 28, memberCount: thread.memberCount)
             VStack(alignment: .leading, spacing: 1) {
                 Text(thread.title)
                     .font(.googleSans(size: 12.5, weight: thread.isUnread ? .bold : .medium))

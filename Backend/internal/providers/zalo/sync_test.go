@@ -50,7 +50,7 @@ func TestGroupAvatarMembersStableAndLimited(t *testing.T) {
 	}}
 	for i := 0; i < 10; i++ {
 		members := groupAvatarMembers(group)
-		if len(members) != 3 || members[0].ID != "1" || members[0].Name != "First" || members[1].AvatarURL == "" || members[2].Name != "3" {
+		if len(members) != 4 || members[0].ID != "1" || members[0].Name != "First" || members[1].AvatarURL == "" || members[2].Name != "3" || members[3].Name != "4" {
 			t.Fatalf("members %+v", members)
 		}
 	}

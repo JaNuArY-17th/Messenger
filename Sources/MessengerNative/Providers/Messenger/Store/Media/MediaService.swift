@@ -13,9 +13,11 @@ final class MediaService {
     var stickerCatalogErrorMessage: String?
     var gifCatalogErrorMessage: String?
     var isSendingPickerMedia = false
+    var activePickerSendCount = 0
     var stickerCatalogRequest: UUID?
     var gifCatalogRequest: UUID?
     var pendingFileQueue: [PendingFileSend] = []
+    var failedMediaPayloadsByMessageID: [String: FailedMediaSendPayload] = [:]
     var pastedImagesByDraft: [String: [PastedChatImage]] = [:]
     var pastedBatchTasks: [String: Task<Void, Never>] = [:]
 }

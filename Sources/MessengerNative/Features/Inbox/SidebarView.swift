@@ -343,6 +343,7 @@ struct SidebarView: View {
                 selectionColor: selColor,
                 isCompact: isCompact,
                 tapToOpenText: store.l10n.tapToOpen,
+                youLabel: store.l10n.selfBadgeLabel,
                 hasUncertainSend: store.hasUncertainSend(threadID: thread.id),
                 uncertainSendHelp: store.l10n.uncertainSendBadge,
                 isPinned: pinnedSet.contains(thread.id),
@@ -522,6 +523,7 @@ struct ThreadRowView: View, @MainActor Equatable {
     let accentColor: Color
     let isCompact: Bool
     var tapToOpenText: String = "Tap to open"
+    var youLabel: String = "You"
     var hasUncertainSend: Bool = false
     var uncertainSendHelp: String = "Send status needs checking"
     var isPinned: Bool = false
@@ -568,7 +570,8 @@ struct ThreadRowView: View, @MainActor Equatable {
                 urlString: thread.avatarURL,
                 title: thread.title,
                 members: thread.avatarMembers,
-                size: avatarSize
+                size: avatarSize,
+                memberCount: thread.memberCount
             )
             .overlay {
                 if liquidGlassEnabled && thread.isUnread {
@@ -578,9 +581,9 @@ struct ThreadRowView: View, @MainActor Equatable {
             }
             .providerBadgeCutout(
                 provider: provider,
-                markSize: avatarSize * 0.48,
+                markSize: avatarSize * 0.576,
                 offset: CGSize(width: -avatarSize * 0.30, height: -avatarSize * 0.30),
-                gap: 2
+                gap: 1
             )
 
             VStack(alignment: .leading, spacing: 3) {
@@ -615,7 +618,7 @@ struct ThreadRowView: View, @MainActor Equatable {
                 }
 
                 HStack(spacing: 5) {
-                    Text(thread.snippet.isEmpty ? tapToOpenText : thread.snippet)
+                    Text(thread.formattedSnippet(youLabel: youLabel, fallback: tapToOpenText))
                         .font(.googleSans(size: 12, weight: thread.isUnread ? .medium : .regular))
                         .foregroundStyle(selectedTextIsWhite ? Color.white.opacity(0.84) : (selectedTextIsBlack ? Color.black.opacity(0.84) : (thread.isUnread ? Color.primary : Color.secondary)))
                         .lineLimit(1)

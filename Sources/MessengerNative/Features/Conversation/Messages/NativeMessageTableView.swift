@@ -45,6 +45,7 @@ struct ChatTableRenderConfig: Equatable {
     let capabilities: MessagingCapabilities
     let colorScheme: ColorScheme
     let liquidGlassEnabled: Bool
+    var isZaloReactionStyle: Bool = false
 }
 
 struct ChatTableActions {
@@ -62,6 +63,7 @@ struct ChatTableActions {
     let onUnsend: (Message) -> Void
     let onForward: (Message) -> Void
     let onVotePoll: (Message, PollOptionContent) -> Void
+    var onOpenReactionPicker: ((Message, CGRect) -> Void)? = nil
     let onUserScrolled: () -> Void
     let onVisibleTopIndexChanged: (Int) -> Void
 }
@@ -145,9 +147,12 @@ final class ChatHostingCellView: NSTableCellView {
         if #available(macOS 13.0, *) {
             hostingView.sizingOptions = .intrinsicContentSize
         }
+        hostingView.wantsLayer = true
+        hostingView.layer?.masksToBounds = false
         super.init(frame: .zero)
         self.identifier = identifier
         wantsLayer = true
+        layer?.masksToBounds = false
         layer?.backgroundColor = NSColor.clear.cgColor
         addSubview(hostingView)
         NSLayoutConstraint.activate([
@@ -185,6 +190,7 @@ private struct ChatCellMotionBridge<Content: View>: View {
     let colorScheme: ColorScheme
     let liquidGlassEnabled: Bool
     let actionMenu: AppActionMenuController
+    let reactionPicker: ReactionPickerController
     let content: Content
 
     var body: some View {
@@ -194,6 +200,7 @@ private struct ChatCellMotionBridge<Content: View>: View {
             .environment(\.colorScheme, colorScheme)
             .environment(\.liquidGlassEnabled, liquidGlassEnabled)
             .environment(actionMenu)
+            .environment(reactionPicker)
     }
 }
 
@@ -207,9 +214,10 @@ struct NativeMessageTableView: NSViewRepresentable {
     let isPanelAnimating: Bool
     let actions: ChatTableActions
     @Environment(AppActionMenuController.self) private var actionMenu
+    @Environment(ReactionPickerController.self) private var reactionPicker
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(store: store, scroll: scroll, actionMenu: actionMenu)
+        Coordinator(store: store, scroll: scroll, actionMenu: actionMenu, reactionPicker: reactionPicker)
     }
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -254,7 +262,8 @@ struct NativeMessageTableView: NSViewRepresentable {
             config: config,
             isPanelAnimating: isPanelAnimating,
             actions: actions,
-            actionMenu: actionMenu
+            actionMenu: actionMenu,
+            reactionPicker: reactionPicker
         )
         return scrollView
     }
@@ -266,7 +275,8 @@ struct NativeMessageTableView: NSViewRepresentable {
             config: config,
             isPanelAnimating: isPanelAnimating,
             actions: actions,
-            actionMenu: actionMenu
+            actionMenu: actionMenu,
+            reactionPicker: reactionPicker
         )
     }
 
@@ -286,6 +296,7 @@ struct NativeMessageTableView: NSViewRepresentable {
         private var store: WorkspaceStore
         private let scroll: ChatScrollCoordinator
         private var actionMenu: AppActionMenuController
+        private var reactionPicker: ReactionPickerController
         private let replyHighlight = ChatReplyHighlightModel()
         private let heightCache = ChatRowHeightCache()
 
@@ -301,6 +312,7 @@ struct NativeMessageTableView: NSViewRepresentable {
         private var pendingWidthReload = false
 
         private var isLiveScrolling = false
+        private var lastWheelEventTime: CFTimeInterval = 0
         private var lastObservedDocumentHeight: CGFloat = 0
         private var lastTopAnchorID: String?
         private var lastTopAnchorViewportY: CGFloat = 0
@@ -318,10 +330,16 @@ struct NativeMessageTableView: NSViewRepresentable {
         private var scrollAnimationEaseInOut = true
         private var scrollAnimationCaptureAnchor = false
 
-        init(store: WorkspaceStore, scroll: ChatScrollCoordinator, actionMenu: AppActionMenuController) {
+        init(
+            store: WorkspaceStore,
+            scroll: ChatScrollCoordinator,
+            actionMenu: AppActionMenuController,
+            reactionPicker: ReactionPickerController
+        ) {
             self.store = store
             self.scroll = scroll
             self.actionMenu = actionMenu
+            self.reactionPicker = reactionPicker
             super.init()
         }
 
@@ -349,6 +367,15 @@ struct NativeMessageTableView: NSViewRepresentable {
             }
 
             let nc = NotificationCenter.default
+            observers.append(
+                nc.addObserver(forName: .zaloScrollToMessage, object: nil, queue: .main) { [weak self] note in
+                    guard let messageID = note.object as? String else { return }
+                    MainActor.assumeIsolated {
+                        self?.scrollToMessage(id: messageID, animated: true)
+                        self?.replyHighlight.trigger(messageID)
+                    }
+                }
+            )
             observers.append(
                 nc.addObserver(forName: NSScrollView.willStartLiveScrollNotification, object: scrollView, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated {
@@ -395,6 +422,12 @@ struct NativeMessageTableView: NSViewRepresentable {
                       scrollView.contentView.bounds.contains(scrollView.contentView.convert(event.locationInWindow, from: nil))
                 else { return event }
                 let deltaY = event.scrollingDeltaY
+                if abs(deltaY) > 0.01 {
+                    self.lastWheelEventTime = CACurrentMediaTime()
+                    if deltaY > 0 {
+                        self.actions?.onUserScrolled()
+                    }
+                }
                 let offset = self.currentScrollOffset()
                 if deltaY > 0 {
                     let loadingOrSettling = self.store.isLoadingOlderMessages || self.scroll.shouldGateUpwardScroll
@@ -434,6 +467,12 @@ struct NativeMessageTableView: NSViewRepresentable {
                 hoveredRow = (id, msg, rowIndex)
             } else {
                 hoveredRow = nil
+            }
+
+            if let activeReactionID = reactionPicker.presentation?.ownerMessageID,
+               hoveredRow?.id != activeReactionID {
+                hoverOverlayController.setHoveringBubble(false)
+                return
             }
 
             if let activeID = hoverOverlayController.activeMessageID,
@@ -538,6 +577,7 @@ struct NativeMessageTableView: NSViewRepresentable {
                     config: config,
                     actions: actions,
                     actionMenu: actionMenu,
+                    reactionPicker: reactionPicker,
                     controller: hoverOverlayController,
                     containerWidth: tableView.bounds.width,
                     overlayOriginX: x,
@@ -584,11 +624,13 @@ struct NativeMessageTableView: NSViewRepresentable {
             config newConfig: ChatTableRenderConfig,
             isPanelAnimating: Bool,
             actions: ChatTableActions,
-            actionMenu: AppActionMenuController
+            actionMenu: AppActionMenuController,
+            reactionPicker: ReactionPickerController
         ) {
             self.store = store
             self.actions = actions
             self.actionMenu = actionMenu
+            self.reactionPicker = reactionPicker
             let wasPanelAnimating = self.isPanelAnimating
             self.isPanelAnimating = isPanelAnimating
 
@@ -1051,6 +1093,7 @@ struct NativeMessageTableView: NSViewRepresentable {
         func scrollToMessage(id: String, animated: Bool) {
             guard let scrollView, let clipView, let tableView,
                   let rowIndex = rows.firstIndex(where: { $0.stableID == id }) else { return }
+            tableView.layoutSubtreeIfNeeded()
             let rowRect = tableView.rect(ofRow: rowIndex)
             let centeredY = rowRect.midY - clipView.bounds.height * 0.5
             let maxY = max(0, tableView.bounds.height - clipView.bounds.height)
@@ -1119,9 +1162,19 @@ struct NativeMessageTableView: NSViewRepresentable {
 
         private func handleBoundsChanged() {
             guard let clipView, !clipView.suppressBoundsNotifications else { return }
-            let userInitiated = isLiveScrolling || scroll.metrics.isDragging
+            let isProgrammaticAnimation = scrollAnimationLink != nil || scroll.phase == .jumpingToLatest
+            let recentWheel = (CACurrentMediaTime() - lastWheelEventTime) < 0.25
+            let maxOffset = max(0, (tableView?.bounds.height ?? 0) - clipView.bounds.height)
+            let displacedFromBottomWhileFollowing = !isProgrammaticAnimation
+                && scroll.phase == .followingLatest
+                && (maxOffset - currentScrollOffset()) > 110
+            let userInitiated = isLiveScrolling
+                || scroll.metrics.isDragging
+                || (recentWheel && !isProgrammaticAnimation)
+                || displacedFromBottomWhileFollowing
             if userInitiated {
                 hideFastHoverOverlay()
+                reactionPicker.dismiss()
             }
             updateUpwardLockState()
             syncMetrics(userInitiated: userInitiated)
@@ -1222,6 +1275,7 @@ struct NativeMessageTableView: NSViewRepresentable {
                     message: msg,
                     groupPosition: item.position,
                     isThreadFinal: item.isThreadFinal,
+                    isZaloReactionStyle: config.isZaloReactionStyle,
                     showSenderLabel: config.isGroup && !item.samePrev,
                     topSpacing: isFirstMessage ? 0 : (item.samePrev ? 2 : 10),
                     maxBubbleWidth: config.maxBubbleWidth,
@@ -1260,6 +1314,7 @@ struct NativeMessageTableView: NSViewRepresentable {
                     colorScheme: config.colorScheme,
                     liquidGlassEnabled: config.liquidGlassEnabled,
                     actionMenu: actionMenu,
+                    reactionPicker: reactionPicker,
                     content: bubble
                 ).coordinateSpace(name: "chat_container"))
                 return cell
@@ -1279,6 +1334,7 @@ struct NativeMessageTableView: NSViewRepresentable {
                     colorScheme: config.colorScheme,
                     liquidGlassEnabled: config.liquidGlassEnabled,
                     actionMenu: actionMenu,
+                    reactionPicker: reactionPicker,
                     content: indicator
                 ))
                 return cell

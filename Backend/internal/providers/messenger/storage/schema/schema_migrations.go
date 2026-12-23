@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const CurrentDatabaseSchemaVersion = 17
+const CurrentDatabaseSchemaVersion = 18
 
 func CheckDatabaseSchemaVersion(db *sql.DB) error {
 	var version int
@@ -183,6 +183,13 @@ func MigrateDatabaseSchema(ctx context.Context, db *sql.DB) error {
 		case 17:
 			if err := EnsureTableColumn(db, "messages", "mentions", `ALTER TABLE messages ADD COLUMN mentions TEXT NOT NULL DEFAULT ''`); err != nil {
 				return fmt.Errorf("schema migration %d: add message mentions: %w", next, err)
+			}
+		case 18:
+			if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS thread_delivery_receipts (thread_id TEXT NOT NULL, contact_id TEXT NOT NULL, delivered_at INTEGER NOT NULL, PRIMARY KEY(thread_id, contact_id)); CREATE INDEX IF NOT EXISTS thread_delivery_receipts_thread ON thread_delivery_receipts(thread_id)`); err != nil {
+				return fmt.Errorf("schema migration %d: create delivery receipts storage: %w", next, err)
+			}
+			if err := EnsureTableColumn(db, "messages", "delivered_at", `ALTER TABLE messages ADD COLUMN delivered_at INTEGER NOT NULL DEFAULT 0`); err != nil {
+				return fmt.Errorf("schema migration %d: add messages.delivered_at: %w", next, err)
 			}
 		default:
 			return fmt.Errorf("no migration registered for schema version %d", next)

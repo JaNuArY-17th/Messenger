@@ -1,4 +1,6 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 final class ZaloAdapter: MessagingProvider {
@@ -20,6 +22,11 @@ final class ZaloAdapter: MessagingProvider {
 
 private struct ZaloEngineSettingsView: View {
     @Bindable var store: ZaloStore
+    @State private var backupStatus: String?
+    @State private var backupKey = ""
+    @State private var pendingBackupURL: URL?
+    @State private var showKeyPrompt = false
+    @State private var isImportingBackup = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -37,12 +44,72 @@ private struct ZaloEngineSettingsView: View {
 
                 SettingsRowDivider()
 
+                SettingsRow(
+                    title: "Zalo PC Backup (.zl.zip)",
+                    subtitle: backupStatus ?? "Import exported history from Zalo PC."
+                ) {
+                    SettingsActionPill(title: isImportingBackup ? "Importing…" : "Import backup…") {
+                        pickBackupFile()
+                    }
+                    .disabled(isImportingBackup || store.api == nil)
+                }
+
+                SettingsRowDivider()
+
                 SettingsRow(title: "Account Session") {
                     SettingsDestructivePill(title: "Sign out of Zalo") {
                         store.signOut()
                     }
                 }
             }
+        }
+        .alert("Backup decryption key", isPresented: $showKeyPrompt) {
+            TextField("Account UIN:dkey or export key", text: $backupKey)
+            Button("Cancel", role: .cancel) {
+                pendingBackupURL = nil
+                backupKey = ""
+            }
+            Button("Import") {
+                guard let url = pendingBackupURL else { return }
+                let key = backupKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                pendingBackupURL = nil
+                backupKey = ""
+                Task { await runBackupImport(url: url, key: key) }
+            }
+        } message: {
+            Text("Enter the export key for this Zalo PC backup file.")
+        }
+    }
+
+    private func pickBackupFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "zip") ?? .archive]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Select"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await runBackupImport(url: url, key: "") }
+    }
+
+    private func runBackupImport(url: URL, key: String) async {
+        guard let api = store.api else {
+            backupStatus = "Zalo backend unavailable."
+            return
+        }
+        isImportingBackup = true
+        backupStatus = key.isEmpty ? "Auto-detecting key & importing \(url.lastPathComponent)…" : "Importing \(url.lastPathComponent)…"
+        defer { isImportingBackup = false }
+        do {
+            let res = try await api.importBackup(path: url.path, key: key)
+            backupStatus = "Imported \(res.imported) messages (skipped \(res.skipped))."
+            await store.refreshInbox()
+        } catch BackendTransportError.httpFailure(let status, _) where status == 422 && key.isEmpty {
+            pendingBackupURL = url
+            showKeyPrompt = true
+            backupStatus = "Auto-detect failed. Please enter the backup key."
+        } catch {
+            backupStatus = "Import failed: \(error.localizedDescription)"
         }
     }
 }

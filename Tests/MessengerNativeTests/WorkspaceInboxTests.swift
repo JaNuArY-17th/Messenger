@@ -134,6 +134,60 @@ final class WorkspaceInboxTests: XCTestCase {
         XCTAssertFalse(reloaded.isPinned(a))
         XCTAssertEqual(reloaded.unifiedConversations.map(\.id), [b.id, a.id])
     }
+
+    @MainActor
+    func testConnectedProviderReorderingPersistsAndUpdatesNavigationDirection() {
+        let suiteName = "WorkspaceInboxTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let messenger = TestMessagingProvider(account: .init(provider: .messenger, value: "m"), conversations: [])
+        let instagram = TestMessagingProvider(account: .init(provider: .instagram, value: "i"), conversations: [])
+        let zalo = TestMessagingProvider(account: .init(provider: .zalo, value: "z"), conversations: [])
+
+        let workspace = WorkspaceStore(providers: [messenger, instagram, zalo], userDefaults: defaults)
+        XCTAssertEqual(workspace.connectedProviders, [.messenger, .instagram, .zalo])
+
+        // Reorder Zalo to the top of connected providers
+        workspace.moveConnectedProvider(.zalo, to: 0)
+        XCTAssertEqual(workspace.connectedProviders, [.zalo, .messenger, .instagram])
+
+        // Out-of-bounds or no-op moves are ignored
+        workspace.moveConnectedProvider(.zalo, to: -1)
+        workspace.moveConnectedProvider(.zalo, to: 5)
+        workspace.moveConnectedProvider(.zalo, to: 0)
+        XCTAssertEqual(workspace.connectedProviders, [.zalo, .messenger, .instagram])
+
+        // Navigation direction follows custom provider order
+        workspace.navigate(to: .provider(.zalo))
+        workspace.navigate(to: .provider(.messenger))
+        XCTAssertTrue(workspace.headerMovingForward)
+        XCTAssertTrue(workspace.providerMovingForward)
+
+        workspace.navigate(to: .provider(.zalo))
+        XCTAssertFalse(workspace.headerMovingForward)
+        XCTAssertFalse(workspace.providerMovingForward)
+
+        // Order persists across WorkspaceStore instances
+        let reloaded = WorkspaceStore(providers: [messenger, instagram, zalo], userDefaults: defaults)
+        XCTAssertEqual(reloaded.connectedProviders, [.zalo, .messenger, .instagram])
+    }
+
+    @MainActor
+    func testSavedProviderOrderNormalizesInvalidDuplicatesAndMissingCases() {
+        let suiteName = "WorkspaceInboxTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        defaults.set(["zalo", "unknown", "zalo", "instagram"], forKey: "workspace.provider.order")
+
+        let messenger = TestMessagingProvider(account: .init(provider: .messenger, value: "m"), conversations: [])
+        let instagram = TestMessagingProvider(account: .init(provider: .instagram, value: "i"), conversations: [])
+        let zalo = TestMessagingProvider(account: .init(provider: .zalo, value: "z"), conversations: [])
+
+        let workspace = WorkspaceStore(providers: [messenger, instagram, zalo], userDefaults: defaults)
+        XCTAssertEqual(workspace.connectedProviders, [.zalo, .instagram, .messenger])
+    }
 }
 
 @MainActor

@@ -18,7 +18,7 @@ func Prepare(ctx context.Context, db *sql.DB, userID string) error {
 		return err
 	}
 	if current != userID {
-		for _, statement := range []string{`DELETE FROM conversation_themes`, `DELETE FROM thread_themes`, `DELETE FROM message_attachments`, `DELETE FROM thread_message_ranges`, `DELETE FROM thread_read_receipts`, `DELETE FROM thread_participants`, `DELETE FROM contacts`, `DELETE FROM threads`, `DELETE FROM outbox`} {
+		for _, statement := range []string{`DELETE FROM conversation_themes`, `DELETE FROM thread_themes`, `DELETE FROM message_attachments`, `DELETE FROM thread_message_ranges`, `DELETE FROM thread_read_receipts`, `DELETE FROM thread_delivery_receipts`, `DELETE FROM thread_participants`, `DELETE FROM contacts`, `DELETE FROM threads`, `DELETE FROM outbox`} {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
 				return err
 			}

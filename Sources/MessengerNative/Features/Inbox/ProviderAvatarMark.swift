@@ -6,28 +6,30 @@ struct ProviderAvatarMark: View {
     let size: CGFloat
 
     var body: some View {
-        ProviderMark(provider: provider, size: size)
+        let renderSize = provider == .messenger ? size * 1.10 : size
+        ProviderMark(provider: provider, size: renderSize)
             .frame(width: size, height: size)
+            .clipShape(Circle())
             .accessibilityHidden(true)
     }
 }
 
 extension View {
-    /// Đục avatar theo silhouette của logo (nở ra `gap`), rồi vẽ logo đè lên.
+    /// Đục avatar theo hình tròn của badge (nở ra `gap`), rồi vẽ badge tròn đè lên.
     /// Phần gap trong suốt thật, nên thấy màu nền của row phía sau.
     @ViewBuilder
     func providerBadgeCutout(
         provider: MessagingProviderID?,
         markSize: CGFloat,
         offset: CGSize,
-        gap: CGFloat = 2
+        gap: CGFloat = 1
     ) -> some View {
         if let provider {
             self
                 .mask {
                     Rectangle()
                         .overlay {
-                            ProviderCutoutShape(provider: provider, markSize: markSize, gap: gap)
+                            ProviderCutoutShape(markSize: markSize, gap: gap)
                                 .offset(offset)
                                 .blendMode(.destinationOut)
                         }
@@ -44,23 +46,14 @@ extension View {
     }
 }
 
-/// Silhouette logo được "dilate" bằng cách vẽ nhiều bản sao lệch theo vòng tròn bán kính `gap`.
-/// Bám đúng viền logo (tròn, bo góc...) thay vì chỉ phóng to.
+/// Hình tròn cutout nở ra bán kính `gap` so với badge tròn.
 private struct ProviderCutoutShape: View {
-    let provider: MessagingProviderID
     let markSize: CGFloat
     let gap: CGFloat
-    private let steps = 16
 
     var body: some View {
-        ZStack {
-            ProviderMark(provider: provider, size: markSize)
-            ForEach(0..<steps, id: \.self) { i in
-                let angle = Double(i) / Double(steps) * 2 * .pi
-                ProviderMark(provider: provider, size: markSize)
-                    .offset(x: CGFloat(cos(angle)) * gap, y: CGFloat(sin(angle)) * gap)
-            }
-        }
-        .frame(width: markSize, height: markSize)
+        let cutoutSize = markSize + gap * 2
+        Circle()
+            .frame(width: cutoutSize, height: cutoutSize)
     }
 }

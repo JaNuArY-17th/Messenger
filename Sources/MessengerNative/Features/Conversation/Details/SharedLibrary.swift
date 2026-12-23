@@ -69,7 +69,7 @@ struct SharedLibrary: View {
     var body: some View {
         VStack(spacing: 10) {
             HStack {
-                Button(action: back) { Image(systemName: "arrow.left").frame(width: 30, height: 34) }
+                Button(action: back) { Image(systemName: "chevron.left").frame(width: 30, height: 34) }
                     .accessibilityLabel(t("Quay lại", "Back"))
                 Text(store.l10n.mediaSection).font(.googleSans(size: 15, weight: .semibold))
                 Spacer()
@@ -121,7 +121,7 @@ struct SharedLibrary: View {
         let groups = Dictionary(grouping: visible) {
             calendar.dateInterval(of: .month, for: $0.date)?.start ?? $0.date
         }
-        return ScrollView {
+        return CustomScrollView {
             LazyVStack(alignment: .leading, spacing: 6) {
                 ForEach(groups.keys.sorted(by: >), id: \.self) { month in
                     Text(month, format: .dateTime.month(.wide).year()).font(.headline).padding(.vertical, 4)
@@ -131,7 +131,7 @@ struct SharedLibrary: View {
                             columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4
                         ) {
                             ForEach(rows) { item in tile(item.attachment) }
-                        }.scrollTargetLayout()
+                        }
                     } else {
                         ForEach(rows) { item in entry(item.attachment) }
                     }
@@ -153,8 +153,8 @@ struct SharedLibrary: View {
                 } else if groups.isEmpty {
                     Text(store.l10n.noSharedMedia).foregroundStyle(.secondary)
                 }
-            }.scrollTargetLayout()
-        }.scrollPosition(id: Binding(get: { positions[current] }, set: { positions[current] = $0 }))
+            }
+        }
     }
 
     @ViewBuilder private func tile(_ a: MessageAttachment) -> some View {

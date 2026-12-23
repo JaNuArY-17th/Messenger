@@ -57,7 +57,7 @@ func TestRepairStoredMediaIsScopedAndIdempotent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = s.db.Exec("INSERT INTO zalo_messages VALUES(?,?,?,?,?,?,?,?)", account, "u-7", "1", "7", "name", "photo", 1700000000000, false); err != nil {
+		if _, err = s.db.Exec("INSERT INTO zalo_messages(account,thread,id,sender,name,body,ts,outgoing) VALUES(?,?,?,?,?,?,?,?)", account, "u-7", "1", "7", "name", "photo", 1700000000000, false); err != nil {
 			t.Fatal(err)
 		}
 		if _, err = s.db.Exec("INSERT INTO zalo_message_meta VALUES(?,?,?,?)", account, "u-7", "1", string(raw)); err != nil {

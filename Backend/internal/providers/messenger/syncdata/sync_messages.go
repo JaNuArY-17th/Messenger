@@ -45,7 +45,8 @@ func PersistMessageWithReply(ctx context.Context, tx *sql.Tx, messageID string, 
 		_, err := tx.ExecContext(ctx, `UPDATE threads SET unread=1 WHERE id=? AND ?>last_read_at`, threadID, timestamp)
 		return err
 	}
-	return nil
+	_, err := tx.ExecContext(ctx, `UPDATE threads SET last_read_at=MAX(last_read_at, ?), unread=CASE WHEN updated_at<=? THEN 0 ELSE unread END WHERE id=?`, timestamp, timestamp, threadID)
+	return err
 }
 
 // PersistMessageStickerID records the Messenger catalog sticker ID carried by

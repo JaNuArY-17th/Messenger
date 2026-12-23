@@ -151,12 +151,30 @@ extension ZaloStore {
                 guard generation == current, selectedThreadID == threadID else { return }
                 participantActionErrorMessage = nil
                 threadParticipants = members
+                applyZaloSenderAvatars(members, to: threadID)
             } catch {
                 if generation == current, selectedThreadID == threadID {
                     threadParticipants = []
                     participantActionErrorMessage = error.localizedDescription
                 }
             }
+        }
+    }
+
+    func applyZaloSenderAvatars(_ members: [ThreadParticipant], to threadID: String) {
+        var avatars: [String: String] = [:]
+        for member in members where !member.avatarURL.isEmpty {
+            avatars[member.contactID] = member.avatarURL
+        }
+        guard !avatars.isEmpty, var list = messageCache[threadID] else { return }
+        var changed = false
+        for i in list.indices where !list[i].isOutgoing {
+            guard let sid = list[i].senderID, let url = avatars[sid], list[i].senderAvatarURL != url else { continue }
+            list[i].senderAvatarURL = url
+            changed = true
+        }
+        if changed {
+            setZaloMessages(list, for: threadID)
         }
     }
 
@@ -205,7 +223,16 @@ extension ZaloStore {
                 return (mapped, mapped)
             }.value
             guard self.account == account else { return }
-            setZaloMessages(combined, for: id)
+            let avatarMap: [String: String] = selectedThreadID == id
+                ? Dictionary(uniqueKeysWithValues: threadParticipants.compactMap { $0.avatarURL.isEmpty ? nil : ($0.contactID, $0.avatarURL) })
+                : [:]
+            let enriched = avatarMap.isEmpty ? combined : combined.map { msg -> Message in
+                guard !msg.isOutgoing, let sid = msg.senderID, let url = avatarMap[sid], msg.senderAvatarURL != url else { return msg }
+                var copy = msg
+                copy.senderAvatarURL = url
+                return copy
+            }
+            setZaloMessages(enriched, for: id)
             if selectedThreadID == id {
                 historyLoadNeedsRetry = false
                 let remoteMore = page.hasMoreRemote ?? !historyExhausted.contains(id)
@@ -311,13 +338,41 @@ extension ZaloStore {
             ?? MessageGroupInfo(position: .single, samePrev: false, sameNext: false, isThreadFinal: true)
     }
     func sendCurrentDraft() {
-        guard let id = selectedThreadID, let api, !currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !hasUncertainSend(threadID: id) else { return }
+        guard let id = selectedThreadID, let api, !hasUncertainSend(threadID: id) else { return }
         let body = currentDraft
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        let imagesToSend = pastedImagesByThread[id] ?? []
+        guard !trimmed.isEmpty || !imagesToSend.isEmpty else { return }
         let mentionsToSend = pendingDraftMentions
         let replyID = replyingToMessage?.id
         let current = generation
         currentDraft = ""; pendingDraftMentions = []; drafts[id] = nil; replyingToMessage = nil
+        if !imagesToSend.isEmpty {
+            pastedImagesByThread.removeValue(forKey: id)
+            sendingPastedThreadID = id
+            Task {
+                defer { if generation == current && sendingPastedThreadID == id { sendingPastedThreadID = nil } }
+                do {
+                    for (index, img) in imagesToSend.enumerated() {
+                        let ext = (img.filename as NSString).pathExtension.isEmpty ? "png" : (img.filename as NSString).pathExtension
+                        let stagedURL = FileManager.default.temporaryDirectory.appendingPathComponent("zalo-paste-\(UUID().uuidString).\(ext)")
+                        try img.data.write(to: stagedURL)
+                        defer { try? FileManager.default.removeItem(at: stagedURL) }
+                        let caption = (index == 0 && !trimmed.isEmpty) ? body : ""
+                        _ = try await api.sendPhoto(thread: id, filePath: stagedURL.path, caption: caption)
+                    }
+                    guard generation == current else { return }
+                    draftThreads.remove(id)
+                    await loadMessages(id, refresh: true)
+                    await refreshInbox()
+                    outgoingSendThreadID = id; outgoingSendRevision += 1
+                } catch {
+                    guard generation == current else { return }
+                    fileSendErrorMessage = error.localizedDescription
+                }
+            }
+            return
+        }
         Task {
             do {
                 let result = try await api.send(body, thread: id, requestID: UUID().uuidString, replyTo: replyID, mentions: mentionsToSend)
@@ -456,7 +511,44 @@ extension ZaloStore {
 
 extension ZaloStore {
     func openAttachment(_ attachment: MessageAttachment) {
-        if attachment.kind == "image" { previewImageURL = attachment.url }
-        else if let url = URL(string: attachment.url), ZaloMediaLoader.accepts(url) { NSWorkspace.shared.open(url) }
+        if attachment.kind == "image" {
+            previewImageURL = attachment.url
+            return
+        }
+        if let local = URL(string: attachment.url), local.isFileURL, FileManager.default.fileExists(atPath: local.path) {
+            ZaloQuickLookController.shared.show(local)
+            return
+        }
+        if let url = URL(string: attachment.url), ZaloMediaLoader.accepts(url) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func openZaloDirectChat(userID: String, name: String, avatarURL: String?) {
+        let clean = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, clean.allSatisfy(\.isNumber) else { return }
+        let id = "u-" + clean
+        let thread = threads.first { $0.id == id } ?? Conversation(
+            id: id, href: "", title: name.isEmpty ? clean : name,
+            snippet: "", timestampText: "", avatarURL: avatarURL
+        )
+        if !threads.contains(where: { $0.id == id }) {
+            draftThreads.insert(id)
+            threads.insert(thread, at: 0)
+        }
+        selectThread(thread)
+    }
+
+    func sendZaloFriendRequest(userID: String) {
+        guard let api else { return }
+        let clean = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        Task {
+            let _: BackendMutationResult? = try? await api.client.request(
+                "POST",
+                path: "/v1/zalo/friends/\(api.client.encodedPathSegment(clean))/send",
+                body: Data("{}".utf8)
+            )
+        }
     }
 }

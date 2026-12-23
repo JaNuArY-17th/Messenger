@@ -314,7 +314,7 @@ func TestQueryMessagePageUsesStableTimestampAndIDCursor(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if _, err := db.Exec(`CREATE TABLE contacts (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', avatar_url TEXT NOT NULL DEFAULT ''); CREATE TABLE thread_participants (thread_id TEXT NOT NULL, contact_id TEXT NOT NULL, nickname TEXT NOT NULL DEFAULT '', PRIMARY KEY(thread_id, contact_id)); CREATE TABLE messages (id TEXT, thread_id TEXT, sender_id TEXT, body TEXT, timestamp INTEGER, outgoing INTEGER, send_status INTEGER NOT NULL DEFAULT 0, reply_to_id TEXT NOT NULL DEFAULT '', reply_to_sender_id TEXT NOT NULL DEFAULT '', reply_to_snippet TEXT NOT NULL DEFAULT '', unsent INTEGER NOT NULL DEFAULT 0, is_edited INTEGER NOT NULL DEFAULT 0, mentions TEXT NOT NULL DEFAULT '')`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE contacts (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', avatar_url TEXT NOT NULL DEFAULT ''); CREATE TABLE thread_participants (thread_id TEXT NOT NULL, contact_id TEXT NOT NULL, nickname TEXT NOT NULL DEFAULT '', PRIMARY KEY(thread_id, contact_id)); CREATE TABLE messages (id TEXT, thread_id TEXT, sender_id TEXT, body TEXT, timestamp INTEGER, outgoing INTEGER, send_status INTEGER NOT NULL DEFAULT 0, delivered_at INTEGER NOT NULL DEFAULT 0, reply_to_id TEXT NOT NULL DEFAULT '', reply_to_sender_id TEXT NOT NULL DEFAULT '', reply_to_snippet TEXT NOT NULL DEFAULT '', unsent INTEGER NOT NULL DEFAULT 0, is_edited INTEGER NOT NULL DEFAULT 0, mentions TEXT NOT NULL DEFAULT '')`); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"a", "b", "c", "d"} {
@@ -330,9 +330,9 @@ func TestQueryMessagePageUsesStableTimestampAndIDCursor(t *testing.T) {
 	var got []string
 	for rows.Next() {
 		var id, threadID, senderID, senderName, senderAvatar, body, replyToID, replyToSender, replyToSnippet, mentions string
-		var timestamp, sendStatus, isEdited int64
+		var timestamp, sendStatus, deliveredAt, isEdited int64
 		var outgoing bool
-		if err := rows.Scan(&id, &threadID, &senderID, &senderName, &senderAvatar, &body, &timestamp, &outgoing, &sendStatus, &isEdited, &replyToID, &replyToSender, &replyToSnippet, &mentions); err != nil {
+		if err := rows.Scan(&id, &threadID, &senderID, &senderName, &senderAvatar, &body, &timestamp, &outgoing, &sendStatus, &deliveredAt, &isEdited, &replyToID, &replyToSender, &replyToSnippet, &mentions); err != nil {
 			t.Fatal(err)
 		}
 		got = append(got, id)

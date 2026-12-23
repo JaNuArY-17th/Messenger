@@ -157,6 +157,19 @@ func persistSyncThreads(ctx context.Context, tx *sql.Tx, batch *table.LSTable, s
 			}
 		}
 	}
+	for _, receipt := range batch.LSUpdateDeliveryReceipt {
+		if receipt.ThreadKey == 0 || receipt.ContactId == 0 || receipt.DeliveredWatermarkTimestampMs <= 0 {
+			continue
+		}
+		if selfUserID != 0 && receipt.ContactId == selfUserID {
+			continue
+		}
+		threadID := strconv.FormatInt(mapThreadKey(receipt.ThreadKey), 10)
+		touchedThreads[threadID] = struct{}{}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO thread_delivery_receipts (thread_id, contact_id, delivered_at) VALUES (?, ?, ?) ON CONFLICT(thread_id, contact_id) DO UPDATE SET delivered_at=MAX(thread_delivery_receipts.delivered_at, excluded.delivered_at)`, threadID, strconv.FormatInt(receipt.ContactId, 10), receipt.DeliveredWatermarkTimestampMs); err != nil {
+			return err
+		}
+	}
 	for _, typing := range batch.LSUpdateTypingIndicator {
 		if typing.SenderId == selfUserID {
 			continue

@@ -41,3 +41,68 @@ func (s Store) SearchThreads(ctx context.Context, query string) ([]map[string]an
 	}
 	return results, err
 }
+
+func (s Store) SearchMessagesInThread(ctx context.Context, threadID, query string, limit int) ([]map[string]any, error) {
+	results := make([]map[string]any, 0)
+	if s.DB == nil || threadID == "" || query == "" {
+		return results, nil
+	}
+	if limit <= 0 {
+		limit = 50
+	} else if limit > 100 {
+		limit = 100
+	}
+	indexedSearch := len([]rune(query)) >= 3 && !strings.ContainsRune(query, '\x00')
+	var rows *sql.Rows
+	var err error
+	const selectCols = `SELECT m.id, m.thread_id, m.sender_id,
+		COALESCE(NULLIF(tp.nickname, ''), NULLIF(c.name, ''), m.sender_id),
+		COALESCE(c.avatar_url, ''),
+		m.body, m.timestamp, m.outgoing`
+	if indexedSearch {
+		match := `"` + strings.ReplaceAll(query, `"`, `""`) + `"*`
+		rows, err = s.DB.QueryContext(ctx, selectCols+`
+			FROM message_search
+			JOIN messages m ON m.rowid = message_search.rowid
+			LEFT JOIN contacts c ON c.id = m.sender_id
+			LEFT JOIN thread_participants tp ON tp.thread_id = m.thread_id AND tp.contact_id = m.sender_id
+			WHERE m.thread_id = ? AND m.unsent = 0 AND message_search MATCH ?
+			ORDER BY m.timestamp DESC, m.id DESC
+			LIMIT ?`, threadID, match, limit)
+	} else {
+		pattern := "%" + query + "%"
+		rows, err = s.DB.QueryContext(ctx, selectCols+`
+			FROM messages m
+			LEFT JOIN contacts c ON c.id = m.sender_id
+			LEFT JOIN thread_participants tp ON tp.thread_id = m.thread_id AND tp.contact_id = m.sender_id
+			WHERE m.thread_id = ? AND m.unsent = 0 AND m.body LIKE ? COLLATE NOCASE
+			ORDER BY m.timestamp DESC, m.id DESC
+			LIMIT ?`, threadID, pattern, limit)
+	}
+	if err != nil {
+		return results, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, tid, senderID, senderName, senderAvatarURL, body string
+		var timestamp int64
+		var outgoing bool
+		if err := rows.Scan(&id, &tid, &senderID, &senderName, &senderAvatarURL, &body, &timestamp, &outgoing); err != nil {
+			return results, err
+		}
+		item := map[string]any{
+			"id":         id,
+			"threadID":   tid,
+			"senderID":   senderID,
+			"senderName": senderName,
+			"body":       body,
+			"timestamp":  timestamp,
+			"outgoing":   outgoing,
+		}
+		if senderAvatarURL != "" {
+			item["senderAvatarURL"] = senderAvatarURL
+		}
+		results = append(results, item)
+	}
+	return results, rows.Err()
+}

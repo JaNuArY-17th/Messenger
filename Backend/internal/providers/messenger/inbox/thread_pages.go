@@ -21,8 +21,11 @@ type ThreadPageItem struct {
 	ID                  string                `json:"id"`
 	Title               string                `json:"title"`
 	Snippet             string                `json:"snippet"`
+	LastMessageOutgoing bool                  `json:"lastMessageOutgoing,omitempty"`
+	LastSenderName      string                `json:"lastSenderName,omitempty"`
 	AvatarURL           string                `json:"avatarURL,omitempty"`
 	AvatarMembers       []domain.AvatarMember `json:"avatarMembers,omitempty"`
+	MemberCount         int                   `json:"memberCount,omitempty"`
 	UpdatedAt           int64                 `json:"updatedAt"`
 	Unread              bool                  `json:"unread"`
 	Muted               bool                  `json:"muted"`
@@ -126,6 +129,17 @@ func RegisterThreadPageRoute(mux *http.ServeMux, db *sql.DB) {
 		}
 		page.UnreadMessageCount = messageCount
 		hybrid, _ := schema.TableExists(r.Context(), db, "hybrid_thread_mappings")
+		hasMsgUnsent := schema.TableColumnExists(r.Context(), db, "messages", "unsent")
+		hasMsgSender := schema.TableColumnExists(r.Context(), db, "messages", "sender_id")
+		unsentFilter := ""
+		if hasMsgUnsent {
+			unsentFilter = " AND m2.unsent=0"
+		}
+		lastOutgoingExpr := `COALESCE((SELECT m2.outgoing FROM messages m2 WHERE m2.thread_id=t.id` + unsentFilter + ` ORDER BY m2.timestamp DESC, m2.id DESC LIMIT 1), 0)`
+		lastSenderExpr := `''`
+		if hasMsgSender {
+			lastSenderExpr = `CASE WHEN t.is_group=1 AND ` + lastOutgoingExpr + `=0 THEN COALESCE((SELECT COALESCE(NULLIF(tp2.nickname, ''), NULLIF(c2.name, ''), '') FROM messages m2 LEFT JOIN contacts c2 ON c2.id=m2.sender_id LEFT JOIN thread_participants tp2 ON tp2.thread_id=m2.thread_id AND tp2.contact_id=m2.sender_id WHERE m2.thread_id=t.id` + unsentFilter + ` ORDER BY m2.timestamp DESC, m2.id DESC LIMIT 1), '') ELSE '' END`
+		}
 		query := `SELECT t.id,
 			COALESCE(
 				NULLIF(t.title, ''),
@@ -139,6 +153,8 @@ func RegisterThreadPageRoute(mux *http.ServeMux, db *sql.DB) {
 				''
 			) AS resolved_title,
 			t.snippet,
+			` + lastOutgoingExpr + ` AS last_outgoing,
+			` + lastSenderExpr + ` AS last_sender_name,
 			` + mapping.ResolvedAvatarSQL(hybrid) + ` AS resolved_avatar,
 			t.updated_at, t.unread, COALESCE(m.muted, 0), t.is_group, t.is_e2ee, t.custom_emoji, t.custom_emoji_image_url
 			FROM threads t
@@ -158,7 +174,7 @@ func RegisterThreadPageRoute(mux *http.ServeMux, db *sql.DB) {
 		defer rows.Close()
 		for rows.Next() {
 			var item ThreadPageItem
-			if err := rows.Scan(&item.ID, &item.Title, &item.Snippet, &item.AvatarURL, &item.UpdatedAt, &item.Unread, &item.Muted, &item.IsGroup, &item.IsE2EE, &item.CustomEmoji, &item.CustomEmojiImageURL); err != nil {
+			if err := rows.Scan(&item.ID, &item.Title, &item.Snippet, &item.LastMessageOutgoing, &item.LastSenderName, &item.AvatarURL, &item.UpdatedAt, &item.Unread, &item.Muted, &item.IsGroup, &item.IsE2EE, &item.CustomEmoji, &item.CustomEmojiImageURL); err != nil {
 				http.Error(w, "database read failed", http.StatusInternalServerError)
 				return
 			}
@@ -221,7 +237,8 @@ func loadAvatarMembers(ctx context.Context, db *sql.DB, threads []ThreadPageItem
 			return err
 		}
 		i := indexes[threadID]
-		if len(threads[i].AvatarMembers) < 3 {
+		threads[i].MemberCount++
+		if len(threads[i].AvatarMembers) < 4 {
 			member.AvatarURL = mapping.AvatarURLForDisplay(member.AvatarURL)
 			threads[i].AvatarMembers = append(threads[i].AvatarMembers, member)
 		}

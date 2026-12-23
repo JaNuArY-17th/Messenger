@@ -158,8 +158,19 @@ extension MessageBubbleView {
                     cornerRadius: 0,
                     playOnlyOnHover: false,
                     pauseDuration: 1.0,
-                    isPaused: chatMoving
+                    isPaused: chatMoving,
+                    spriteURL: attachment.playableURL,
+                    totalFrames: attachment.totalFrames,
+                    frameDurationMs: attachment.durationMs
                 ) {}
+                .opacity((message.isOptimistic || message.deliveryStatus == "sending") ? 0.72 : 1.0)
+                .overlay {
+                    if message.isOptimistic || message.deliveryStatus == "sending" {
+                        ProgressView()
+                            .controlSize(.small)
+                            .allowsHitTesting(false)
+                    }
+                }
             }
 
             if let poll = message.poll {
@@ -182,6 +193,19 @@ extension MessageBubbleView {
             }
 
             ForEach(grouped.files) { file in
+                if file.kind == "zalo_contact" {
+                    ZaloContactCardView(attachment: file, onPreviewQR: { url in
+                        onPreviewImage(url)
+                    })
+                } else if file.kind == "zalo_call" {
+                    ZaloCallCardView(attachment: file, isOutgoing: message.isOutgoing)
+                        .background(
+                            message.isOutgoing
+                                ? AnyShapeStyle(accentColor)
+                                : AnyShapeStyle(Color(nsColor: .controlBackgroundColor)),
+                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        )
+                } else {
                 let pillLabel = HStack(spacing: 6) {
                     SolarIcon(name: file.kind == "video" ? .videoCamera : .fileSend, size: 13)
                     Text(file.title ?? l10n.attachmentLabel)
@@ -213,10 +237,19 @@ extension MessageBubbleView {
                         pillLabel
                     }
                 }
+                }
             }
 
             ForEach(grouped.links) { link in
-                LinkPreviewCard(attachment: link, maxWidth: min(280, maxBubbleWidth))
+                if link.kind == "location" {
+                    ZaloLocationCardView(attachment: link, maxWidth: min(280, maxBubbleWidth))
+                } else if link.kind == "board" || (link.playableURL?.contains("zinst-stc.zadn.vn") == true) {
+                    ZaloBoardCardView(attachment: link, maxWidth: min(280, maxBubbleWidth))
+                } else if link.compact == true {
+                    ZaloCompactLinkCard(attachment: link, width: min(280, maxBubbleWidth))
+                } else {
+                    LinkPreviewCard(attachment: link, maxWidth: min(280, maxBubbleWidth))
+                }
             }
         }
     }
@@ -232,7 +265,7 @@ extension MessageBubbleView {
             case "image": images.append(item)
             case "sticker": stickers.append(item)
             case "file", "video", "audio": files.append(item)
-            case "link": links.append(item)
+            case "link", "location", "board": links.append(item)
             default: break
             }
         }
@@ -250,7 +283,8 @@ extension MessageBubbleView {
             pointSize: fontSize,
             mentions: message.mentions,
             isOutgoing: message.isOutgoing,
-            includeLinks: true
+            includeLinks: true,
+            mentionLinkScheme: capabilities.contains(.outboxResolution) ? "zalo-mention" : nil
         )
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)

@@ -52,6 +52,11 @@ extension WorkspaceStore {
         get { session.isLoadingOlderMessages }
         set { session.isLoadingOlderMessages = newValue }
     }
+    var isJumpingToMessage: Bool {
+        get { session.isJumpingToMessage }
+        set { session.isJumpingToMessage = newValue }
+    }
+    var isViewingSearchSlice: Bool { session.isViewingSearchSlice }
     var isLoadingReactionDetails: Bool {
         get { session.isLoadingReactionDetails }
         set { session.isLoadingReactionDetails = newValue }
@@ -117,6 +122,9 @@ extension WorkspaceStore {
     func loadOlderPage(for threadID: String) async -> Bool {
         await session.loadOlderPage(for: threadID)
     }
+    func loadMessagesAround(threadID: String, messageID: String, timestampMs: Int64) async -> Bool {
+        await session.loadMessagesAround(threadID: threadID, messageID: messageID, timestampMs: timestampMs)
+    }
     func loadThreadParticipants() {
         session.loadThreadParticipants()
     }
@@ -155,6 +163,9 @@ extension WorkspaceStore {
     }
     func retryActiveThreadLoad() {
         session.retryActiveThreadLoad()
+    }
+    func searchMessagesInThread(threadID: String, query: String) async -> [InThreadMessageMatch] {
+        await session.searchMessagesInThread(threadID: threadID, query: query)
     }
     func searchThreadParticipantsToAdd(_ query: String) {
         session.searchThreadParticipantsToAdd(query)

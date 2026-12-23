@@ -134,3 +134,31 @@ struct LinkPreviewCard: View {
         }
     }
 }
+
+struct ZaloCompactLinkCard: View {
+    static let height: CGFloat = 68
+    let attachment: MessageAttachment
+    let width: CGFloat
+    var body: some View {
+        if let url = URL(string: attachment.url), ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil {
+            Link(destination: url) {
+                HStack(spacing: 10) {
+                    if let preview = attachment.previewURL, !preview.isEmpty {
+                        CachedPhotoView(urlString: preview, maxWidth: 52, cornerRadius: 6,
+                                        fixedFrame: CGSize(width: 52, height: 52)) {}
+                            .allowsHitTesting(false)
+                    }
+                    Text(attachment.title ?? url.absoluteString)
+                        .font(.googleSans(size: 13, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(3)
+                    Spacer(minLength: 0)
+                }
+                .padding(8)
+                .frame(width: width, height: Self.height, alignment: .leading)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}

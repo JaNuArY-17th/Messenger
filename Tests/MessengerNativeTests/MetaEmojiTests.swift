@@ -87,6 +87,11 @@ final class MetaEmojiTests: XCTestCase {
 
         let olderWoman = people.first { $0.emoji == "👵" }
         XCTAssertEqual(olderWoman?.skinToneVariants.count, 5)
+
+        let allEmojis = Set(grouped.values.flatMap { $0.map(\.emoji) })
+        for broken in ["\u{1FAEB}", "\u{1FAF9}", "\u{1FAFA}", "\u{1FACC}", "\u{1FADD}", "\u{1F6D9}", "\u{1FA8B}", "\u{1FA8C}", "\u{1FA8D}"] {
+            XCTAssertFalse(allEmojis.contains(broken), "Broken unsupported emoji \(broken) should be excluded")
+        }
     }
 
     @MainActor

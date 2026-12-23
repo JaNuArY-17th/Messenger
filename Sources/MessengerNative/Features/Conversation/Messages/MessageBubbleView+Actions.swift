@@ -84,61 +84,8 @@ extension MessageBubbleView {
         }
     }
 
-    var reactionPickerBar: some View {
-        HStack(spacing: 2) {
-            ForEach(quickEmojis, id: \.self) { emoji in
-                let isSelected = hasReaction(emoji)
-                let isHovered = hoveredReactionEmoji == emoji
-                Button {
-                    onReact(emoji)
-                    showReactionPicker = false
-                } label: {
-                    MetaEmojiView(emoji: emoji, size: 28)
-                        .scaleEffect(isHovered ? 1.22 : 1.0)
-                        .frame(width: 38, height: 38)
-                        .background(
-                            isSelected
-                                ? Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.11)
-                                : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .onHover { hovering in
-                    withAnimation(.spring(response: 0.2, dampingFraction: 0.7)) {
-                        if hovering {
-                            hoveredReactionEmoji = emoji
-                        } else if hoveredReactionEmoji == emoji {
-                            hoveredReactionEmoji = nil
-                        }
-                    }
-                }
-            }
-
-            Button {
-                showReactionPicker = false
-                DispatchQueue.main.async {
-                    showFullEmojiPicker = true
-                }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 34, height: 34)
-                    .background(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08), in: Circle())
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .padding(.leading, 4)
-            .help(l10n.insertEmoji)
-            .accessibilityLabel(l10n.insertEmoji)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .fixedSize(horizontal: true, vertical: false)
-        .messengerFloatingPanel(Capsule(), shadowRadius: 12, shadowY: 4)
-        .onHover { isHoveringReactionBar = $0 }
+    var selectedNormalizedEmojis: Set<String> {
+        Set(message.reactions.map { ReactionSummary.normalizeEmoji($0.emoji) })
     }
 
     var actionButtonBackground: Color {
@@ -220,85 +167,65 @@ extension MessageBubbleView {
         .accessibilityLabel(l10n.reply)
     }
 
-    var reactionBarHorizontalShift: CGFloat {
-        guard containerWidth > 0, reactButtonMidXInContainer > 0 else { return 0 }
-        let estimatedHalfWidth: CGFloat = 148
-        let margin: CGFloat = 8
-        let leftEdge = reactButtonMidXInContainer - estimatedHalfWidth
-        let rightEdge = reactButtonMidXInContainer + estimatedHalfWidth
-        if leftEdge < margin {
-            return margin - leftEdge
-        }
-        if rightEdge > containerWidth - margin {
-            return (containerWidth - margin) - rightEdge
-        }
-        return 0
-    }
-
     var reactActionButton: some View {
-        Button {
-            showReactionPicker.toggle()
-        } label: {
-            SolarIcon(name: .smileCircle, size: 17)
-                .foregroundStyle(.primary.opacity(0.88))
-                .frame(width: actionButtonSize, height: actionButtonSize)
-                .background(actionButtonBackground, in: Circle())
-        }
-        .buttonStyle(.plain)
-        .help(l10n.react)
-        .accessibilityLabel(l10n.react)
-        .onGeometryChange(for: CGFloat.self) { geo in
-            geo.frame(in: .named("chat_container")).midX
-        } action: { midX in
-            reactButtonMidXInContainer = midX
-        }
-        .overlay(alignment: .top) {
-            if showReactionPicker {
-                reactionPickerBar
-                    .offset(x: reactionBarHorizontalShift, y: -56)
-                    .transition(.scale(scale: 0.9, anchor: .bottom).combined(with: .opacity))
+        GeometryReader { geometry in
+            Button {
+                let frame = geometry.frame(in: .global)
+                reactionPicker.toggle(
+                    ownerMessageID: message.id,
+                    anchorFrameInGlobal: frame,
+                    selectedEmojis: selectedNormalizedEmojis,
+                    insertEmojiLabel: l10n.insertEmoji,
+                    emojis: isZaloReactionStyle ? ReactionPickerController.zaloEmojis : ReactionPickerController.standardEmojis,
+                    showFullPickerButton: !isZaloReactionStyle,
+                    onReact: onReact,
+                    onOpenFullPicker: { showFullEmojiPicker = true }
+                )
+            } label: {
+                SolarIcon(name: .smileCircle, size: 17)
+                    .foregroundStyle(.primary.opacity(0.88))
+                    .frame(width: actionButtonSize, height: actionButtonSize)
+                    .background(actionButtonBackground, in: Circle())
             }
+            .buttonStyle(.plain)
+            .help(l10n.react)
+            .accessibilityLabel(l10n.react)
         }
-        .animation(.spring(response: 0.22, dampingFraction: 0.8), value: showReactionPicker)
-        .onChange(of: showReactionPicker) { _, presented in
-            if presented {
-                installReactionDismissMonitor()
-            } else {
-                removeReactionDismissMonitor()
-                hoveredReactionEmoji = nil
-                isHoveringReactionBar = false
-            }
-        }
-        .onDisappear {
-            removeReactionDismissMonitor()
-        }
+        .frame(width: actionButtonSize, height: actionButtonSize)
     }
 
-    func installReactionDismissMonitor() {
-        removeReactionDismissMonitor()
-        reactionDismissMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { event in
-            if event.type == .keyDown {
-                if event.keyCode == 53 && showReactionPicker {
-                    DispatchQueue.main.async {
-                        showReactionPicker = false
-                    }
-                    return nil
+    var zaloCornerHeartButton: some View {
+        GeometryReader { geometry in
+            Image(systemName: "heart")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 22, height: 22)
+                .background(
+                    (colorScheme == .dark ? Color(white: 0.22) : Color(white: 0.94)),
+                    in: Circle()
+                )
+                .overlay(
+                    Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+                )
+                .contentShape(Circle())
+                .onTapGesture {
+                    onReact("❤️")
                 }
-                return event
-            }
-            if showReactionPicker && !isHoveringReactionBar {
-                DispatchQueue.main.async {
-                    showReactionPicker = false
+                .onLongPressGesture(minimumDuration: 0.35) {
+                    let frame = geometry.frame(in: .global)
+                    reactionPicker.toggle(
+                        ownerMessageID: message.id,
+                        anchorFrameInGlobal: frame,
+                        selectedEmojis: selectedNormalizedEmojis,
+                        insertEmojiLabel: l10n.insertEmoji,
+                        emojis: ReactionPickerController.zaloEmojis,
+                        showFullPickerButton: false,
+                        onReact: onReact,
+                        onOpenFullPicker: {}
+                    )
                 }
-            }
-            return event
+                .help(l10n.react)
         }
-    }
-
-    func removeReactionDismissMonitor() {
-        if let monitor = reactionDismissMonitor {
-            NSEvent.removeMonitor(monitor)
-            reactionDismissMonitor = nil
-        }
+        .frame(width: 22, height: 22)
     }
 }

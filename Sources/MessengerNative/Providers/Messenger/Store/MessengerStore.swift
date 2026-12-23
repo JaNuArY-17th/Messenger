@@ -40,6 +40,7 @@ public final class MessengerStore {
                 restoreDraftBeforeEditing()
                 historyRequest = nil
                 isLoadingOlderMessages = false
+                isJumpingToMessage = false
                 historyLoadNeedsRetry = false
                 hasMoreCachedHistory = false
                 historyHasMoreBefore = nil
@@ -56,6 +57,13 @@ public final class MessengerStore {
     public var showQuickSwitcher: Bool = false
     public var showThreadInfo: Bool = false
     public var showNewChatSheet: Bool = false
+    public var isJumpingToMessage: Bool = false
+    var isViewingSearchSliceByThread: [String: Bool] = [:]
+    var lastAutoReadMessageIDByThread: [String: String] = [:]
+    var isViewingSearchSlice: Bool {
+        guard let tid = selectedThreadID else { return false }
+        return isViewingSearchSliceByThread[tid] == true
+    }
     var forwardingMessage: Message?
     var pendingUnsendMessage: Message?
 

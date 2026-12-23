@@ -189,6 +189,52 @@ public final class NativeMediaCache {
         return decoded
     }
 
+    public func loadSpriteSheet(from urlString: String, totalFrames: Int, frameDurationMs: Int) async -> DecodedAnimatedImage? {
+        guard totalFrames > 1, !urlString.isEmpty else { return nil }
+        let accountID = BackendProcess.shared.activeAccountID
+        let socketPath = BackendProcess.shared.socketPath
+        let generation = cacheGeneration
+        let key = cacheKey(for: "\(urlString)#sprite#\(totalFrames)#\(frameDurationMs)", accountID: accountID, generation: generation, maxPixelSize: nil)
+        if let existing = animatedCache.object(forKey: key as NSString) {
+            return existing.value
+        }
+        guard let url = URL(string: urlString),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        let rawKey = cacheKey(for: urlString, accountID: accountID, generation: generation, maxPixelSize: nil)
+        let cachedRaw = rawDataCache.object(forKey: rawKey as NSString) as Data?
+        let task = Task<DecodedAnimatedImage?, Never> {
+            do {
+                let data: Data
+                if let cachedRaw {
+                    data = cachedRaw
+                } else if let fetched = try await Self.fetchData(from: url, accountID: accountID, socketPath: socketPath) {
+                    data = fetched
+                } else {
+                    return nil
+                }
+                if cachedRaw == nil, data.count <= Self.maxCachedRawDataBytes,
+                   generation == cacheGeneration, accountID == BackendProcess.shared.activeAccountID {
+                    rawDataCache.setObject(data as NSData, forKey: rawKey as NSString, cost: data.count)
+                }
+                return await Task.detached(priority: .utility) {
+                    AnimatedImageDecoder.decodeSpriteStrip(data: data, totalFrames: totalFrames, frameDurationMs: frameDurationMs)
+                }.value
+            } catch {
+                return nil
+            }
+        }
+        inFlightAnimated[key] = task
+        let decoded = await task.value
+        inFlightAnimated.removeValue(forKey: key)
+        guard generation == cacheGeneration, accountID == BackendProcess.shared.activeAccountID else {
+            return nil
+        }
+        if let decoded {
+            animatedCache.setObject(AnimatedImageBox(decoded), forKey: key as NSString, cost: decoded.estimatedByteCost)
+        }
+        return decoded
+    }
+
     private nonisolated static func fetchData(from url: URL, accountID: String?, socketPath: String?) async throws -> Data? {
         if ZaloMediaLoader.shared.contains(url) {
             return try await ZaloMediaLoader.shared.data(from: url)

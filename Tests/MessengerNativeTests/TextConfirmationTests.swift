@@ -23,4 +23,44 @@ final class TextConfirmationTests: XCTestCase {
         XCTAssertEqual(page, [unknown])
         XCTAssertEqual(MessengerStore.confirmText(page, optimisticID: "opt_text_a", serverID: "ack").map(\.id), ["ack"])
     }
+
+    func testReconcilerDoesNotRegressDeliveredStatusToSent() {
+        let existing = [
+            ChatMessage(id: "m1", senderName: "You", isOutgoing: true, text: "hi", timestampMs: 1000, deliveryStatus: "delivered")
+        ]
+        let staleIncoming = [
+            ChatMessage(id: "m1", senderName: "You", isOutgoing: true, text: "hi", timestampMs: 1000, deliveryStatus: "sent")
+        ]
+        let merged = MessageReconciler.reconcileMessages(existing: existing, incoming: staleIncoming)
+        XCTAssertEqual(merged.first?.deliveryStatus, "delivered")
+
+        let windowed = MessageReconciler.mergeMessageWindow(existing: existing, incoming: staleIncoming)
+        XCTAssertEqual(windowed.first?.deliveryStatus, "delivered")
+    }
+
+    func testInThreadSearchFormatting() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let twoWeeksAgo = Int64((now.timeIntervalSince1970 - 14 * 86400) * 1000)
+        XCTAssertEqual(InThreadSearchFormatting.relativeTime(timestampMs: twoWeeksAgo, isVietnamese: true, now: now), "2 tuần")
+        XCTAssertEqual(InThreadSearchFormatting.relativeTime(timestampMs: twoWeeksAgo, isVietnamese: false, now: now), "2w")
+
+        let longBody = String(repeating: "abc ", count: 30) + "từ khóa mục tiêu " + String(repeating: "xyz ", count: 10)
+        let snippet = InThreadSearchFormatting.snippet(body: longBody, query: "mục tiêu", maxLength: 50)
+        XCTAssertTrue(snippet.contains("mục tiêu"))
+        XCTAssertTrue(snippet.hasPrefix("…"))
+    }
+
+    func testConversationFormattedSnippetWithSenderPrefixes() {
+        let outgoing = Conversation(id: "1", href: "", title: "Trung Hiếu", snippet: "b đi đi", timestampText: "16:58", lastMessageOutgoing: true)
+        XCTAssertEqual(outgoing.formattedSnippet(youLabel: "Bạn", fallback: "Tap"), "Bạn: b đi đi")
+
+        let alreadyPrefixed = Conversation(id: "2", href: "", title: "Trung Hiếu", snippet: "Bạn: ok", timestampText: "16:58", lastMessageOutgoing: true)
+        XCTAssertEqual(alreadyPrefixed.formattedSnippet(youLabel: "Bạn", fallback: "Tap"), "Bạn: ok")
+
+        let groupIncoming = Conversation(id: "3", href: "", title: "Group", snippet: "check nhé", timestampText: "10:56", lastMessageOutgoing: false, lastSenderName: "Emm")
+        XCTAssertEqual(groupIncoming.formattedSnippet(youLabel: "Bạn", fallback: "Tap"), "Emm: check nhé")
+
+        let dmIncoming = Conversation(id: "4", href: "", title: "Thanh Thủy", snippet: "c vào click", timestampText: "16:56", lastMessageOutgoing: false)
+        XCTAssertEqual(dmIncoming.formattedSnippet(youLabel: "Bạn", fallback: "Tap"), "c vào click")
+    }
 }

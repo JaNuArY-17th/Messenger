@@ -127,6 +127,7 @@ enum MetaEmojiText {
         mentions: [MessageMention]? = nil,
         isOutgoing: Bool = false,
         includeLinks: Bool = false,
+        mentionLinkScheme: String? = nil,
         store: MetaEmojiStore = .shared
     ) -> Text {
         var styled = AttributedString(text)
@@ -139,6 +140,12 @@ enum MetaEmojiText {
                       let upper = AttributedString.Index(range.upperBound, within: styled) else { continue }
                 styled[lower..<upper].font = .googleSans(size: pointSize, weight: .semibold)
                 styled[lower..<upper].backgroundColor = pillColor
+                if let scheme = mentionLinkScheme,
+                   mention.type != "everyone",
+                   !mention.userID.isEmpty,
+                   let url = URL(string: "\(scheme)://\(mention.userID)") {
+                    styled[lower..<upper].link = url
+                }
             }
         }
         if includeLinks,

@@ -19,6 +19,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waMsgApplication"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	waTypes "go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 	_ "modernc.org/sqlite"
 )
@@ -340,5 +341,46 @@ func TestPersistEncryptedHistoryPageSkipsAdminEntriesAndStoresRelativeDirectPath
 	var partCount int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM thread_participants WHERE thread_id='9001' AND contact_id='300'`).Scan(&partCount); err != nil || partCount != 1 {
 		t.Fatalf("expected sender 300 in thread_participants, count=%d err=%v", partCount, err)
+	}
+}
+
+func TestHandleRealtimeE2EEChatPresenceAllowsEmptySenderInDM(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, stmt := range []string{
+		`CREATE TABLE typing_indicators (thread_id TEXT NOT NULL, sender_id TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(thread_id, sender_id))`,
+		`CREATE TABLE sync_events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	state := &messengerRuntime{db: db}
+	evt := &events.ChatPresence{
+		MessageSource: waTypes.MessageSource{
+			Chat:   waTypes.JID{User: "9001", Server: waTypes.DefaultUserServer},
+			Sender: waTypes.JID{},
+		},
+		State: waTypes.ChatPresenceComposing,
+	}
+	handleRealtimeE2EEChatPresence(state, 200, evt)
+
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM typing_indicators WHERE thread_id='9001' AND sender_id='9001'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("expected typing indicator for DM peer when Sender.User is empty, count=%d err=%v", count, err)
+	}
+	var eventThread string
+	if err := db.QueryRow(`SELECT thread_id FROM sync_events ORDER BY sequence DESC LIMIT 1`).Scan(&eventThread); err != nil || eventThread != "typing:9001" {
+		t.Fatalf("expected typing:9001 sync event, got %q (err=%v)", eventThread, err)
+	}
+
+	evt.State = waTypes.ChatPresencePaused
+	handleRealtimeE2EEChatPresence(state, 200, evt)
+	if err := db.QueryRow(`SELECT COUNT(*) FROM typing_indicators WHERE thread_id='9001'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("expected typing indicator cleared on pause, count=%d err=%v", count, err)
 	}
 }

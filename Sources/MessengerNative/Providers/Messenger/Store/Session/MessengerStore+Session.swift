@@ -309,6 +309,8 @@ extension MessengerStore {
                         if let selectedThreadID, changedThreadIDs.contains(selectedThreadID) {
                             try await loadNativeMessages(threadID: selectedThreadID, socketPath: socketPath)
                             try await refreshNativeTypingIndicator(threadID: selectedThreadID, socketPath: socketPath)
+                        } else if let selectedThreadID, typingThreadIDs.contains(selectedThreadID) {
+                            try await refreshNativeTypingIndicator(threadID: selectedThreadID, socketPath: socketPath)
                         }
                     } else if let selectedThreadID, typingThreadIDs.contains(selectedThreadID) {
                         try await refreshNativeTypingIndicator(threadID: selectedThreadID, socketPath: socketPath)

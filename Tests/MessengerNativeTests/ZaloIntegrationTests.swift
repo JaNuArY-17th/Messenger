@@ -27,19 +27,30 @@ struct ZaloIntegrationTests {
     }
 
     @Test func capabilitiesReflectSDKIntegration() {
-        #expect(MessagingCapabilities.zalo.contains(.pinning))
-        #expect(MessagingCapabilities.zalo.contains(.outboxResolution))
-        #expect(!MessagingCapabilities.zalo.contains(.attachments))
-        #expect(MessagingCapabilities.zalo.contains([.replies, .textRepliesOnly]))
+        #expect(MessagingCapabilities.zalo.contains([.pinning, .outboxResolution, .replies, .reactions, .unsending, .deletion, .forwarding, .mentions, .groups, .groupManagement, .polls, .blocking, .stickers, .attachments]))
+        #expect(!MessagingCapabilities.zalo.contains(.textRepliesOnly))
     }
 
     @Test func restrictsCDNHosts() {
         #expect(ZaloMediaLoader.accepts(URL(string: "https://s120.avatar.zaloapp.com/a")!))
         #expect(ZaloMediaLoader.accepts(URL(string: "https://photo.zadn.vn/a")!))
+        #expect(ZaloMediaLoader.accepts(URL(string: "https://photo-stal-32.zdn.vn/no/jxl/a.jxl")!))
         for value in ["http://zadn.vn/a", "https://zadn.vn.evil.test/a",
                       "https://user@zaloapp.com/a", "https://zadn.vn:444/a"] {
             #expect(!ZaloMediaLoader.accepts(URL(string: value)!))
         }
+    }
+
+    @Test func decodesRichLinksWithoutDuplicatingBody() throws {
+        let data = Data("""
+        {"id":"1","senderID":"7","senderName":"News","body":"Main","timestamp":1000,"outgoing":false,
+         "attachments":[{"id":"a","kind":"link","url":"https://example.com/a","title":"Main"},
+                        {"id":"b","kind":"link","url":"https://example.com/b","title":"Second","compact":true}]}
+        """.utf8)
+        let message = try JSONDecoder().decode(ZaloMessage.self, from: data).message(previous: nil)
+        #expect(message.text.isEmpty)
+        #expect(message.attachments.count == 2)
+        #expect(message.attachments.last?.compact == true)
     }
 
     @Test func decodesAndOrdersMessages() throws {

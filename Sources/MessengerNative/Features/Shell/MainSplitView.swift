@@ -28,6 +28,7 @@ struct MainSplitView: View {
     @State private var loginProvider: MessagingProviderID = .messenger
     @State private var loginMovingForward = true
     @State private var actionMenu = AppActionMenuController()
+    @State private var reactionPicker = ReactionPickerController()
 
     var body: some View {
         ZStack {
@@ -451,7 +452,11 @@ struct MainSplitView: View {
         .overlay {
             AppActionMenuLayer(controller: actionMenu)
         }
+        .overlay {
+            ReactionPickerLayer(controller: reactionPicker)
+        }
         .environment(actionMenu)
+        .environment(reactionPicker)
     }
 
     private func openConnectModal() {
@@ -585,7 +590,7 @@ private struct WindowLiveResizeObserver: NSViewRepresentable {
         }
     }
 
-    final class Coordinator {
+    final class Coordinator: @unchecked Sendable {
         var onStart: () -> Void
         var onEnd: () -> Void
         private weak var observedWindow: NSWindow?

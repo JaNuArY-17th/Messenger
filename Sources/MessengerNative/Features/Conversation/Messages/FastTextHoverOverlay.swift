@@ -6,15 +6,13 @@ final class FastTextHoverController {
     var activeMessageID: String?
     var isHoveringBubble = false
     var showTimestamp = false
-    var showReactionPicker = false
     var showFullEmojiPicker = false
     var isHoveringOverlay = false
-    var isHoveringReactionBar = false
 
     @ObservationIgnored private var timestampTask: Task<Void, Never>?
 
     var isInteractiveOpen: Bool {
-        showReactionPicker || showFullEmojiPicker || isHoveringOverlay
+        showFullEmojiPicker || isHoveringOverlay
     }
 
     func activate(messageID: String) {
@@ -23,9 +21,7 @@ final class FastTextHoverController {
             timestampTask = nil
             isHoveringBubble = false
             showTimestamp = false
-            showReactionPicker = false
             showFullEmojiPicker = false
-            isHoveringReactionBar = false
         }
         activeMessageID = messageID
     }
@@ -56,10 +52,8 @@ final class FastTextHoverController {
         activeMessageID = nil
         isHoveringBubble = false
         showTimestamp = false
-        showReactionPicker = false
         showFullEmojiPicker = false
         isHoveringOverlay = false
-        isHoveringReactionBar = false
     }
 }
 
@@ -70,30 +64,14 @@ struct FastTextHoverOverlay: View {
     let config: ChatTableRenderConfig
     let actions: ChatTableActions
     let actionMenu: AppActionMenuController
+    let reactionPicker: ReactionPickerController
     @Bindable var controller: FastTextHoverController
     var containerWidth: CGFloat = 0
     var overlayOriginX: CGFloat = 0
     let onHoveringOverlay: (Bool) -> Void
 
-    @State private var hoveredEmoji: String?
-    @State private var dismissMonitor: Any?
-    @State private var reactButtonMidXInOverlay: CGFloat = 0
-    private let quickEmojis = ["❤️", "😆", "😮", "😢", "😠", "👍"]
-
-    private var reactionBarHorizontalShift: CGFloat {
-        guard containerWidth > 0, reactButtonMidXInOverlay > 0 else { return 0 }
-        let centerInContainer = overlayOriginX + reactButtonMidXInOverlay
-        let estimatedHalfWidth: CGFloat = 148
-        let margin: CGFloat = 8
-        let leftEdge = centerInContainer - estimatedHalfWidth
-        let rightEdge = centerInContainer + estimatedHalfWidth
-        if leftEdge < margin {
-            return margin - leftEdge
-        }
-        if rightEdge > containerWidth - margin {
-            return (containerWidth - margin) - rightEdge
-        }
-        return 0
+    private var selectedNormalizedEmojis: Set<String> {
+        Set(message.reactions.map { ReactionSummary.normalizeEmoji($0.emoji) })
     }
 
     private var actionButtonSize: CGFloat { config.isCompact ? 30 : 34 }
@@ -131,28 +109,29 @@ struct FastTextHoverOverlay: View {
             Color.clear
             HStack(spacing: 5) {
                 if config.capabilities.contains(.reactions) {
-                    Button {
-                        controller.showReactionPicker.toggle()
-                    } label: {
-                        SolarIcon(name: .smileCircle, size: 17)
-                            .foregroundStyle(.primary.opacity(0.88))
-                            .frame(width: actionButtonSize, height: actionButtonSize)
-                            .background(buttonBg, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(actions.l10n.react)
-                    .onGeometryChange(for: CGFloat.self) { geo in
-                        geo.frame(in: .named("fast_hover_overlay")).midX
-                    } action: { midX in
-                        reactButtonMidXInOverlay = midX
-                    }
-                    .overlay(alignment: .top) {
-                        if controller.showReactionPicker {
-                            reactionPickerBar
-                                .offset(x: reactionBarHorizontalShift, y: -54)
-                                .transition(.scale(scale: 0.9, anchor: .bottom).combined(with: .opacity))
+                    GeometryReader { geo in
+                        Button {
+                            let frame = geo.frame(in: .global)
+                            reactionPicker.toggle(
+                                ownerMessageID: message.id,
+                                anchorFrameInGlobal: frame,
+                                selectedEmojis: selectedNormalizedEmojis,
+                                insertEmojiLabel: actions.l10n.insertEmoji,
+                                emojis: config.isZaloReactionStyle ? ReactionPickerController.zaloEmojis : ReactionPickerController.standardEmojis,
+                                showFullPickerButton: !config.isZaloReactionStyle,
+                                onReact: { emoji in actions.onReact(message, emoji) },
+                                onOpenFullPicker: { controller.showFullEmojiPicker = true }
+                            )
+                        } label: {
+                            SolarIcon(name: .smileCircle, size: 17)
+                                .foregroundStyle(.primary.opacity(0.88))
+                                .frame(width: actionButtonSize, height: actionButtonSize)
+                                .background(buttonBg, in: Circle())
                         }
+                        .buttonStyle(.plain)
+                        .help(actions.l10n.react)
                     }
+                    .frame(width: actionButtonSize, height: actionButtonSize)
                 }
                 if canReply {
                     Button { actions.onReply(message) } label: {
@@ -231,73 +210,5 @@ struct FastTextHoverOverlay: View {
         .coordinateSpace(name: "fast_hover_overlay")
         .environment(\.colorScheme, config.colorScheme)
         .environment(\.liquidGlassEnabled, config.liquidGlassEnabled)
-        .onChange(of: controller.showReactionPicker) { _, open in
-            if open { installDismissMonitor() } else { removeDismissMonitor() }
-        }
-        .onDisappear { removeDismissMonitor() }
-    }
-
-    private func installDismissMonitor() {
-        removeDismissMonitor()
-        dismissMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { event in
-            if event.type == .keyDown {
-                if event.keyCode == 53 && controller.showReactionPicker {
-                    DispatchQueue.main.async {
-                        controller.showReactionPicker = false
-                    }
-                    return nil
-                }
-                return event
-            }
-            if controller.showReactionPicker && !controller.isHoveringReactionBar {
-                DispatchQueue.main.async {
-                    controller.showReactionPicker = false
-                }
-            }
-            return event
-        }
-    }
-
-    private func removeDismissMonitor() {
-        if let monitor = dismissMonitor {
-            NSEvent.removeMonitor(monitor)
-            dismissMonitor = nil
-        }
-    }
-
-    private var reactionPickerBar: some View {
-        HStack(spacing: 2) {
-            ForEach(quickEmojis, id: \.self) { emoji in
-                Button {
-                    actions.onReact(message, emoji)
-                    controller.showReactionPicker = false
-                } label: {
-                    MetaEmojiView(emoji: emoji, size: 26)
-                        .scaleEffect(hoveredEmoji == emoji ? 1.2 : 1.0)
-                        .frame(width: 36, height: 36)
-                }
-                .buttonStyle(.plain)
-                .onHover { hoveredEmoji = $0 ? emoji : (hoveredEmoji == emoji ? nil : hoveredEmoji) }
-            }
-            Button {
-                controller.showReactionPicker = false
-                DispatchQueue.main.async {
-                    controller.showFullEmojiPicker = true
-                }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 32, height: 32)
-                    .background(Color.primary.opacity(config.colorScheme == .dark ? 0.14 : 0.08), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .padding(.leading, 4)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .fixedSize()
-        .messengerFloatingPanel(Capsule(), shadowRadius: 12, shadowY: 4)
-        .onHover { controller.isHoveringReactionBar = $0 }
     }
 }

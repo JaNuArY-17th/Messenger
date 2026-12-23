@@ -110,4 +110,80 @@ final class MessageHistoryScrollTests: XCTestCase {
         XCTAssertFalse(coordinator.isUpwardScrollLocked)
         XCTAssertFalse(coordinator.shouldGateUpwardScroll)
     }
+
+    @MainActor
+    func testScrollToLatestAppearsAfterUserScrollsUpAndHidesOnJump() {
+        let coordinator = ChatScrollCoordinator()
+        let store = WorkspaceStore()
+        coordinator.phase = .followingLatest
+        XCTAssertTrue(coordinator.following)
+
+        coordinator.handleScroll(
+            offset: 200,
+            maximum: 600,
+            visibleHeight: 400,
+            userInitiated: true,
+            store: store
+        )
+        XCTAssertEqual(coordinator.phase, .readingHistory)
+        XCTAssertFalse(coordinator.following)
+
+        coordinator.jump(store, animated: false)
+        XCTAssertEqual(coordinator.phase, .followingLatest)
+        XCTAssertTrue(coordinator.following)
+    }
+
+    @MainActor
+    func testComposerClipViewLocksVerticalOriginWhenSingleLine() {
+        let clipView = ComposerClipView(frame: NSRect(x: 0, y: 0, width: 300, height: 30))
+        let doc = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 140))
+        clipView.documentView = doc
+
+        clipView.isVerticalScrollLocked = true
+        XCTAssertEqual(clipView.constrainBoundsRect(NSRect(x: 0, y: 6, width: 300, height: 30)).origin.y, 0)
+        XCTAssertEqual(clipView.constrainBoundsRect(NSRect(x: 0, y: -8, width: 300, height: 30)).origin.y, 0)
+
+        clipView.isVerticalScrollLocked = false
+        XCTAssertEqual(clipView.constrainBoundsRect(NSRect(x: 0, y: 24, width: 300, height: 30)).origin.y, 24)
+    }
+
+    @MainActor
+    func testFailedMediaPreservesAttachmentAndRetries() {
+        let store = MessengerStore()
+        store.selectedThreadID = "t-1"
+        let sticker = StickerItem(stickerID: "s-1", attachmentID: "a-1", mimeType: "image/webp", width: 120, height: 120, updatedAt: 1000)
+        let attachment = MessageAttachment(
+            id: sticker.attachmentID,
+            kind: "sticker",
+            url: "messengernative-media://media/\(sticker.attachmentID)",
+            aspectRatio: 1.0,
+            title: "Sticker",
+            mimeType: "image/webp"
+        )
+        let optID = "opt_picker_test"
+        let optimistic = Message(
+            id: optID,
+            senderName: "You",
+            isOutgoing: true,
+            text: "",
+            timestampMs: 1000,
+            attachments: [attachment],
+            deliveryStatus: "sending",
+            isOptimistic: true
+        )
+        store.setMessages([optimistic], for: "t-1")
+        store.markMessageAsFailed(id: optID, in: "t-1")
+        store.failedMediaPayloadsByMessageID["failed_\(optID)"] = .sticker(item: sticker, threadID: "t-1")
+
+        let failed = store.messagesByThread["t-1"]?.first
+        XCTAssertEqual(failed?.id, "failed_\(optID)")
+        XCTAssertEqual(failed?.attachments.count, 1)
+        XCTAssertEqual(failed?.deliveryStatus, "Failed")
+
+        if let failed {
+            store.retryFailedMessage(failed)
+        }
+        XCTAssertNil(store.failedMediaPayloadsByMessageID["failed_\(optID)"])
+        XCTAssertTrue(store.messagesByThread["t-1"]?.isEmpty ?? false)
+    }
 }

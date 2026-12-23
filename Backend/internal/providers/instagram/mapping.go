@@ -12,10 +12,13 @@ import (
 type thread struct {
 	ID            string                `json:"id"`
 	URLID         string                `json:"urlID"`
-	Title         string                `json:"title"`
-	Snippet       string                `json:"snippet"`
-	AvatarURL     string                `json:"avatarURL"`
+	Title               string                `json:"title"`
+	Snippet             string                `json:"snippet"`
+	LastMessageOutgoing bool                  `json:"lastMessageOutgoing,omitempty"`
+	LastSenderName      string                `json:"lastSenderName,omitempty"`
+	AvatarURL           string                `json:"avatarURL"`
 	AvatarMembers []domain.AvatarMember `json:"avatarMembers,omitempty"`
+	MemberCount   int                   `json:"memberCount,omitempty"`
 	UpdatedAt     int64                 `json:"updatedAt"`
 	Unread        bool                  `json:"unread"`
 	Muted         bool                  `json:"muted"`
@@ -145,16 +148,16 @@ func mapThread(t *slidetypes.ThreadInfo, viewer string) thread {
 				continue
 			}
 			seen[u.ID] = true
-			name := u.FullName
-			if name == "" {
-				name = u.Username
-			}
-			if name == "" {
-				name = u.ID
-			}
-			out.AvatarMembers = append(out.AvatarMembers, domain.AvatarMember{ID: u.ID, Name: name, AvatarURL: u.ProfilePicURL})
-			if len(out.AvatarMembers) == 3 {
-				break
+			out.MemberCount++
+			if len(out.AvatarMembers) < 4 {
+				name := u.FullName
+				if name == "" {
+					name = u.Username
+				}
+				if name == "" {
+					name = u.ID
+				}
+				out.AvatarMembers = append(out.AvatarMembers, domain.AvatarMember{ID: u.ID, Name: name, AvatarURL: u.ProfilePicURL})
 			}
 		}
 	}
@@ -166,6 +169,10 @@ func mapThread(t *slidetypes.ThreadInfo, viewer string) thread {
 		out.Snippet = m.TextBody
 		if out.Snippet == "" {
 			out.Snippet = "Media message"
+		}
+		out.LastMessageOutgoing = viewer != "" && strconv.FormatInt(m.SenderFBID, 10) == viewer
+		if out.IsGroup && !out.LastMessageOutgoing && m.Sender != nil {
+			out.LastSenderName = strings.TrimSpace(m.Sender.Name)
 		}
 	}
 	return out

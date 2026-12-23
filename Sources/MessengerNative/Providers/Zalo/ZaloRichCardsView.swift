@@ -1,0 +1,480 @@
+import AppKit
+import MapKit
+import SwiftUI
+
+/// Zalo-specific contact card ("Danh thiếp Zalo") inspired by zalolite ContactCard.swift.
+struct ZaloContactCardView: View {
+    let attachment: MessageAttachment
+    var onOpenDirect: ((String, String, String?) -> Void)? = nil
+    var onAddFriend: ((String) -> Void)? = nil
+    var onPreviewQR: ((String) -> Void)? = nil
+    @State private var requested = false
+
+    private var userID: String {
+        if !attachment.id.isEmpty { return attachment.id }
+        return attachment.previewDescription ?? ""
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 12) {
+                HStack(spacing: 10) {
+                    CachedAvatarView(urlString: attachment.previewURL, title: attachment.title ?? "Zalo", size: 42)
+                        .overlay { Circle().strokeBorder(.white.opacity(0.65), lineWidth: 1.5) }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(attachment.title ?? "Danh thiếp Zalo")
+                            .font(.googleSans(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                        Text("Danh thiếp Zalo")
+                            .font(.googleSans(size: 11.5))
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                }
+                Spacer(minLength: 8)
+                if !attachment.url.isEmpty {
+                    CachedAvatarView(urlString: attachment.url, title: "QR", size: 46)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .onTapGesture { onPreviewQR?(attachment.url) }
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                LinearGradient(
+                    colors: [Color(red: 0.13, green: 0.36, blue: 0.85), Color(red: 0.20, green: 0.50, blue: 0.95)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+
+            if !userID.isEmpty {
+                HStack(spacing: 0) {
+                    Button {
+                        requested = true
+                        onAddFriend?(userID)
+                    } label: {
+                        Text(requested ? "Đã gửi lời mời" : "Kết bạn")
+                            .font(.googleSans(size: 12.5, weight: .semibold))
+                            .foregroundStyle(requested ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.accentColor))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(requested)
+
+                    Divider().frame(height: 18)
+
+                    Button {
+                        onOpenDirect?(userID, attachment.title ?? userID, attachment.previewURL)
+                    } label: {
+                        Text("Nhắn tin")
+                            .font(.googleSans(size: 12.5, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .background(Color(nsColor: .controlBackgroundColor))
+            }
+        }
+        .frame(width: 280)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+        }
+    }
+}
+
+/// Compact Zalo call card (audio / video / missed / declined) inspired by zalolite MediaCards.swift.
+struct ZaloCallCardView: View {
+    let attachment: MessageAttachment
+    let isOutgoing: Bool
+
+    private var isVideo: Bool { attachment.id == "video" }
+    private var title: String { attachment.title ?? (isVideo ? "Cuộc gọi video" : "Cuộc gọi thoại") }
+    private var isMissed: Bool { title.contains("nhỡ") || title.contains("từ chối") }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: isVideo ? "video.fill" : "phone.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(isMissed ? .red : (isOutgoing ? .white : .accentColor))
+                .frame(width: 30, height: 30)
+                .background(
+                    (isMissed ? Color.red.opacity(0.14) : (isOutgoing ? Color.white.opacity(0.20) : Color.accentColor.opacity(0.14))),
+                    in: Circle()
+                )
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.googleSans(size: 13, weight: .semibold))
+                    .foregroundStyle(isOutgoing ? .white : .primary)
+                if let dur = attachment.fileSize, dur > 0 {
+                    Text(String(format: "%d:%02d", dur / 60, dur % 60))
+                        .font(.googleSans(size: 11))
+                        .foregroundStyle(isOutgoing ? .white.opacity(0.8) : .secondary)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+    }
+}
+
+/// Centered muted notice pill for Zalo group system notices.
+struct ZaloSystemNoticeRow: View {
+    let text: String
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 24)
+            Text(text)
+                .font(.googleSans(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .background(Color.primary.opacity(0.05), in: Capsule())
+            Spacer(minLength: 24)
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+extension Notification.Name {
+    static let zaloScrollToMessage = Notification.Name("ZaloScrollToMessage")
+}
+
+/// In-conversation search bar (`n/N`, Enter / ⇧Enter, Esc).
+struct ZaloInChatSearchBar: View {
+    @Binding var query: String
+    let matches: [InThreadMessageMatch]
+    @Binding var currentIndex: Int
+    var emptyHint: String? = nil
+    let onJump: (String) -> Void
+    let onClose: () -> Void
+    @FocusState private var isFocused: Bool
+
+    private var counterText: String {
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
+        guard !matches.isEmpty else { return "0/0" }
+        return "\(currentIndex + 1)/\(matches.count)"
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            TextField("Tìm trong hội thoại…", text: $query)
+                .textFieldStyle(.plain)
+                .font(.googleSans(size: 13))
+                .focused($isFocused)
+                .onSubmit {
+                    step(delta: NSEvent.modifierFlags.contains(.shift) ? -1 : 1)
+                }
+
+            if !counterText.isEmpty {
+                if matches.isEmpty, let emptyHint, !emptyHint.isEmpty {
+                    Text(emptyHint)
+                        .font(.googleSans(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Text(counterText)
+                    .font(.googleSans(size: 11.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+
+            Button { step(delta: -1) } label: {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .buttonStyle(.plain)
+            .disabled(matches.isEmpty)
+            .help("Kết quả mới hơn (⇧Enter)")
+
+            Button { step(delta: 1) } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .buttonStyle(.plain)
+            .disabled(matches.isEmpty)
+            .help("Kết quả cũ hơn (Enter)")
+
+            Button(action: onClose) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.escape, modifiers: [])
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.92))
+        .overlay(alignment: .bottom) { Divider() }
+        .onAppear { isFocused = true }
+    }
+
+    private func step(delta: Int) {
+        guard !matches.isEmpty else { return }
+        let next = (currentIndex + delta + matches.count) % matches.count
+        currentIndex = next
+        onJump(matches[next].id)
+    }
+}
+
+/// Profile popover shown when clicking a Zalo `@mention` in chat (inspired by zalolite re-notes/88).
+struct ZaloMentionProfilePopover: View {
+    let userID: String
+    let name: String
+    let avatarURL: String?
+    let onMessage: () -> Void
+    let onAddFriend: () -> Void
+    let onClose: () -> Void
+    @State private var requested = false
+    @State private var detailedProfile: DetailedZaloProfile?
+
+    private struct DetailedZaloProfile: Decodable {
+        let userID: String
+        let displayName: String
+        let avatarURL: String?
+        let status: String?
+        let isOfficial: Bool?
+        let friendship: String?
+    }
+
+    var body: some View {
+        let shownName = (detailedProfile?.displayName.isEmpty == false) ? detailedProfile!.displayName : name
+        let shownAvatar = detailedProfile?.avatarURL ?? avatarURL
+        let isOfficial = detailedProfile?.isOfficial == true
+        let isFriend = detailedProfile?.friendship == "friend"
+
+        VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                CachedAvatarView(urlString: shownAvatar, title: shownName, size: 42)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text(shownName)
+                            .font(.googleSans(size: 14, weight: .semibold))
+                            .lineLimit(2)
+                        if isOfficial {
+                            Image(systemName: "checkmark.seal.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.blue)
+                        }
+                    }
+                    if let status = detailedProfile?.status, !status.isEmpty {
+                        Text(status)
+                            .font(.googleSans(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    } else {
+                        Text("ID: \(userID)")
+                            .font(.googleSans(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 8) {
+                if !isOfficial && !isFriend {
+                    Button {
+                        requested = true
+                        onAddFriend()
+                    } label: {
+                        Text(requested ? "Đã gửi lời mời" : "Kết bạn")
+                            .font(.googleSans(size: 12, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(requested)
+                }
+
+                Button {
+                    onMessage()
+                    onClose()
+                } label: {
+                    Text("Nhắn tin")
+                        .font(.googleSans(size: 12, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(14)
+        .frame(width: 260)
+        .task(id: userID) {
+            guard let socketPath = BackendProcess.shared.socketPath,
+                  !userID.isEmpty else { return }
+            let api = BackendAPIClient(socketPath: socketPath, accountID: BackendProcess.shared.activeAccountID)
+            detailedProfile = try? await api.get("/v1/zalo/profile/" + api.encodedPathSegment(userID))
+        }
+    }
+}
+
+/// Interactive MapKit card for Zalo `chat.location` / `chat.location.new` messages.
+struct ZaloLocationCardView: View {
+    let attachment: MessageAttachment
+    let maxWidth: CGFloat
+
+    private var coordinate: CLLocationCoordinate2D? {
+        guard let desc = attachment.previewDescription else { return nil }
+        let parts = desc.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard parts.count == 2, let lat = Double(parts[0]), let lon = Double(parts[1]) else { return nil }
+        return CLLocationCoordinate2D(latitude: lat, longitude: lon)
+    }
+
+    var body: some View {
+        Button {
+            if let url = URL(string: attachment.url) {
+                NSWorkspace.shared.open(url)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                if let coord = coordinate {
+                    let region = MKCoordinateRegion(
+                        center: coord,
+                        span: MKCoordinateSpan(latitudeDelta: 0.01, longitudeDelta: 0.01)
+                    )
+                    Map(initialPosition: .region(region), interactionModes: []) {
+                        Marker(attachment.title ?? "Location", coordinate: coord)
+                    }
+                    .frame(width: maxWidth, height: 136)
+                    .clipped()
+                }
+                HStack(spacing: 8) {
+                    Image(systemName: "mappin.and.ellipse")
+                        .foregroundStyle(.red)
+                    Text(attachment.title ?? "Vị trí được chia sẻ")
+                        .font(.googleSans(size: 12.5, weight: .medium))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+            }
+            .frame(width: maxWidth, alignment: .leading)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Multi-part Official Account / e-card / broadcast card (`chat.list.action`, `chat.ecard`, `chat.webcontent`).
+struct ZaloBoardCardView: View {
+    let attachment: MessageAttachment
+    let maxWidth: CGFloat
+
+    @State private var broadcastText: String?
+    @State private var broadcastBanner: String?
+
+    private struct Part: Decodable {
+        let title: String?
+        let desc: String?
+        let thumb: String?
+        let url: String?
+        let header: Bool?
+    }
+
+    private struct ZinstantSummary: Decodable {
+        let text: String
+        let bannerURL: String
+    }
+
+    private var parts: [Part] {
+        guard attachment.kind == "board",
+              let raw = attachment.previewDescription?.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([Part].self, from: raw) else {
+            return []
+        }
+        return decoded
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !parts.isEmpty {
+                ForEach(Array(parts.enumerated()), id: \.offset) { idx, part in
+                    Button {
+                        if let raw = part.url, let url = URL(string: raw) {
+                            NSWorkspace.shared.open(url)
+                        }
+                    } label: {
+                        if part.header == true || idx == 0 {
+                            VStack(alignment: .leading, spacing: 6) {
+                                if let thumb = part.thumb, !thumb.isEmpty {
+                                    CachedPhotoView(urlString: thumb, maxWidth: maxWidth, ratio: 16/9, cornerRadius: 0) {}
+                                }
+                                VStack(alignment: .leading, spacing: 3) {
+                                    if let title = part.title, !title.isEmpty {
+                                        Text(title).font(.googleSans(size: 13, weight: .semibold)).lineLimit(2)
+                                    }
+                                    if let desc = part.desc, !desc.isEmpty {
+                                        Text(desc).font(.googleSans(size: 12)).foregroundStyle(.secondary).lineLimit(3)
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.bottom, 8)
+                            }
+                        } else {
+                            Divider()
+                            HStack(spacing: 8) {
+                                if let title = part.title, !title.isEmpty {
+                                    Text(title).font(.googleSans(size: 12.5)).lineLimit(2).multilineTextAlignment(.leading)
+                                }
+                                Spacer(minLength: 4)
+                                if let thumb = part.thumb, !thumb.isEmpty {
+                                    CachedPhotoView(urlString: thumb, maxWidth: 42, ratio: 1, cornerRadius: 6) {}
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let banner = broadcastBanner ?? attachment.previewURL, !banner.isEmpty {
+                        CachedPhotoView(urlString: banner, maxWidth: maxWidth, ratio: 16/9, cornerRadius: 0) {}
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let title = attachment.title, !title.isEmpty {
+                            Text(title).font(.googleSans(size: 13, weight: .semibold)).lineLimit(2)
+                        }
+                        if let bodyText = broadcastText ?? attachment.previewDescription, !bodyText.isEmpty {
+                            Text(bodyText).font(.googleSans(size: 12)).foregroundStyle(.secondary).lineLimit(6)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
+                }
+            }
+        }
+        .frame(width: maxWidth, alignment: .leading)
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .task(id: attachment.playableURL) {
+            guard let pageURL = attachment.playableURL,
+                  pageURL.contains("zinst-stc.zadn.vn"),
+                  let socketPath = BackendProcess.shared.socketPath else { return }
+            let api = BackendAPIClient(socketPath: socketPath, accountID: BackendProcess.shared.activeAccountID)
+            if let summary: ZinstantSummary = try? await api.get("/v1/zalo/zinstant?url=" + api.encodedPathSegment(pageURL)) {
+                if !summary.text.isEmpty { broadcastText = summary.text }
+                if !summary.bannerURL.isEmpty { broadcastBanner = summary.bannerURL }
+            }
+        }
+    }
+}

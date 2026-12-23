@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	syncdata "messenger-native/backend/internal/providers/messenger/syncdata"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -227,4 +228,23 @@ func loadReadReceiptsForPage(ctx context.Context, db *sql.DB, threadID string, n
 		}
 	}
 	return result
+}
+
+// loadMaxDeliveredWatermark returns the newest delivered_at watermark across
+// non-self participants in the thread (Lightspeed thread-level delivery receipt).
+func loadMaxDeliveredWatermark(ctx context.Context, db *sql.DB, threadID string, selfUserID int64) int64 {
+	if db == nil || threadID == "" {
+		return 0
+	}
+	var watermark int64
+	var err error
+	if selfUserID > 0 {
+		err = db.QueryRowContext(ctx, `SELECT COALESCE(MAX(delivered_at), 0) FROM thread_delivery_receipts WHERE thread_id = ? AND contact_id != ?`, threadID, strconv.FormatInt(selfUserID, 10)).Scan(&watermark)
+	} else {
+		err = db.QueryRowContext(ctx, `SELECT COALESCE(MAX(delivered_at), 0) FROM thread_delivery_receipts WHERE thread_id = ?`, threadID).Scan(&watermark)
+	}
+	if err != nil {
+		return 0
+	}
+	return watermark
 }

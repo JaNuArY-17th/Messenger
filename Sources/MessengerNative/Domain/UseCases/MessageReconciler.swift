@@ -16,6 +16,54 @@ enum MessageReconciler {
         return older + existing.filter { !olderIDs.contains($0.id) }
     }
 
+    private static func deliveryStatusRank(_ status: String?) -> Int {
+        switch status?.lowercased() {
+        case "sending": return 1
+        case "sent": return 2
+        case "delivered": return 3
+        default: return 0
+        }
+    }
+
+    private static func preservingNonRegressingStatus(
+        incoming: Message,
+        existingByID: [String: Message]
+    ) -> Message {
+        guard incoming.isOutgoing,
+              let previous = existingByID[incoming.id],
+              deliveryStatusRank(previous.deliveryStatus) > deliveryStatusRank(incoming.deliveryStatus),
+              deliveryStatusRank(incoming.deliveryStatus) > 0 else {
+            return incoming
+        }
+        return Message(
+            id: incoming.id,
+            senderName: incoming.senderName,
+            senderID: incoming.senderID,
+            senderAvatarURL: incoming.senderAvatarURL,
+            isOutgoing: incoming.isOutgoing,
+            text: incoming.text,
+            timestampText: incoming.timestampText,
+            timestampMs: incoming.timestampMs,
+            offlineThreadingID: incoming.offlineThreadingID,
+            sectionTimestamp: incoming.sectionTimestamp,
+            attachments: incoming.attachments,
+            reactions: incoming.reactions,
+            replyTo: incoming.replyTo,
+            deliveryStatus: previous.deliveryStatus,
+            seenByAvatars: incoming.seenByAvatars,
+            readReceipts: incoming.readReceipts,
+            dataSource: incoming.dataSource,
+            isOptimistic: incoming.isOptimistic,
+            isEdited: incoming.isEdited,
+            isPinned: incoming.isPinned,
+            canForward: incoming.canForward,
+            poll: incoming.poll,
+            mentions: incoming.mentions,
+            optimisticCreatedAt: incoming.optimisticCreatedAt,
+            optimisticBaselineCount: incoming.optimisticBaselineCount
+        )
+    }
+
     private static func replacingLocalSendProvenance(
         of message: Message,
         createdAt: Date?,
@@ -81,9 +129,11 @@ enum MessageReconciler {
         // A just-sent message may appear more than once while sync sources converge.
         // Keep that count bounded for a short window after optimistic confirmation as well.
         // Historical identical messages remain untouched once the local-send marker expires.
+        let existingByID = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let recentStartIndex = max(0, incoming.count - 10)
         var acceptedOutgoingCounts: [String: Int] = [:]
-        let reconciledIncoming = incoming.enumerated().compactMap { index, message -> Message? in
+        let reconciledIncoming = incoming.enumerated().compactMap { index, rawMessage -> Message? in
+            let message = preservingNonRegressingStatus(incoming: rawMessage, existingByID: existingByID)
             guard index >= recentStartIndex, message.isOutgoing else { return message }
             let key = normalizeMessageText(message.text)
             guard let expectedCount = expectedOutgoingCounts[key] else { return message }
@@ -182,7 +232,10 @@ enum MessageReconciler {
         }
         if let lastShared, !pending.isEmpty { insertAfter[lastShared] = pending }
         return confirmed.flatMap { message in
-            (insertBefore[message.id] ?? []) + [updates[message.id] ?? message] + (insertAfter[message.id] ?? [])
+            let updated = updates[message.id].map {
+                preservingNonRegressingStatus(incoming: $0, existingByID: [message.id: message])
+            } ?? message
+            return (insertBefore[message.id] ?? []) + [updated] + (insertAfter[message.id] ?? [])
         }
     }
 

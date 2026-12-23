@@ -5,6 +5,7 @@ struct ThreadInfoView: View {
     var onCustomizeEmoji: () -> Void = {}
     var onCustomizeNicknames: (ThreadParticipant?) -> Void = { _ in }
     @State private var library: SharedTab?
+    @State private var showSearchPage = false
 
     @State var expandedSections: Set<InfoSection> = []
     @State private var hoveredSection: InfoSection?
@@ -70,12 +71,34 @@ struct ThreadInfoView: View {
 
     var body: some View {
         ZStack {
-            info.opacity(library == nil ? 1 : 0)
-                .allowsHitTesting(library == nil)
-                .accessibilityHidden(library != nil)
+            info.opacity((library == nil && !showSearchPage) ? 1 : 0)
+                .allowsHitTesting(library == nil && !showSearchPage)
+                .accessibilityHidden(library != nil || showSearchPage)
             if let library {
                 SharedLibrary(store: store, tab: library) { self.library = nil }
+            } else if showSearchPage, let threadID = store.selectedThreadID {
+                InThreadSearchView(store: store, threadID: threadID) {
+                    showSearchPage = false
+                    store.threadInfoSearchRequestID = nil
+                }
             }
+        }
+        .onAppear {
+            if store.threadInfoSearchRequestID != nil {
+                library = nil
+                showSearchPage = true
+            }
+        }
+        .onChange(of: store.threadInfoSearchRequestID) { _, newValue in
+            if newValue != nil {
+                library = nil
+                showSearchPage = true
+            }
+        }
+        .onChange(of: store.selectedThreadID) { _, _ in
+            library = nil
+            showSearchPage = false
+            store.threadInfoSearchRequestID = nil
         }
     }
 
@@ -84,7 +107,7 @@ struct ThreadInfoView: View {
             VStack(spacing: 22) {
                 // Top Profile Header
                 VStack(spacing: 8) {
-                    ConversationAvatarView(urlString: avatarURL, title: title, members: store.activeThread?.avatarMembers, size: 82)
+                    ConversationAvatarView(urlString: avatarURL, title: title, members: store.activeThread?.avatarMembers, size: 82, memberCount: store.activeThread?.memberCount)
                         .shadow(color: Color.black.opacity(0.18), radius: 10, y: 4)
 
                     VStack(spacing: 2) {
@@ -141,7 +164,9 @@ struct ThreadInfoView: View {
                         icon: .magnifier,
                         label: store.l10n.search
                     ) {
-                        store.showQuickSwitcher = true
+                        library = nil
+                        showSearchPage = true
+                        store.threadInfoSearchRequestID = UUID()
                     }
                 }
                 .padding(.horizontal, 10)

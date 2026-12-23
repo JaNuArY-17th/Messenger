@@ -37,8 +37,8 @@ func groupAvatarMembers(g model.GroupInfo) []avatarMember {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	result := make([]avatarMember, 0, min(3, len(ids)))
-	for _, id := range ids[:min(3, len(ids))] {
+	result := make([]avatarMember, 0, min(4, len(ids)))
+	for _, id := range ids[:min(4, len(ids))] {
 		m := members[id]
 		if m.Name == "" {
 			m.Name = m.ID
@@ -48,13 +48,23 @@ func groupAvatarMembers(g model.GroupInfo) []avatarMember {
 	return result
 }
 
+func groupTotalMemberCount(g model.GroupInfo) int {
+	total := g.TotalMember
+	if n := len(g.MemberIDs); n > total {
+		total = n
+	}
+	if n := len(g.CurrentMembers); n > total {
+		total = n
+	}
+	return total
+}
+
 func (s *state) syncGroupAvatars(ctx context.Context, c zcago.API, account string, groups map[string]api.GroupInfo) {
 	selected := make(map[string][]avatarMember)
+	counts := make(map[string]int)
 	missing := make(map[string]bool)
 	for id, group := range groups {
-		if group.FullAvatar != "" || group.Avatar != "" {
-			continue
-		}
+		counts[id] = groupTotalMemberCount(group.GroupInfo)
 		members := groupAvatarMembers(group.GroupInfo)
 		selected[id] = members
 		for _, m := range members {
@@ -95,7 +105,7 @@ func (s *state) syncGroupAvatars(ctx context.Context, c zcago.API, account strin
 		if err != nil {
 			continue
 		}
-		_, _ = s.db.ExecContext(ctx, "INSERT OR REPLACE INTO zalo_group_avatars VALUES(?,?,?)", account, threadKey(groupID, true), string(raw))
+		_, _ = s.db.ExecContext(ctx, "INSERT OR REPLACE INTO zalo_group_avatars(account,id,members,member_count) VALUES(?,?,?,?)", account, threadKey(groupID, true), string(raw), counts[groupID])
 	}
 	s.revision.Add(1)
 }

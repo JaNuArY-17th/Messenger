@@ -9,6 +9,9 @@ struct AnimatedStickerView: View {
     var playOnlyOnHover: Bool = false
     var pauseDuration: TimeInterval = 2.0
     var isPaused: Bool = false
+    var spriteURL: String? = nil
+    var totalFrames: Int? = nil
+    var frameDurationMs: Int? = nil
     let onTap: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -31,7 +34,7 @@ struct AnimatedStickerView: View {
     }
 
     private var animationTaskKey: String {
-        "\(urlString)#\(shouldAnimate)#\(Int(pixelTarget ?? 0))"
+        "\(urlString)#\(spriteURL ?? "")#\(totalFrames ?? 0)#\(shouldAnimate)#\(Int(pixelTarget ?? 0))"
     }
 
     var body: some View {
@@ -80,10 +83,19 @@ struct AnimatedStickerView: View {
             }
 
             if !hasCheckedAnimation {
-                let loaded = await NativeMediaCache.shared.loadAnimatedImage(
-                    from: urlString,
-                    maxPixelSize: pixelTarget
-                )
+                let loaded: DecodedAnimatedImage?
+                if let spriteURL, !spriteURL.isEmpty, let totalFrames, totalFrames > 1 {
+                    loaded = await NativeMediaCache.shared.loadSpriteSheet(
+                        from: spriteURL,
+                        totalFrames: totalFrames,
+                        frameDurationMs: frameDurationMs ?? 250
+                    )
+                } else {
+                    loaded = await NativeMediaCache.shared.loadAnimatedImage(
+                        from: urlString,
+                        maxPixelSize: pixelTarget
+                    )
+                }
                 guard !Task.isCancelled else { return }
                 animatedImage = loaded
                 hasCheckedAnimation = true

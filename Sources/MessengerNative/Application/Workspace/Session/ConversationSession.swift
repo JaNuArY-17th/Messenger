@@ -16,6 +16,8 @@ protocol ConversationSession: AnyObject {
     var incomingSendersByThread: [String: Set<String>] { get set }
     var inspectingReactionsForMessage: Message? { get set }
     var isLoadingOlderMessages: Bool { get set }
+    var isJumpingToMessage: Bool { get set }
+    var isViewingSearchSlice: Bool { get }
     var isLoadingReactionDetails: Bool { get set }
     var isOtherTyping: Bool { get set }
     var isThreadParticipantsLoading: Bool { get set }
@@ -35,6 +37,7 @@ protocol ConversationSession: AnyObject {
     func loadOlderMessages()
     func sharedPage(thread: String, before: SharedCursor) async throws -> SharedPage
     func loadOlderPage(for threadID: String) async -> Bool
+    func loadMessagesAround(threadID: String, messageID: String, timestampMs: Int64) async -> Bool
     func loadThreadParticipants()
     func messageGroupingInfo(for messageID: String) -> MessageGroupInfo
     func openReactionDetails(for message: Message)
@@ -48,6 +51,7 @@ protocol ConversationSession: AnyObject {
     func setThreadNickname(_ nickname: String, contactID: String, threadID: String) async throws
     func renameActiveThread(_ name: String)
     func retryActiveThreadLoad()
+    func searchMessagesInThread(threadID: String, query: String) async -> [InThreadMessageMatch]
     func searchThreadParticipantsToAdd(_ query: String)
     func selectThread(_ thread: Conversation)
     func toggleMuteActiveThread()
@@ -60,4 +64,28 @@ extension ConversationSession {
     func setThreadNickname(_ nickname: String, contactID: String, threadID: String) async throws { throw CocoaError(.featureUnsupported) }
     func setThreadEmoji(_ emoji: String, threadID: String) async throws { throw CocoaError(.featureUnsupported) }
     func setReadVisibility(threadID: String?, messageID: String?, timestamp: Int64) {}
+    var isJumpingToMessage: Bool {
+        get { false }
+        set {}
+    }
+    var isViewingSearchSlice: Bool { false }
+    func loadMessagesAround(threadID: String, messageID: String, timestampMs: Int64) async -> Bool { false }
+    func searchMessagesInThread(threadID: String, query: String) async -> [InThreadMessageMatch] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return [] }
+        return activeMessages.reversed()
+            .filter { !$0.text.isEmpty && $0.text.localizedStandardContains(q) }
+            .map {
+                InThreadMessageMatch(
+                    id: $0.id,
+                    threadID: threadID,
+                    senderID: $0.senderID ?? "",
+                    senderName: $0.senderName,
+                    senderAvatarURL: $0.senderAvatarURL,
+                    body: $0.text,
+                    timestamp: $0.timestampMs ?? 0,
+                    outgoing: $0.isOutgoing
+                )
+            }
+    }
 }

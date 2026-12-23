@@ -17,7 +17,7 @@ final class ZaloMediaLoader: @unchecked Sendable {
     static func accepts(_ url: URL) -> Bool {
         guard url.scheme == "https", url.user == nil, url.password == nil,
               url.port == nil || url.port == 443, let host = url.host?.lowercased() else { return false }
-        return ["zadn.vn", "zaloapp.com", "zalo.me", "zalo.vn"].contains { host == $0 || host.hasSuffix("." + $0) }
+        return ["zadn.vn", "zdn.vn", "zaloapp.com", "zalo.me", "zalo.vn"].contains { host == $0 || host.hasSuffix("." + $0) }
     }
     func register(_ raw: String, fallback: String? = nil, client: BackendAPIClient) {
         guard let url = URL(string: raw), Self.accepts(url) else { return }

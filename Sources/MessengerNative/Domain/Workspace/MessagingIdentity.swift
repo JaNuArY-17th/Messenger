@@ -33,11 +33,15 @@ enum WorkspaceRoute: Hashable, Sendable {
     case unified
     case provider(MessagingProviderID)
 
-    var navigationIndex: Int {
+    func navigationIndex(in order: [MessagingProviderID]) -> Int {
         switch self {
         case .unified: 0
-        case .provider(let provider): (MessagingProviderID.allCases.firstIndex(of: provider) ?? 0) + 1
+        case .provider(let provider): (order.firstIndex(of: provider) ?? 0) + 1
         }
+    }
+
+    var navigationIndex: Int {
+        navigationIndex(in: MessagingProviderID.allCases)
     }
 }
 

@@ -9,7 +9,7 @@ struct PlatformRasterLogo: View {
     @Environment(\.displayScale) private var displayScale
 
     private var pixelSize: Int {
-        let needed = Int(ceil(size * displayScale))
+        let needed = Int(ceil(size * max(displayScale, 2.0) * 1.5))
         return [32, 64, 128, 256, 512].first { $0 >= needed } ?? 512
     }
 

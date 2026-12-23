@@ -154,7 +154,7 @@ func (h *historySync) waitNext(ctx context.Context, typ model.ThreadType) (bool,
 // Warm up to a few initial history pages while this socket generation is alive.
 // The HTTP preload can still populate the inbox while history is unavailable.
 func (h *historySync) warm(typ model.ThreadType, onError func(error)) {
-	const maxWarmPages = 3
+	const maxWarmPages = 10
 	delay := 5 * time.Second
 	pages := 0
 	for h.ctx.Err() == nil && pages < maxWarmPages {

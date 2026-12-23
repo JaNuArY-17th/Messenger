@@ -2,6 +2,7 @@ import Foundation
 
 public struct MessageAttachment: Identifiable, Codable, Hashable, Sendable {
     public let id: String
+    public var compact: Bool? = nil
     public let kind: String // "image" | "link" | "file" | "sticker" | "video" | "audio"
     public let url: String
     public var aspectRatio: Double?
@@ -11,7 +12,11 @@ public struct MessageAttachment: Identifiable, Codable, Hashable, Sendable {
     public let mimeType: String?
     public let fileSize: Int64?
     public let durationMs: Int?
+    public let totalFrames: Int?
     public let playableURL: String?
+    public let photoGroupID: String?
+    public let photoGroupIndex: Int?
+    public let photoGroupTotal: Int?
 
     public init(
         id: String = UUID().uuidString,
@@ -24,7 +29,11 @@ public struct MessageAttachment: Identifiable, Codable, Hashable, Sendable {
         mimeType: String? = nil,
         fileSize: Int64? = nil,
         durationMs: Int? = nil,
-        playableURL: String? = nil
+        totalFrames: Int? = nil,
+        playableURL: String? = nil,
+        photoGroupID: String? = nil,
+        photoGroupIndex: Int? = nil,
+        photoGroupTotal: Int? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -36,7 +45,11 @@ public struct MessageAttachment: Identifiable, Codable, Hashable, Sendable {
         self.mimeType = mimeType
         self.fileSize = fileSize
         self.durationMs = durationMs
+        self.totalFrames = totalFrames
         self.playableURL = playableURL
+        self.photoGroupID = photoGroupID
+        self.photoGroupIndex = photoGroupIndex
+        self.photoGroupTotal = photoGroupTotal
     }
 }
 
@@ -356,3 +369,34 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
 }
 
 public typealias ChatMessage = Message
+
+public struct InThreadMessageMatch: Identifiable, Codable, Hashable, Sendable {
+    public let id: String
+    public let threadID: String
+    public let senderID: String
+    public let senderName: String
+    public let senderAvatarURL: String?
+    public let body: String
+    public let timestamp: Int64
+    public let outgoing: Bool
+
+    public init(
+        id: String,
+        threadID: String,
+        senderID: String = "",
+        senderName: String = "",
+        senderAvatarURL: String? = nil,
+        body: String,
+        timestamp: Int64 = 0,
+        outgoing: Bool = false
+    ) {
+        self.id = id
+        self.threadID = threadID
+        self.senderID = senderID
+        self.senderName = senderName
+        self.senderAvatarURL = senderAvatarURL
+        self.body = body
+        self.timestamp = timestamp
+        self.outgoing = outgoing
+    }
+}

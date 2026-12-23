@@ -46,8 +46,8 @@ func TestTextAckPersistenceAndEcho(t *testing.T) {
 	}
 	defer db.Close()
 	_, err = db.Exec(`CREATE TABLE messages(id TEXT PRIMARY KEY,thread_id TEXT,sender_id TEXT,body TEXT,timestamp INTEGER,outgoing INTEGER,send_status INTEGER,reply_to_id TEXT,reply_to_sender_id TEXT,reply_to_snippet TEXT);
- CREATE TABLE threads(id TEXT PRIMARY KEY,snippet TEXT,updated_at INTEGER);
- INSERT INTO threads VALUES ('2','',0);
+ CREATE TABLE threads(id TEXT PRIMARY KEY,snippet TEXT,updated_at INTEGER,unread INTEGER NOT NULL DEFAULT 0,last_read_at INTEGER NOT NULL DEFAULT 0);
+ INSERT INTO threads VALUES ('2','',0,0,0);
  CREATE TABLE outbox(request_id TEXT PRIMARY KEY,state TEXT,message_id TEXT);
  INSERT INTO outbox VALUES('r','sending','');
  CREATE TABLE sync_events(thread_id TEXT);`)

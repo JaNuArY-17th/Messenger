@@ -9,12 +9,20 @@ struct NavigationRailView: View {
     @State private var isProfileMenuPresented = false
     @State private var profileSkeletonTimedOut = false
     @State private var hoveredRoute: WorkspaceRoute?
+    @State private var draggingProvider: MessagingProviderID?
+    @State private var dragStartIndex: Int?
+    @State private var dragStartY: CGFloat = 0
+    @State private var dragCurrentY: CGFloat = 0
+    @State private var suppressNextTap = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
     @Environment(\.colorScheme) private var colorScheme
 
     private let selectionBlue = Color(red: 0.00, green: 0.52, blue: 1.00)
     private let selectionAnimation = Animation.timingCurve(0.22, 0.75, 0.25, 1, duration: 0.34)
+    private let reorderSwapAnimation = Animation.spring(duration: 0.42, bounce: 0.08)
+    private let reorderDropAnimation = Animation.spring(duration: 0.30, bounce: 0.08)
+    private let rowPitch: CGFloat = 54
     /// Mức trộn với màu nền: càng lớn càng nhạt (màu luôn đặc, không trong suốt).
     private let selectionLightenAmount: Double = 0.27
     private let badgeTextYOffset: CGFloat = -0.5
@@ -82,28 +90,109 @@ struct NavigationRailView: View {
     }
 
     private var navigationItems: some View {
-        ZStack(alignment: .top) {
-            VStack(spacing: 8) {
-                ForEach(navigationRoutes, id: \.self) { _ in
-                    inactiveItemBackground.frame(height: 46)
-                }
-            }
-            .allowsHitTesting(false)
-
+        let isReordering = draggingProvider != nil
+        return ZStack(alignment: .top) {
             RailSelectionShape(position: selectionPosition, movingDown: store.headerMovingForward,
                                rowCount: navigationRoutes.count)
                 .fill(selectionFill)
+                .opacity(isReordering ? 0 : 1)
                 .animation(reduceMotion ? nil : selectionAnimation, value: store.route)
+                .animation(reduceMotion ? nil : reorderSwapAnimation, value: selectionPosition)
                 .allowsHitTesting(false)
 
             VStack(spacing: 8) {
                 workspaceButton(title: store.allInboxTitle, icon: .inboxIn, route: .unified)
                 ForEach(store.connectedProviders) { provider in
-                    workspaceButton(title: provider.title, icon: .chatRound, route: .provider(provider))
+                    let isDragging = draggingProvider == provider
+                    workspaceButton(title: provider.title, icon: .chatRound, route: .provider(provider), isDragging: isDragging)
+                        .scaleEffect(isDragging ? 1.04 : 1.0)
+                        .shadow(color: Color.black.opacity(isDragging ? 0.24 : 0), radius: 10, y: 5)
+                        .offset(y: dragOffsetY(for: provider))
+                        .zIndex(isDragging ? 10 : (store.route == .provider(provider) ? 1 : 0))
+                        .animation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.12), value: isDragging)
+                        .simultaneousGesture(reorderGesture(for: provider))
                 }
             }
         }
-        .frame(height: CGFloat(navigationRoutes.count) * 54 - 8)
+        .coordinateSpace(name: "navigationRail")
+        .frame(height: CGFloat(navigationRoutes.count) * rowPitch - 8)
+    }
+
+    private func dragOffsetY(for provider: MessagingProviderID) -> CGFloat {
+        guard draggingProvider == provider,
+              let startIndex = dragStartIndex,
+              let currentIndex = store.connectedProviders.firstIndex(of: provider) else {
+            return 0
+        }
+        let totalDelta = dragCurrentY - dragStartY
+        let rawOffset = totalDelta - CGFloat(currentIndex - startIndex) * rowPitch
+        let minOffset = -CGFloat(currentIndex) * rowPitch
+        let maxOffset = CGFloat(max(0, store.connectedProviders.count - 1 - currentIndex)) * rowPitch
+        return min(max(rawOffset, minOffset), maxOffset)
+    }
+
+    private func reorderGesture(for provider: MessagingProviderID) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.25)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("navigationRail")))
+            .onChanged { value in
+                guard store.connectedProviders.count > 1 else { return }
+                switch value {
+                case .first(true):
+                    break
+                case .second(true, let drag):
+                    guard let drag else { return }
+                    if draggingProvider == nil {
+                        draggingProvider = provider
+                        dragStartIndex = store.connectedProviders.firstIndex(of: provider)
+                        dragStartY = drag.location.y
+                        dragCurrentY = drag.location.y
+                        hoveredRoute = nil
+                        suppressNextTap = true
+                    }
+                    guard draggingProvider == provider,
+                          let startIndex = dragStartIndex else { return }
+                    dragCurrentY = drag.location.y
+                    let totalDelta = dragCurrentY - dragStartY
+                    let count = store.connectedProviders.count
+                    let targetIndex = min(max(0, startIndex + Int((totalDelta / rowPitch).rounded())), count - 1)
+                    if let currentIndex = store.connectedProviders.firstIndex(of: provider),
+                       targetIndex != currentIndex {
+                        withAnimation(reduceMotion ? nil : reorderSwapAnimation) {
+                            store.moveConnectedProvider(provider, to: targetIndex)
+                        }
+                    }
+                default:
+                    break
+                }
+            }
+            .onEnded { _ in
+                endProviderDrag()
+            }
+    }
+
+    private func endProviderDrag() {
+        withAnimation(reduceMotion ? nil : reorderDropAnimation) {
+            draggingProvider = nil
+            dragStartIndex = nil
+            dragStartY = 0
+            dragCurrentY = 0
+        }
+        DispatchQueue.main.async {
+            suppressNextTap = false
+        }
+    }
+
+    private func draggedItemBackground(for route: WorkspaceRoute) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return Group {
+            if store.route == route {
+                shape.fill(selectionFill)
+            } else {
+                shape.fill(colorScheme == .dark
+                    ? Color(red: 0.24, green: 0.25, blue: 0.27)
+                    : Color(red: 0.89, green: 0.91, blue: 0.94))
+            }
+        }
     }
 
     private func selectionColor(for route: WorkspaceRoute) -> Color {
@@ -111,9 +200,13 @@ struct NavigationRailView: View {
         return selectionBlue
     }
 
-    private func workspaceButton(title: String, icon: SolarIconName, route: WorkspaceRoute) -> some View {
+    private func workspaceButton(title: String, icon: SolarIconName, route: WorkspaceRoute, isDragging: Bool = false) -> some View {
         let selected = store.route == route
         return Button {
+            if suppressNextTap {
+                suppressNextTap = false
+                return
+            }
             store.navigate(to: route)
         } label: {
             HStack(spacing: 12) {
@@ -139,20 +232,34 @@ struct NavigationRailView: View {
             .frame(maxWidth: .infinity, minHeight: 46, alignment: isExpanded ? .leading : .center)
             .frame(width: isExpanded ? nil : 46, height: isExpanded ? nil : 46)
             .background {
-                GeometryReader { geometry in
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07))
-                        .offset(x: !selected && hoveredRoute == route ? 0 : geometry.size.width)
+                ZStack {
+                    if isDragging {
+                        draggedItemBackground(for: route)
+                    } else if selected && draggingProvider != nil {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(selectionFill)
+                    } else if !selected {
+                        inactiveItemBackground
+                    }
+                    GeometryReader { geometry in
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07))
+                            .offset(x: !selected && draggingProvider == nil && hoveredRoute == route ? 0 : geometry.size.width)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hoveredRoute)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: selected)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hoveredRoute)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: selected)
                 .allowsHitTesting(false)
             }
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { hovering in
+            guard draggingProvider == nil else {
+                hoveredRoute = nil
+                return
+            }
             if hovering {
                 hoveredRoute = route
             } else if hoveredRoute == route {

@@ -11,6 +11,7 @@ struct ChatView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
     @State private var isDropTargeted = false
+    @State private var mentionedProfile: ThreadParticipant?
     private var theme: ConversationTheme? {
         store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader?.theme : nil
     }
@@ -19,70 +20,110 @@ struct ChatView: View {
     }
 
     var body: some View {
+        mainColumn
+            .background { backgroundLayer }
+            .overlay { dropOverlay }
+            .animation(.easeInOut(duration: 0.16), value: isDropTargeted)
+            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                for provider in providers {
+                    _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                        guard let url else { return }
+                        let image = ComposerImageClipboard.image(from: url)
+                        Task { @MainActor in
+                            if let image {
+                                store.addPastedImages([image])
+                                store.composerFocusTrigger += 1
+                            } else {
+                                store.sendFile(at: url)
+                            }
+                        }
+                    }
+                }
+                return true
+            }
+    }
+
+    private var mainColumn: some View {
         VStack(spacing: 0) {
             chatHeader
-
             MessageListView(
                 store: store,
                 stabilizedMaxBubbleWidth: stabilizedMaxBubbleWidth,
                 isPanelAnimating: isPanelAnimating
             )
-
             ComposerView(store: store)
                 .zIndex(20)
         }
         .background {
-            ZStack {
-                chatBackdrop
-                if let url = theme?.wallpaperURL { ConversationWallpaper(url: url) }
-                else if let color = theme?.color(theme?.background) { color }
+            Button("") {
+                store.openInThreadSearch()
             }
+            .keyboardShortcut("f", modifiers: .command)
+            .hidden()
         }
-        .overlay {
-            if isDropTargeted {
-                ZStack {
-                    Rectangle()
-                        .fill(.ultraThinMaterial)
-                        .opacity(0.65)
-                    Rectangle()
-                        .fill((colorScheme == .dark ? Color.black : Color.white).opacity(0.22))
-                    Rectangle()
-                        .fill(accent.opacity(0.08))
-                    if liquidGlassEnabled {
-                        Rectangle()
-                            .strokeBorder(accent.opacity(0.75), style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
-                    }
+        .onChange(of: store.selectedThreadID) { _, _ in
+            mentionedProfile = nil
+        }
+        .environment(\.openURL, OpenURLAction { url in
+            if store.activeProviderID == .zalo, url.scheme == "zalo-mention", let uid = url.host, !uid.isEmpty {
+                let participant = store.threadParticipants.first { $0.contactID == uid }
+                mentionedProfile = participant ?? ThreadParticipant(contactID: uid, name: uid, nickname: "", avatarURL: "", isAdmin: nil, isSelf: false)
+                return .handled
+            }
+            return .systemAction
+        })
+        .popover(item: $mentionedProfile) { person in
+            ZaloMentionProfilePopover(
+                userID: person.contactID,
+                name: person.nickname.isEmpty ? person.name : person.nickname,
+                avatarURL: person.avatarURL.isEmpty ? nil : person.avatarURL,
+                onMessage: {
+                    store.zaloSession?.openZaloDirectChat(userID: person.contactID, name: person.name, avatarURL: person.avatarURL.isEmpty ? nil : person.avatarURL)
+                },
+                onAddFriend: {
+                    store.zaloSession?.sendZaloFriendRequest(userID: person.contactID)
+                },
+                onClose: { mentionedProfile = nil }
+            )
+        }
+    }
 
-                    VStack(spacing: 10) {
-                        SolarIcon(name: .fileSend, size: 30)
-                            .foregroundStyle(accent)
-                        Text(store.l10n.dropFileToSend)
-                            .font(.googleSans(size: 15, weight: .semibold))
-                    }
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 18)
-                    .liquidGlassSurface(cornerRadius: 14, tint: accent, shadowRadius: 16, shadowY: 8)
-                }
-                .transition(.opacity)
-            }
+    @ViewBuilder
+    private var backgroundLayer: some View {
+        ZStack {
+            chatBackdrop
+            if let url = theme?.wallpaperURL { ConversationWallpaper(url: url) }
+            else if let color = theme?.color(theme?.background) { color }
         }
-        .animation(.easeInOut(duration: 0.16), value: isDropTargeted)
-        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-            for provider in providers {
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                    guard let url else { return }
-                    let image = ComposerImageClipboard.image(from: url)
-                    Task { @MainActor in
-                        if let image {
-                            store.addPastedImages([image])
-                            store.composerFocusTrigger += 1
-                        } else {
-                            store.sendFile(at: url)
-                        }
-                    }
+    }
+
+    @ViewBuilder
+    private var dropOverlay: some View {
+        if isDropTargeted {
+            ZStack {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .opacity(0.65)
+                Rectangle()
+                    .fill((colorScheme == .dark ? Color.black : Color.white).opacity(0.22))
+                Rectangle()
+                    .fill(accent.opacity(0.08))
+                if liquidGlassEnabled {
+                    Rectangle()
+                        .strokeBorder(accent.opacity(0.75), style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
                 }
+
+                VStack(spacing: 10) {
+                    SolarIcon(name: .fileSend, size: 30)
+                        .foregroundStyle(accent)
+                    Text(store.l10n.dropFileToSend)
+                        .font(.googleSans(size: 15, weight: .semibold))
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 18)
+                .liquidGlassSurface(cornerRadius: 14, tint: accent, shadowRadius: 16, shadowY: 8)
             }
-            return true
+            .transition(.opacity)
         }
     }
 
@@ -144,7 +185,7 @@ struct ChatView: View {
             let title = matchedHeader?.title ?? store.activeThread?.title ?? store.activeHeader?.title ?? store.activeProviderTitle
             let avatar = matchedHeader?.avatarURL ?? store.activeThread?.avatarURL ?? store.activeHeader?.avatarURL
 
-            ConversationAvatarView(urlString: avatar, title: title, members: store.activeThread?.avatarMembers, size: 34)
+            ConversationAvatarView(urlString: avatar, title: title, members: store.activeThread?.avatarMembers, size: 34, memberCount: store.activeThread?.memberCount)
 
             VStack(alignment: .leading, spacing: 1.5) {
                 Text(title)

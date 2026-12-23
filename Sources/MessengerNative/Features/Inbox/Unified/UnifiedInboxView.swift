@@ -180,6 +180,7 @@ struct UnifiedInboxView: View {
                 selectionColor: provider.inboxThemeColor,
                 isCompact: isCompact,
                 tapToOpenText: store.l10n.tapToOpen,
+                youLabel: store.l10n.selfBadgeLabel,
                 hasUncertainSend: false,
                 uncertainSendHelp: "",
                 isPinned: store.isPinned(item),
