@@ -82,11 +82,11 @@ struct ComposerView: View {
                 AsyncImage(url: url) { image in
                     image.resizable().scaledToFit()
                 } placeholder: {
-                    Text(emoji).font(.system(size: 21))
+                    MetaEmojiView(emoji: emoji, size: 22)
                 }
                 .frame(width: 23, height: 23)
             } else {
-                Text(emoji).font(.system(size: 21))
+                MetaEmojiView(emoji: emoji, size: 22)
             }
         } else {
             SolarIcon(name: .like, size: 19)

@@ -1,7 +1,10 @@
 package instagram
 
 import (
+	"context"
 	"database/sql"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +13,7 @@ import (
 
 	_ "github.com/mutecomm/go-sqlcipher/v4"
 	"go.mau.fi/mautrix-meta/pkg/instameow"
+	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 )
 
 func TestSendReservationPreventsDuplicateAndConflictingRequests(t *testing.T) {
@@ -131,5 +135,30 @@ func TestThreadIDMapping(t *testing.T) {
 	state.disconnect()
 	if state.longThreadID("short") != "" {
 		t.Fatal("mapping survived logout")
+	}
+}
+
+func TestClassifyInstagramLoginError(t *testing.T) {
+	cases := []struct {
+		err      error
+		status   int
+		category string
+	}{
+		{httpclient.ErrTokenInvalidated, http.StatusUnauthorized, "session_expired"},
+		{httpclient.ErrChallengeRequired, http.StatusForbidden, "challenge_required"},
+		{httpclient.ErrCheckpointRequired, http.StatusForbidden, "checkpoint_required"},
+		{httpclient.ErrConsentRequired, http.StatusForbidden, "consent_required"},
+		{httpclient.ErrAccountSuspended, http.StatusForbidden, "account_suspended"},
+		{httpclient.ErrRateLimited, http.StatusTooManyRequests, "rate_limited"},
+		{context.Canceled, http.StatusServiceUnavailable, "transient_network"},
+		{io.EOF, http.StatusServiceUnavailable, "transient_network"},
+		{instameow.ErrMailboxMissing, http.StatusServiceUnavailable, "upstream_unavailable"},
+		{fmt.Errorf("wrapped: %w", httpclient.ErrPageInternalServerError), http.StatusServiceUnavailable, "upstream_unavailable"},
+	}
+	for _, tc := range cases {
+		status, category, _ := classifyInstagramLoginError(tc.err)
+		if status != tc.status || category != tc.category {
+			t.Errorf("classifyInstagramLoginError(%v) = (%d, %q), want (%d, %q)", tc.err, status, category, tc.status, tc.category)
+		}
 	}
 }

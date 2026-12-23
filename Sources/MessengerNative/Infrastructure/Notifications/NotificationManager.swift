@@ -26,9 +26,20 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
 
+    public static func badgeLabel(for unreadCount: Int) -> String? {
+        unreadCount > 0 ? "\(unreadCount)" : nil
+    }
+
     public func updateDockBadge(unreadCount: Int) {
-        guard isBundledApp, let app = NSApp else { return }
-        app.dockTile.badgeLabel = unreadCount > 0 ? "\(unreadCount)" : nil
+        let clamped = max(0, unreadCount)
+        let dockTile = NSApplication.shared.dockTile
+        dockTile.badgeLabel = Self.badgeLabel(for: clamped)
+        dockTile.display()
+        if isBundledApp {
+            Task {
+                try? await UNUserNotificationCenter.current().setBadgeCount(clamped)
+            }
+        }
     }
 
     func notifyIncomingCall(account: MessagingAccountID) {

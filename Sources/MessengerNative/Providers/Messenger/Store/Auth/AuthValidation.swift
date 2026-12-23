@@ -2,13 +2,12 @@ import Foundation
 
 extension AuthService {
     private static let requiredSessionCookieNames = ["c_user", "xs", "datr"]
-    private static let allowedSessionCookieNames: Set<String> = [
-        "c_user", "xs", "datr", "sb", "fr", "wd", "ps_l", "ps_n"
-    ]
+    static let messengerCookieNames = ["c_user", "xs", "datr", "sb", "fr", "wd", "ps_l", "ps_n"]
+    private static let allowedSessionCookieNames = Set(messengerCookieNames)
 
     static func validatedMessengerCookies(_ parsed: [String: String]) -> [String: String]? {
         guard hasRequiredSessionCookies(parsed), let id = Int64(parsed["c_user"] ?? ""), id > 0 else { return nil }
-        return parsed.filter { allowedSessionCookieNames.contains($0.key) }
+        return parsed.filter { allowedSessionCookieNames.contains($0.key) && !$0.value.isEmpty }
     }
 
     static func hasRequiredSessionCookies(_ cookies: [String: String]) -> Bool {

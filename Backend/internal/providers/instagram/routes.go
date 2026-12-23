@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"slices"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/instameow"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
+	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
@@ -114,8 +116,18 @@ func (s *runtimeState) login(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 	viewer, _, err := client.LoadIndex(ctx)
-	if err != nil || viewer == nil || client.GetOwnFBID() <= 0 || viewer.ID != c.Get(cookies.IGCookieDSUserID) {
-		httpapi.WriteSessionVerificationError(w, err, "Instagram session could not be verified")
+	if err != nil {
+		writeInstagramLoginError(w, r.Header.Get("X-Request-ID"), err, c.GetNames())
+		return
+	}
+	if viewer == nil || client.GetOwnFBID() <= 0 {
+		httpapi.LogSessionVerificationFailure(r.Header.Get("X-Request-ID"), "upstream_unavailable", instameow.ErrMailboxMissing, c.GetNames())
+		http.Error(w, "Session verification unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if viewer.ID != c.Get(cookies.IGCookieDSUserID) {
+		httpapi.LogSessionVerificationFailure(r.Header.Get("X-Request-ID"), "account_mismatch", httpclient.ErrTokenInvalidated, c.GetNames())
+		http.Error(w, "Instagram session does not match the provided account", http.StatusUnauthorized)
 		return
 	}
 	account := strconv.FormatInt(client.GetOwnFBID(), 10)
@@ -150,15 +162,24 @@ func (s *runtimeState) login(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		s.mu.Lock()
-		if s.client == client && s.status != "expired" {
+		if s.client == client && s.status != "expired" && s.status != "verification_required" {
 			s.unreadEventLocked(event, client.GetOwnFBID(), c.GetUserID())
-			switch event.(type) {
+			switch typed := event.(type) {
 			case *slidetypes.Connected:
 				s.status = "online"
 			case *slidetypes.Disconnected:
 				s.status = "reconnecting"
 			case *slidetypes.AuthError:
-				s.status = "expired"
+				_, category, _ := classifyInstagramLoginError(typed.Error)
+				if errors.Is(typed.Error, httpclient.ErrChallengeRequired) ||
+					errors.Is(typed.Error, httpclient.ErrCheckpointRequired) ||
+					errors.Is(typed.Error, httpclient.ErrConsentRequired) ||
+					errors.Is(typed.Error, httpclient.ErrAccountSuspended) {
+					s.status = "verification_required"
+				} else {
+					s.status = "expired"
+				}
+				log.Printf("instagram auth event account_id=%s status=%s category=%s error_type=%T", account, s.status, category, typed.Error)
 			case *slidetypes.ResnapshotRequired:
 				s.status = "reconnecting"
 			}
@@ -172,11 +193,20 @@ func (s *runtimeState) login(w http.ResponseWriter, r *http.Request) {
 				case <-time.After(time.Second):
 				}
 				for sessionContext.Err() == nil {
+					s.mu.RLock()
+					stopped := s.client != client || s.status == "expired" || s.status == "verification_required"
+					s.mu.RUnlock()
+					if stopped {
+						return
+					}
 					if _, _, err := client.LoadIndex(sessionContext); err == nil {
 						if sessionContext.Err() == nil {
 							client.Connect(sessionContext)
 						}
 						return
+					} else {
+						_, category, _ := classifyInstagramLoginError(err)
+						log.Printf("instagram resnapshot retry failed account_id=%s category=%s error_type=%T", account, category, err)
 					}
 					select {
 					case <-sessionContext.Done():
@@ -196,6 +226,41 @@ func (s *runtimeState) login(w http.ResponseWriter, r *http.Request) {
 	})
 	go client.Connect(sessionContext)
 	httpapi.WriteJSON(w, map[string]any{"status": "connected", "userID": client.GetOwnFBID(), "name": viewer.GetName(), "username": viewer.GetUsername(), "avatarURL": viewer.GetAvatarURL()})
+}
+
+func classifyInstagramLoginError(err error) (status int, category, message string) {
+	switch {
+	case errors.Is(err, httpclient.ErrTokenInvalidated):
+		return http.StatusUnauthorized, "session_expired", "Instagram session has expired"
+	case errors.Is(err, httpclient.ErrChallengeRequired):
+		return http.StatusForbidden, "challenge_required", "Instagram requires account verification"
+	case errors.Is(err, httpclient.ErrCheckpointRequired):
+		return http.StatusForbidden, "checkpoint_required", "Instagram requires account checkpoint verification"
+	case errors.Is(err, httpclient.ErrConsentRequired):
+		return http.StatusForbidden, "consent_required", "Instagram requires account consent confirmation"
+	case errors.Is(err, httpclient.ErrAccountSuspended):
+		return http.StatusForbidden, "account_suspended", "Instagram account is suspended"
+	case errors.Is(err, httpclient.ErrRateLimited):
+		return http.StatusTooManyRequests, "rate_limited", "Session verification temporarily rate limited"
+	case httpapi.IsTransientSessionVerificationError(err):
+		return http.StatusServiceUnavailable, "transient_network", "Session verification unavailable"
+	case errors.Is(err, instameow.ErrMailboxMissing),
+		errors.Is(err, httpclient.ErrPageInternalServerError),
+		errors.Is(err, httpclient.ErrResponseReadFailed),
+		errors.Is(err, httpclient.ErrRequestFailed),
+		errors.Is(err, httpclient.ErrUnexpectedError),
+		errors.Is(err, httpclient.ErrVersionIDNotFound),
+		errors.Is(err, httpclient.ErrTooManyRedirects):
+		return http.StatusServiceUnavailable, "upstream_unavailable", "Session verification unavailable"
+	default:
+		return http.StatusServiceUnavailable, "unknown_upstream", "Session verification unavailable"
+	}
+}
+
+func writeInstagramLoginError(w http.ResponseWriter, requestID string, err error, cookieNames []string) {
+	status, category, message := classifyInstagramLoginError(err)
+	httpapi.LogSessionVerificationFailure(requestID, category, err, cookieNames)
+	http.Error(w, message, status)
 }
 
 func (s *runtimeState) inbox(w http.ResponseWriter, r *http.Request) {

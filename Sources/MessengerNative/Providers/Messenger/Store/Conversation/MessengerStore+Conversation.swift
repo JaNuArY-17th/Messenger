@@ -104,6 +104,9 @@ extension MessengerStore {
               var header = activeHeader, header.threadId == threadID else { return }
         header.customEmoji = result.customEmoji.isEmpty ? nil : result.customEmoji
         header.customEmojiImageURL = result.customEmojiImageURL.isEmpty ? nil : result.customEmojiImageURL
+        if let theme = result.theme, header.theme != theme {
+            header.theme = theme
+        }
         activeHeader = header
     }
 

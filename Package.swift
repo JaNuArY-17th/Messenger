@@ -15,6 +15,7 @@ let package = Package(
             resources: [
                 .copy("Resources/Fonts"),
                 .copy("Resources/Icons"),
+                .copy("Resources/Emoji"),
                 .copy("Resources/emoji-test.txt")
             ]
         ),

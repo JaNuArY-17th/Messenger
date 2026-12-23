@@ -42,8 +42,7 @@ extension MessageBubbleView {
         } label: {
             HStack(spacing: 1.5) {
                 ForEach(summary.displayedEmojis, id: \.self) { emoji in
-                    Text(emoji)
-                        .font(.system(size: ReactionBadgeStyle.emojiFontSize))
+                    MetaEmojiView(emoji: emoji, size: ReactionBadgeStyle.emojiFontSize + 2)
                 }
                 if summary.totalCount > 1 {
                     Text("\(summary.totalCount)")
@@ -67,8 +66,7 @@ extension MessageBubbleView {
                         showReactionDetails = false
                     } label: {
                         HStack(spacing: 8) {
-                            Text(reaction.emoji)
-                                .font(.system(size: 16))
+                            MetaEmojiView(emoji: reaction.emoji, size: 18)
                             Spacer(minLength: 12)
                             Text("\(max(1, reaction.count))")
                                 .font(.googleSans(size: 12, weight: .semibold))
@@ -95,8 +93,7 @@ extension MessageBubbleView {
                     onReact(emoji)
                     showReactionPicker = false
                 } label: {
-                    Text(emoji)
-                        .font(.system(size: 25))
+                    MetaEmojiView(emoji: emoji, size: 28)
                         .scaleEffect(isHovered ? 1.22 : 1.0)
                         .frame(width: 38, height: 38)
                         .background(

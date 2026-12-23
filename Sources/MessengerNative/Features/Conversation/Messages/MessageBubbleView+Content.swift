@@ -135,15 +135,30 @@ extension MessageBubbleView {
                 ) {
                     onPreviewImage(attachment.url)
                 }
+                .overlay {
+                    if message.isOptimistic || message.deliveryStatus == "sending" {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color.black.opacity(0.32))
+                            .overlay {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(.white)
+                            }
+                            .allowsHitTesting(false)
+                    }
+                }
                 .shadow(color: chatMoving ? .clear : .black.opacity(0.12), radius: chatMoving ? 0 : 8, y: chatMoving ? 0 : 3)
             }
 
             ForEach(grouped.stickers) { attachment in
-                CachedPhotoView(
+                AnimatedStickerView(
                     urlString: attachment.url,
                     maxWidth: 96,
                     ratio: attachment.aspectRatio.map { CGFloat($0) },
-                    cornerRadius: 0
+                    cornerRadius: 0,
+                    playOnlyOnHover: false,
+                    pauseDuration: 1.0,
+                    isPaused: chatMoving
                 ) {}
             }
 
@@ -153,10 +168,14 @@ extension MessageBubbleView {
 
             if !message.text.isEmpty && message.poll == nil && !(grouped.links.isEmpty == false && ["...", "…"].contains(message.text.trimmingCharacters(in: .whitespacesAndNewlines))) {
                 if message.isStandaloneBigEmoji {
-                    Text(message.text)
-                        .font(.googleSans(size: 38, weight: .regular))
-                        .padding(.vertical, 2)
-                        .opacity(message.isOptimistic ? 0.7 : 1.0)
+                    let chars = Array(message.text.trimmingCharacters(in: .whitespacesAndNewlines)).map(String.init)
+                    HStack(spacing: 2) {
+                        ForEach(chars.indices, id: \.self) { index in
+                            MetaEmojiView(emoji: chars[index], size: 42)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                    .opacity(message.isOptimistic ? 0.7 : 1.0)
                 } else {
                     textBubble
                 }
@@ -225,8 +244,14 @@ extension MessageBubbleView {
     }
 
     var textBubble: some View {
-        Text(linkedMessageText(message.text, mentions: message.mentions, isOutgoing: message.isOutgoing, fontSize: fontSize))
-            .font(.googleSans(size: fontSize, weight: .regular))
+        MetaEmojiText.makeSwiftUIText(
+            text: message.text,
+            font: .googleSans(size: fontSize, weight: .regular),
+            pointSize: fontSize,
+            mentions: message.mentions,
+            isOutgoing: message.isOutgoing,
+            includeLinks: true
+        )
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
             .foregroundStyle(message.isOutgoing ? (themeOutgoingText ?? .white) : (themeIncomingText ?? .primary))
@@ -277,34 +302,4 @@ extension MessageBubbleView {
                 y: 2
             )
     }
-}
-
-@MainActor
-private func linkedMessageText(
-    _ text: String,
-    mentions: [MessageMention]? = nil,
-    isOutgoing: Bool = false,
-    fontSize: CGFloat = 14
-) -> AttributedString {
-    var result = AttributedString(text)
-    if let mentions, !mentions.isEmpty {
-        let pillColor = isOutgoing ? Color.white.opacity(0.18) : Color.blue.opacity(0.22)
-        for mention in mentions {
-            let nsRange = NSRange(location: mention.offset, length: mention.length)
-            guard let range = Range(nsRange, in: text),
-                  let lower = AttributedString.Index(range.lowerBound, within: result),
-                  let upper = AttributedString.Index(range.upperBound, within: result) else { continue }
-            result[lower..<upper].font = .googleSans(size: fontSize, weight: .semibold)
-            result[lower..<upper].backgroundColor = pillColor
-        }
-    }
-    guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return result }
-    for match in detector.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-        guard let url = match.url, ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
-              let range = Range(match.range, in: text),
-              let lower = AttributedString.Index(range.lowerBound, within: result),
-              let upper = AttributedString.Index(range.upperBound, within: result) else { continue }
-        result[lower..<upper].link = url
-    }
-    return result
 }

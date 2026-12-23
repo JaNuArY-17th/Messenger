@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 private final class FlippedBubbleView: NSView {
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 }
 
 /// Pure AppKit/CALayer cell for standard text messages (~85% of chat rows).
@@ -10,7 +10,7 @@ private final class FlippedBubbleView: NSView {
 /// instead of SwiftUI `NSHostingView` (~3-5ms/reuse) to sustain locked 120fps scrolling.
 @MainActor
 final class FastTextMessageCellView: NSTableCellView {
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     struct BubbleCornerRadii: Equatable {
         let topLeft: CGFloat
@@ -143,6 +143,9 @@ final class FastTextMessageCellView: NSTableCellView {
         super.prepareForReuse()
         avatarTask?.cancel()
         avatarTask = nil
+        bubbleContainer.layer?.removeAnimation(forKey: "replyHighlightPulse")
+        bubbleContainer.layer?.removeAnimation(forKey: "replyHighlightBorder")
+        bubbleContainer.layer?.transform = CATransform3DIdentity
     }
 
     func configure(
@@ -215,22 +218,19 @@ final class FastTextMessageCellView: NSTableCellView {
             }
         }
 
-        if let mentions = message.mentions, !mentions.isEmpty {
-            let attr = NSMutableAttributedString(
-                string: message.text,
-                attributes: [.font: font, .foregroundColor: textColor]
+        let boldFont = GoogleSansFont.nsFont(size: config.fontSize, weight: .semibold)
+        let pillColor = message.isOutgoing
+            ? NSColor.white.withAlphaComponent(0.18)
+            : NSColor.systemBlue.withAlphaComponent(isDark ? 0.28 : 0.16)
+        if (message.mentions?.isEmpty == false) || MetaEmojiText.containsMetaEmoji(message.text) {
+            messageLabel.attributedStringValue = MetaEmojiText.makeNSAttributedString(
+                text: message.text,
+                font: font,
+                textColor: textColor,
+                mentions: message.mentions,
+                mentionFont: boldFont,
+                mentionBackground: pillColor
             )
-            let boldFont = GoogleSansFont.nsFont(size: config.fontSize, weight: .semibold)
-            let pillColor = message.isOutgoing
-                ? NSColor.white.withAlphaComponent(0.18)
-                : NSColor.systemBlue.withAlphaComponent(isDark ? 0.28 : 0.16)
-            for mention in mentions {
-                let r = NSRange(location: mention.offset, length: mention.length)
-                if r.location >= 0, r.location + r.length <= attr.length, r.length > 0 {
-                    attr.addAttributes([.font: boldFont, .backgroundColor: pillColor], range: r)
-                }
-            }
-            messageLabel.attributedStringValue = attr
         } else {
             messageLabel.stringValue = message.text
         }
@@ -249,11 +249,20 @@ final class FastTextMessageCellView: NSTableCellView {
             let colors = ReactionBadgeStyle.nsColors(isDark: isDark)
             let attr = NSMutableAttributedString()
             let emojiFont = NSFont.systemFont(ofSize: ReactionBadgeStyle.emojiFontSize)
+            let emojiSide = ReactionBadgeStyle.emojiFontSize + 2
+            let emojiYOffset = round((ReactionBadgeStyle.countFontSize * 0.7 - emojiSide) * 0.5)
             for (index, emoji) in summary.displayedEmojis.enumerated() {
                 if index > 0 {
                     attr.append(NSAttributedString(string: " ", attributes: [.font: NSFont.systemFont(ofSize: 2)]))
                 }
-                attr.append(NSAttributedString(string: emoji, attributes: [.font: emojiFont]))
+                if let img = MetaEmojiStore.shared.image(for: emoji) {
+                    let attachment = NSTextAttachment()
+                    attachment.image = img
+                    attachment.bounds = CGRect(x: 0, y: emojiYOffset, width: emojiSide, height: emojiSide)
+                    attr.append(NSAttributedString(attachment: attachment))
+                } else {
+                    attr.append(NSAttributedString(string: emoji, attributes: [.font: emojiFont]))
+                }
             }
             if summary.totalCount > 1 {
                 let countFont = GoogleSansFont.nsFont(size: ReactionBadgeStyle.countFontSize, weight: .semibold)
@@ -361,7 +370,12 @@ final class FastTextMessageCellView: NSTableCellView {
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             attributes: [.font: font]
         ).height)
-        let textH = min(ceil(fitted.height), measuredH)
+        let textH: CGFloat
+        if MetaEmojiText.containsMetaEmoji(message.text) {
+            textH = max(measuredH, ceil(fitted.height))
+        } else {
+            textH = min(ceil(fitted.height), measuredH)
+        }
         let bubbleW = max(36, textW + hPad * 2)
         let bubbleH = max(config.isCompact ? 30 : 34, textH + vPad * 2)
 
@@ -453,6 +467,43 @@ final class FastTextMessageCellView: NSTableCellView {
             path.addPath(CGPath(roundedRect: cutoutRect, cornerWidth: radius, cornerHeight: radius, transform: nil))
         }
         return path
+    }
+
+    func playReplyHighlightPulse(isOutgoing: Bool, accentColor: NSColor) {
+        guard let layer = bubbleContainer.layer else { return }
+        layer.removeAnimation(forKey: "replyHighlightPulse")
+        layer.removeAnimation(forKey: "replyHighlightBorder")
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            layer.borderColor = accentColor.cgColor
+            let anim = CAKeyframeAnimation(keyPath: "borderWidth")
+            anim.values = [0.0, 2.0, 2.0, 0.0]
+            anim.keyTimes = [0.0, 0.25, 0.65, 1.0]
+            anim.duration = 0.95
+            anim.timingFunctions = [
+                CAMediaTimingFunction(name: .easeOut),
+                CAMediaTimingFunction(name: .linear),
+                CAMediaTimingFunction(name: .easeInEaseOut)
+            ]
+            layer.add(anim, forKey: "replyHighlightBorder")
+            return
+        }
+        let anchorX: CGFloat = isOutgoing ? bubbleContainer.bounds.width * 0.5 : -bubbleContainer.bounds.width * 0.5
+        func scaled(_ s: CGFloat) -> NSValue {
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, anchorX, 0, 0)
+            t = CATransform3DScale(t, s, s, 1)
+            t = CATransform3DTranslate(t, -anchorX, 0, 0)
+            return NSValue(caTransform3D: t)
+        }
+        let pulse = CAKeyframeAnimation(keyPath: "transform")
+        pulse.values = [scaled(1.0), scaled(1.07), scaled(1.0)]
+        pulse.keyTimes = [0.0, 0.35, 1.0]
+        pulse.duration = 0.95
+        pulse.timingFunctions = [
+            CAMediaTimingFunction(name: .easeInEaseOut),
+            CAMediaTimingFunction(name: .easeInEaseOut)
+        ]
+        layer.add(pulse, forKey: "replyHighlightPulse")
     }
 
     var bubbleFrameInCell: CGRect {

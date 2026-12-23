@@ -42,7 +42,9 @@ func persistSyncThreads(ctx context.Context, tx *sql.Tx, batch *table.LSTable, s
 				return err
 			}
 		}
-		if err = persistThreadTheme(ctx, tx, threadKey, thread.ThemeFbid, thread.OutgoingBubbleColor); err != nil {
+		// Hybrid/E2EE snapshots can omit theme fields even when the underlying chat has a theme.
+		clearEmptyTheme := !thread.ThreadType.IsWhatsApp() && threadKey == thread.ThreadKey
+		if err = persistThreadTheme(ctx, tx, threadKey, thread.ThemeFbid, thread.OutgoingBubbleColor, clearEmptyTheme); err != nil {
 			return err
 		}
 		if err = persistThreadEmoji(ctx, tx, threadKey, thread.CustomEmoji, thread.CustomEmojiImageUrl, true); err != nil {
@@ -57,7 +59,7 @@ func persistSyncThreads(ctx context.Context, tx *sql.Tx, batch *table.LSTable, s
 			strconv.FormatInt(threadKey, 10), thread.ThreadName, thread.Snippet, avatarURL, thread.LastActivityTimestampMs, schema.NormalizeFolder(thread.FolderName), thread.LastReadWatermarkTimestampMs, !thread.ThreadType.IsOneToOne(), thread.ThreadType.IsWhatsApp()); err != nil {
 			return err
 		}
-		if err = persistThreadTheme(ctx, tx, threadKey, thread.ThemeFbid, thread.OutgoingBubbleColor); err != nil {
+		if err = persistThreadTheme(ctx, tx, threadKey, thread.ThemeFbid, thread.OutgoingBubbleColor, false); err != nil {
 			return err
 		}
 		if err = persistThreadEmoji(ctx, tx, threadKey, thread.CustomEmoji, thread.CustomEmojiImageUrl, false); err != nil {

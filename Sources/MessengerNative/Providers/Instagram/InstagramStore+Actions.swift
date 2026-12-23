@@ -38,10 +38,16 @@ extension InstagramStore {
     }
     func sendQuickReaction() {
         guard let id = selectedThreadID, let api else { return }
+        let replyID = replyingToMessage?.id
+        let current = generation
+        if replyID != nil {
+            replyingToMessage = nil
+        }
         Task {
             do {
-                let result = try await api.send("❤️", thread: id, requestID: UUID().uuidString)
+                let result = try await api.send("❤️", thread: id, requestID: UUID().uuidString, replyTo: replyID)
                 if result.state != "sent" { throw InstagramError.uncertainSend }
+                guard generation == current else { return }
                 await loadMessages(id, refresh: true)
             } catch { fileSendErrorMessage = error.localizedDescription }
         }

@@ -19,6 +19,7 @@ struct MessengerApp: App {
         #endif
         GoogleSansFont.registerBundledFaces()
         AppFontManager.shared.registerAllStoredFonts()
+        MetaEmojiStore.preloadInBackground()
     }
 
     var body: some Scene {
@@ -36,9 +37,16 @@ struct MessengerApp: App {
                 .preferredColorScheme(preferredColorScheme)
                 .task {
                     await store.startSession()
+                    NotificationManager.shared.updateDockBadge(unreadCount: store.totalUnreadCount)
                 }
                 .onChange(of: store.callAccounts, initial: true) { _, accounts in
                     calls.reconcile(accounts: accounts)
+                }
+                .onChange(of: store.totalUnreadCount, initial: true) { _, count in
+                    NotificationManager.shared.updateDockBadge(unreadCount: count)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    NotificationManager.shared.updateDockBadge(unreadCount: store.totalUnreadCount)
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     calls.stop()

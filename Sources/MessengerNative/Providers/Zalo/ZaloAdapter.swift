@@ -14,12 +14,36 @@ final class ZaloAdapter: MessagingProvider {
     func authenticationView() -> AnyView { AnyView(ZaloConnectView(store: store)) }
     func restoreView() -> AnyView { AnyView(EmptyView()) }
     func settingsView(onRestore: @escaping @MainActor () -> Void) -> AnyView? {
-        AnyView(VStack(alignment: .leading, spacing: 12) {
-            Text("Zalo").font(.headline)
-            if let profile = store.profile { Text(profile.name) }
-            ZaloPhoneSyncControls(store: store)
-            Button("Sign out of Zalo", role: .destructive) { self.store.signOut() }
-        })
+        AnyView(ZaloEngineSettingsView(store: store))
+    }
+}
+
+private struct ZaloEngineSettingsView: View {
+    @Bindable var store: ZaloStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsCard(title: "Zalo") {
+                SettingsRow(
+                    title: "Account",
+                    subtitle: store.profile?.name ?? store.account ?? "Connected"
+                ) {
+                    SettingsMetricBadge(value: store.threads.count > 0 ? "\(store.threads.count) chats" : "Active")
+                }
+
+                SettingsRowDivider()
+
+                ZaloPhoneSyncControls(store: store)
+
+                SettingsRowDivider()
+
+                SettingsRow(title: "Account Session") {
+                    SettingsDestructivePill(title: "Sign out of Zalo") {
+                        store.signOut()
+                    }
+                }
+            }
+        }
     }
 }
 

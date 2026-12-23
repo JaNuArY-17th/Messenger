@@ -103,8 +103,9 @@ final class ChatRowHeightCache {
                 options: [.usesLineFragmentOrigin, .usesFontLeading],
                 attributes: [.font: replyFont]
             )
-            // header (15) + spacing (4) + quote padding (14) - bubble overlap (3) = 30
-            total += 30 + min(34, ceil(rect.height))
+            // header (16) + spacing (4) + quote padding (14) = 34
+            // (VStack spacing 3 cancels replyPreview's padding(.bottom, -3))
+            total += 34 + min(34, ceil(rect.height))
         }
 
         // Attachments
@@ -154,7 +155,21 @@ final class ChatRowHeightCache {
                     options: [.usesLineFragmentOrigin, .usesFontLeading],
                     attributes: [.font: font]
                 )
-                total += max(config.isCompact ? 30 : 34, ceil(rect.height) + vPad)
+                var textHeight = ceil(rect.height)
+                if MetaEmojiText.containsMetaEmoji(msg.text) {
+                    let emojiAttr = MetaEmojiText.makeNSAttributedString(
+                        text: msg.text,
+                        font: font,
+                        textColor: .labelColor
+                    )
+                    let emojiRect = emojiAttr.boundingRect(
+                        with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
+                        options: [.usesLineFragmentOrigin, .usesFontLeading]
+                    )
+                    let minLine = ceil(MetaEmojiText.inlineEmojiSize(for: config.fontSize))
+                    textHeight = max(textHeight, ceil(emojiRect.height), minLine)
+                }
+                total += max(config.isCompact ? 30 : 34, textHeight + vPad)
             }
         }
 

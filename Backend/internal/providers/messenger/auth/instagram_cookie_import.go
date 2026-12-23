@@ -17,25 +17,32 @@ import (
 var instagramCookieNames = []string{"sessionid", "csrftoken", "ds_user_id", "mid", "ig_did", "rur", "shbid", "shbts"}
 
 func selectInstagramCookies(rows []cookieRow) []browserCookie {
-	values := map[string]string{}
+	type picked struct {
+		value     string
+		updatedAt int64
+	}
+	values := map[string]picked{}
 	for _, row := range rows {
 		host := strings.TrimPrefix(strings.ToLower(row.host), ".")
 		if host != "instagram.com" && host != "www.instagram.com" {
 			continue
 		}
 		if row.value != "" && contains(instagramCookieNames, row.name) {
-			values[row.name] = row.value
+			prev, ok := values[row.name]
+			if !ok || row.updatedAt >= prev.updatedAt {
+				values[row.name] = picked{value: row.value, updatedAt: row.updatedAt}
+			}
 		}
 	}
 	for _, name := range []string{"sessionid", "csrftoken", "ds_user_id"} {
-		if values[name] == "" {
+		if values[name].value == "" {
 			return nil
 		}
 	}
 	result := []browserCookie{}
 	for _, name := range instagramCookieNames {
-		if values[name] != "" {
-			result = append(result, browserCookie{Name: name, Value: values[name]})
+		if item := values[name]; item.value != "" {
+			result = append(result, browserCookie{Name: name, Value: item.value})
 		}
 	}
 	return result
@@ -52,18 +59,40 @@ func readInstagramChromiumCookies(path, service string) ([]browserCookie, error)
 		return nil, err
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT host_key, name, value, encrypted_value FROM cookies WHERE host_key IN ('.instagram.com','instagram.com','www.instagram.com') AND name IN ('sessionid','csrftoken','ds_user_id','mid','ig_did','rur','shbid','shbts')`)
+	hasExpiryCols := tableHasColumn(db, "cookies", "expires_utc") && tableHasColumn(db, "cookies", "has_expires")
+	hasUpdatedCol := tableHasColumn(db, "cookies", "last_update_utc")
+	selectCols := "host_key, name, value, encrypted_value"
+	if hasExpiryCols {
+		selectCols += ", has_expires, expires_utc"
+	}
+	if hasUpdatedCol {
+		selectCols += ", last_update_utc"
+	}
+	rows, err := db.Query(`SELECT ` + selectCols + ` FROM cookies WHERE host_key IN ('.instagram.com','instagram.com','www.instagram.com') AND name IN ('sessionid','csrftoken','ds_user_id','mid','ig_did','rur','shbid','shbts')`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	nowChromiumMicros := time.Now().UnixMicro() + 11644473600*1_000_000
 	var raw []cookieRow
 	var key []byte
 	for rows.Next() {
 		var row cookieRow
-		if err := rows.Scan(&row.host, &row.name, &row.value, &row.encrypted); err != nil {
+		var hasExpires, expiresUTC, lastUpdateUTC int64
+		dest := []any{&row.host, &row.name, &row.value, &row.encrypted}
+		if hasExpiryCols {
+			dest = append(dest, &hasExpires, &expiresUTC)
+		}
+		if hasUpdatedCol {
+			dest = append(dest, &lastUpdateUTC)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
+		if hasExpiryCols && hasExpires != 0 && expiresUTC > 0 && expiresUTC <= nowChromiumMicros {
+			continue
+		}
+		row.updatedAt = lastUpdateUTC
 		if row.value == "" && len(row.encrypted) > 0 {
 			if key == nil {
 				key, err = chromiumSafeStorageKey(service)

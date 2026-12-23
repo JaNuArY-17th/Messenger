@@ -46,13 +46,23 @@ enum SidebarAction {
 }
 
 struct WorkspaceInbox {
-    static func sorted(_ conversations: [WorkspaceConversation], query: String = "", unreadOnly: Bool = false) -> [WorkspaceConversation] {
+    static func sorted(
+        _ conversations: [WorkspaceConversation],
+        query: String = "",
+        unreadOnly: Bool = false,
+        pinnedStorageKeys: [String] = []
+    ) -> [WorkspaceConversation] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return conversations.filter {
+        let filtered = conversations.filter {
             (!unreadOnly || $0.conversation.isUnread) &&
             (query.isEmpty || $0.conversation.title.localizedCaseInsensitiveContains(query) ||
              $0.conversation.snippet.localizedCaseInsensitiveContains(query))
-        }.sorted {
+        }
+        let rank = Dictionary(pinnedStorageKeys.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
+        let pinned = filtered.filter { rank[$0.id.storageKey] != nil }.sorted {
+            rank[$0.id.storageKey, default: 0] < rank[$1.id.storageKey, default: 0]
+        }
+        let unpinned = filtered.filter { rank[$0.id.storageKey] == nil }.sorted {
             let lhs = $0.conversation.lastActivityTimestampMs ?? 0
             let rhs = $1.conversation.lastActivityTimestampMs ?? 0
             if lhs != rhs { return lhs > rhs }
@@ -62,5 +72,6 @@ struct WorkspaceInbox {
             if $0.id.account.value != $1.id.account.value { return $0.id.account.value < $1.id.account.value }
             return $0.id.value < $1.id.value
         }
+        return pinned + unpinned
     }
 }

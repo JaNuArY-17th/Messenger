@@ -5,22 +5,23 @@ struct ZaloPhoneSyncControls: View {
     @State private var confirm = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        SettingsRow(
+            title: "Phone Message Sync",
+            subtitle: subtitleText
+        ) {
             if store.phoneSyncStatus?.active == true {
-                Text(store.phoneSyncStatus?.state == "transferring"
-                     ? "Syncing messages from your phone…" : "Confirm sync in the Zalo app on your phone.")
-                    .font(.caption)
-                Button("Cancel sync") { Task { await store.cancelPhoneSync() } }
-                    .disabled(store.phoneSyncBusy)
-            } else {
-                Button("Sync messages from phone…") { confirm = true }
-                    .disabled(store.historyConnectionStatus != "connected" || store.phoneSyncBusy)
-                if let status = store.phoneSyncStatus, !["", "idle"].contains(status.state) {
-                    Text(summary(status)).font(.caption).foregroundStyle(.secondary)
+                SettingsActionPill(title: "Cancel sync", accent: .orange) {
+                    Task { await store.cancelPhoneSync() }
                 }
-            }
-            if let error = store.phoneSyncError {
-                Text(error).font(.caption).foregroundStyle(.red)
+                .disabled(store.phoneSyncBusy)
+            } else {
+                SettingsActionPill(
+                    title: "Sync from phone…",
+                    emphasized: store.historyConnectionStatus == "connected" && !store.phoneSyncBusy
+                ) {
+                    confirm = true
+                }
+                .disabled(store.historyConnectionStatus != "connected" || store.phoneSyncBusy)
             }
         }
         .alert("Request sync from phone?", isPresented: $confirm) {
@@ -29,6 +30,21 @@ struct ZaloPhoneSyncControls: View {
         } message: {
             Text("Zalo will ask you to confirm on your phone. Keep this app open during the transfer.")
         }
+    }
+
+    private var subtitleText: String? {
+        if let error = store.phoneSyncError {
+            return error
+        }
+        if store.phoneSyncStatus?.active == true {
+            return store.phoneSyncStatus?.state == "transferring"
+                ? "Syncing messages from your phone…"
+                : "Confirm sync in the Zalo app on your phone."
+        }
+        if let status = store.phoneSyncStatus, !["", "idle"].contains(status.state) {
+            return summary(status)
+        }
+        return "Import older message history directly from your phone."
     }
 
     private func summary(_ status: ZaloPhoneSyncStatus) -> String {

@@ -51,6 +51,8 @@ for resource in \
     "Contents/Resources/Fonts/GoogleSansText-Regular.ttf" \
     "Contents/Resources/Fonts/GoogleSansText-Medium.ttf" \
     "Contents/Resources/Fonts/GoogleSansText-Bold.ttf" \
+    "Contents/Resources/Emoji/emoji_facebook_map.json" \
+    "Contents/Resources/Emoji/sheet_facebook_64.webp" \
     "Contents/Resources/emoji-test.txt"
 do
     if [[ ! -f "$RESOURCE_BUNDLE/$resource" ]]; then

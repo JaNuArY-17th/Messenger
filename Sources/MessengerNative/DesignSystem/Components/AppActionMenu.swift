@@ -191,7 +191,7 @@ private struct SecondaryClickView: NSViewRepresentable {
 
     final class ClickView: NSView {
         var onClick: ((CGPoint) -> Void)?
-        override var isFlipped: Bool { true }
+        nonisolated override var isFlipped: Bool { true }
 
         override func hitTest(_ point: NSPoint) -> NSView? {
             guard let event = NSApp.currentEvent,

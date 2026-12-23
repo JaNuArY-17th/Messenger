@@ -62,8 +62,14 @@ struct StickerPickerView: View {
                         ScrollView {
                             LazyVGrid(columns: pickerColumns, spacing: 8) {
                                 ForEach(stickers) { item in
-                                    CachedPhotoView(urlString: item.url, maxWidth: pickerThumbnailSize,
-                                                    ratio: item.aspectRatio.map { CGFloat($0) }, cornerRadius: 12) {
+                                    AnimatedStickerView(
+                                        urlString: item.url,
+                                        maxWidth: pickerThumbnailSize,
+                                        ratio: item.aspectRatio.map { CGFloat($0) },
+                                        cornerRadius: 12,
+                                        playOnlyOnHover: true,
+                                        pauseDuration: 2.0
+                                    ) {
                                         onSelectPack(item)
                                     }
                                     .accessibilityLabel(item.label.isEmpty ? store.l10n.sendSticker : item.label)
@@ -90,9 +96,14 @@ struct StickerPickerView: View {
                                 .font(.googleSans(size: 12, weight: .semibold)).foregroundStyle(.secondary)
                             LazyVGrid(columns: pickerColumns, spacing: 8) {
                                 ForEach(store.stickerCatalog) { item in
-                                    CachedPhotoView(urlString: store.mediaURL(attachmentID: item.attachmentID) ?? "",
-                                                    maxWidth: pickerThumbnailSize,
-                                                    ratio: item.aspectRatio.map { CGFloat($0) }, cornerRadius: 12) {
+                                    AnimatedStickerView(
+                                        urlString: store.mediaURL(attachmentID: item.attachmentID) ?? "",
+                                        maxWidth: pickerThumbnailSize,
+                                        ratio: item.aspectRatio.map { CGFloat($0) },
+                                        cornerRadius: 12,
+                                        playOnlyOnHover: true,
+                                        pauseDuration: 2.0
+                                    ) {
                                         onSelect(item)
                                     }
                                     .accessibilityLabel(store.l10n.sendSticker)

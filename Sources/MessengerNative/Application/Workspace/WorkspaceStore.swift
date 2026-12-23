@@ -41,10 +41,16 @@ final class WorkspaceStore {
         }
     }
 
-    init(providers suppliedProviders: [any MessagingProvider]? = nil) {
+    private static let unifiedPinsKey = "unified.inbox.pins"
+    @ObservationIgnored private let userDefaults: UserDefaults
+    private(set) var unifiedPinnedStorageKeys: [String]
+
+    init(providers suppliedProviders: [any MessagingProvider]? = nil, userDefaults: UserDefaults = .standard) {
         let settings = SettingsService()
         let providers = suppliedProviders ?? [MessengerAdapter(store: MessengerStore(settingsService: settings)), InstagramAdapter(), ZaloAdapter()]
         self.settingsService = settings
+        self.userDefaults = userDefaults
+        self.unifiedPinnedStorageKeys = userDefaults.stringArray(forKey: Self.unifiedPinsKey) ?? []
         precondition(!providers.isEmpty)
         precondition(Set(providers.map(\.id)).count == providers.count)
         self.providers = Dictionary(uniqueKeysWithValues: providers.map { ($0.id, $0) })
@@ -118,15 +124,20 @@ final class WorkspaceStore {
 
     func isPinned(_ item: WorkspaceConversation) -> Bool {
         guard let provider = providers[item.id.account.provider], provider.accountID == item.id.account else { return false }
-        return provider.session.pinnedThreadIDs.contains(item.id.value)
+        return unifiedPinnedStorageKeys.contains(item.id.storageKey)
     }
 
     func setPinned(_ pinned: Bool, on item: WorkspaceConversation) {
         guard let provider = providers[item.id.account.provider], provider.accountID == item.id.account else { return }
-        if provider.session.selectedFolder != .chats {
-            provider.session.switchFolder(.chats)
+        var order = unifiedPinnedStorageKeys
+        let key = item.id.storageKey
+        if pinned {
+            if !order.contains(key) { order.append(key) }
+        } else {
+            order.removeAll { $0 == key }
         }
-        provider.session.setThreadsPinned([item.id.value], pinned: pinned)
+        unifiedPinnedStorageKeys = order
+        userDefaults.set(order, forKey: Self.unifiedPinsKey)
     }
 
     var selectedConversationID: WorkspaceConversationID? {
@@ -143,7 +154,7 @@ final class WorkspaceStore {
         return WorkspaceInbox.sorted(conversations)
     }
     var unifiedConversations: [WorkspaceConversation] {
-        WorkspaceInbox.sorted(allConversations, query: unifiedSearch, unreadOnly: unifiedUnreadOnly)
+        WorkspaceInbox.sorted(allConversations, query: unifiedSearch, unreadOnly: unifiedUnreadOnly, pinnedStorageKeys: unifiedPinnedStorageKeys)
     }
 
     func startSession() async {

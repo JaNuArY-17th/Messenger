@@ -202,6 +202,13 @@ public struct L10n: Sendable {
     public var resyncChat: String { text("Đồng bộ lại đoạn chat", "Resync conversation") }
 
     // MARK: - Settings
+    public var generalTitle: String { text("Cài đặt chung", "General") }
+    public var generalSubtitle: String { text("Khởi động và hành vi ứng dụng", "Startup and app behavior") }
+    public var startAtLoginLabel: String { text("Khởi động cùng macOS", "Start at login") }
+    public var startAtLoginHint: String { text("Tự động mở ứng dụng khi bạn đăng nhập vào máy.", "Automatically launch this app when you log in.") }
+    public var startAtLoginRequiresApproval: String { text("Cần cho phép trong Cài đặt hệ thống → Mục đăng nhập.", "Allow in System Settings → Login Items.") }
+    public var startAtLoginUnavailable: String { text("Chỉ khả dụng khi chạy từ gói ứng dụng (.app).", "Available when running from the packaged app (.app).") }
+    public var platformLabel: String { text("Nền tảng", "Platform") }
     public var appearanceTitle: String { text("Giao diện", "Appearance") }
     public var appearanceSubtitle: String { text("Chế độ màu, hiệu ứng kính và kiểu chữ", "Color scheme, glass and chat styling") }
     public var engineTitle: String { text("Hệ thống & Thông báo", "Engine & Notifications") }

@@ -1,0 +1,226 @@
+import AppKit
+import SwiftUI
+
+enum MetaEmojiText {
+    enum Segment: Equatable, Sendable {
+        case text(String)
+        case emoji(String)
+    }
+
+    /// Splits a string by Swift grapheme cluster without breaking ZWJ sequences,
+    /// skin-tone modifiers, or Vietnamese combining diacritics.
+    static func split(_ text: String, store: MetaEmojiStore = .shared) -> [Segment] {
+        guard !text.isEmpty else { return [] }
+        var segments: [Segment] = []
+        var buffer = ""
+
+        for ch in text {
+            let s = String(ch)
+            if MetaEmojiStore.mightBeEmoji(ch) && store.hasImage(for: s) {
+                if !buffer.isEmpty {
+                    segments.append(.text(buffer))
+                    buffer.removeAll(keepingCapacity: true)
+                }
+                segments.append(.emoji(s))
+            } else {
+                buffer.append(ch)
+            }
+        }
+
+        if !buffer.isEmpty {
+            segments.append(.text(buffer))
+        }
+        return segments
+    }
+
+    /// Returns whether `text` contains at least one emoji backed by the Meta sprite sheet.
+    static func containsMetaEmoji(_ text: String, store: MetaEmojiStore = .shared) -> Bool {
+        for ch in text {
+            if MetaEmojiStore.mightBeEmoji(ch) && store.hasImage(for: String(ch)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Optical square size for an inline emoji drawn alongside text of `pointSize`.
+    static func inlineEmojiSize(for pointSize: CGFloat) -> CGFloat {
+        round(pointSize * 1.15)
+    }
+
+    /// Vertical baseline adjustment centering an inline emoji against `fontCapHeight`
+    /// without pushing the line box excessively below the font descender.
+    static func inlineEmojiVerticalOffset(fontCapHeight: CGFloat, side: CGFloat) -> CGFloat {
+        max(-2, round((fontCapHeight - side) * 0.5))
+    }
+
+    /// Creates an `NSAttributedString` replacing mapped emojis with inline `NSTextAttachment`s
+    /// sized to match the given font's optical line height. Mention ranges (UTF-16 offsets into `text`)
+    /// are preserved accurately.
+    @MainActor
+    static func makeNSAttributedString(
+        text: String,
+        font: NSFont,
+        textColor: NSColor,
+        mentions: [MessageMention]? = nil,
+        mentionFont: NSFont? = nil,
+        mentionBackground: NSColor? = nil,
+        store: MetaEmojiStore = .shared
+    ) -> NSAttributedString {
+        // First apply mention styling on the raw UTF-16 string so offsets match exactly.
+        let base = NSMutableAttributedString(
+            string: text,
+            attributes: [.font: font, .foregroundColor: textColor]
+        )
+        if let mentions, !mentions.isEmpty {
+            let bold = mentionFont ?? font
+            for mention in mentions {
+                let r = NSRange(location: mention.offset, length: mention.length)
+                if r.location >= 0, r.location + r.length <= base.length, r.length > 0 {
+                    var attrs: [NSAttributedString.Key: Any] = [.font: bold]
+                    if let mentionBackground {
+                        attrs[.backgroundColor] = mentionBackground
+                    }
+                    base.addAttributes(attrs, range: r)
+                }
+            }
+        }
+
+        guard containsMetaEmoji(text, store: store) else {
+            return base
+        }
+
+        let side = Self.inlineEmojiSize(for: font.pointSize)
+        let yOffset = Self.inlineEmojiVerticalOffset(fontCapHeight: font.capHeight, side: side)
+        let result = NSMutableAttributedString()
+        var utf16Cursor = 0
+
+        for ch in text {
+            let s = String(ch)
+            let len = (s as NSString).length
+            let charRange = NSRange(location: utf16Cursor, length: len)
+            if MetaEmojiStore.mightBeEmoji(ch),
+               let image = store.image(for: s) {
+                let attachment = NSTextAttachment()
+                attachment.image = image
+                attachment.bounds = CGRect(x: 0, y: yOffset, width: side, height: side)
+                let attachAttr = NSMutableAttributedString(attachment: attachment)
+                if let bg = base.attribute(.backgroundColor, at: utf16Cursor, effectiveRange: nil) {
+                    attachAttr.addAttribute(.backgroundColor, value: bg, range: NSRange(location: 0, length: attachAttr.length))
+                }
+                result.append(attachAttr)
+            } else {
+                result.append(base.attributedSubstring(from: charRange))
+            }
+            utf16Cursor += len
+        }
+
+        return result
+    }
+
+    /// Creates a SwiftUI `Text` with inline Meta emoji images while keeping text selectable.
+    @MainActor
+    static func makeSwiftUIText(
+        text: String,
+        font: Font,
+        pointSize: CGFloat,
+        mentions: [MessageMention]? = nil,
+        isOutgoing: Bool = false,
+        includeLinks: Bool = false,
+        store: MetaEmojiStore = .shared
+    ) -> Text {
+        var styled = AttributedString(text)
+        if let mentions, !mentions.isEmpty {
+            let pillColor = isOutgoing ? Color.white.opacity(0.18) : Color.blue.opacity(0.22)
+            for mention in mentions {
+                let nsRange = NSRange(location: mention.offset, length: mention.length)
+                guard let range = Range(nsRange, in: text),
+                      let lower = AttributedString.Index(range.lowerBound, within: styled),
+                      let upper = AttributedString.Index(range.upperBound, within: styled) else { continue }
+                styled[lower..<upper].font = .googleSans(size: pointSize, weight: .semibold)
+                styled[lower..<upper].backgroundColor = pillColor
+            }
+        }
+        if includeLinks,
+           let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+            for match in detector.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                guard let url = match.url, ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+                      let range = Range(match.range, in: text),
+                      let lower = AttributedString.Index(range.lowerBound, within: styled),
+                      let upper = AttributedString.Index(range.upperBound, within: styled) else { continue }
+                styled[lower..<upper].link = url
+            }
+        }
+
+        guard containsMetaEmoji(text, store: store) else {
+            return Text(styled).font(font)
+        }
+
+        let side = Self.inlineEmojiSize(for: pointSize)
+        let baselineOffset = Self.inlineEmojiVerticalOffset(fontCapHeight: pointSize * 0.72, side: side)
+        var combined = Text("")
+        var currentRun = ""
+
+        func flushRun(endingAt endIndex: String.Index) {
+            guard !currentRun.isEmpty else { return }
+            let startIndex = text.index(endIndex, offsetBy: -currentRun.count)
+            if let lower = AttributedString.Index(startIndex, within: styled),
+               let upper = AttributedString.Index(endIndex, within: styled) {
+                combined = combined + Text(AttributedString(styled[lower..<upper])).font(font)
+            } else {
+                combined = combined + Text(currentRun).font(font)
+            }
+            currentRun.removeAll(keepingCapacity: true)
+        }
+
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            let nextIdx = text.index(after: idx)
+            let ch = text[idx]
+            let s = String(ch)
+            if MetaEmojiStore.mightBeEmoji(ch),
+               let image = store.image(for: s) {
+                flushRun(endingAt: idx)
+                let resized = Self.resizedImage(image, side: side)
+                combined = combined + Text(
+                    Image(nsImage: resized)
+                        .interpolation(.high)
+                )
+                .baselineOffset(baselineOffset)
+            } else {
+                currentRun.append(ch)
+            }
+            idx = nextIdx
+        }
+        flushRun(endingAt: text.endIndex)
+        return combined
+    }
+
+    @MainActor
+    private static let resizedCache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 1024
+        return c
+    }()
+
+    @MainActor
+    static func resizedImage(_ source: NSImage, side: CGFloat) -> NSImage {
+        let key = "\(ObjectIdentifier(source).hashValue)_\(Int(side))" as NSString
+        if let cached = resizedCache.object(forKey: key) {
+            return cached
+        }
+        let targetSize = NSSize(width: side, height: side)
+        let copy = NSImage(size: targetSize)
+        copy.lockFocus()
+        NSGraphicsContext.current?.imageInterpolation = .high
+        source.draw(
+            in: NSRect(origin: .zero, size: targetSize),
+            from: NSRect(origin: .zero, size: source.size),
+            operation: .copy,
+            fraction: 1.0
+        )
+        copy.unlockFocus()
+        resizedCache.setObject(copy, forKey: key)
+        return copy
+    }
+}

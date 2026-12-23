@@ -83,4 +83,31 @@ struct CookieLoginDraftTests {
         draft.clear()
         #expect(draft.status == .empty)
     }
+
+    @Test func updateFieldKeepsAuxiliaryCookiesAndOmitsBlankFields() async throws {
+        let draft = CookieLoginDraft()
+        draft.updateField("c_user", value: "123", for: .messenger)
+        draft.updateField("xs", value: "token", for: .messenger)
+        draft.updateField("datr", value: "device", for: .messenger)
+        draft.updateField("sb", value: "browser", for: .messenger)
+        draft.updateField("fr", value: "   ", for: .messenger)
+        draft.updateField("wd", value: "1920x1080", for: .messenger)
+        #expect(draft.status == .ready)
+        let messengerTask = try #require(draft.submit { cookies in
+            #expect(cookies == ["c_user": "123", "xs": "token", "datr": "device", "sb": "browser", "wd": "1920x1080"])
+        })
+        await messengerTask.value
+
+        draft.updateField("sessionid", value: "sess", for: .instagram)
+        draft.updateField("csrftoken", value: "csrf", for: .instagram)
+        draft.updateField("ds_user_id", value: "42", for: .instagram)
+        draft.updateField("mid", value: "mid-val", for: .instagram)
+        draft.updateField("ig_did", value: "did-val", for: .instagram)
+        draft.updateField("rur", value: "", for: .instagram)
+        #expect(draft.status == .ready)
+        let igTask = try #require(draft.submit { cookies in
+            #expect(cookies == ["sessionid": "sess", "csrftoken": "csrf", "ds_user_id": "42", "mid": "mid-val", "ig_did": "did-val"])
+        })
+        await igTask.value
+    }
 }

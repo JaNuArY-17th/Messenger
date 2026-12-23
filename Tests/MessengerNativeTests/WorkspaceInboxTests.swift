@@ -66,6 +66,14 @@ final class WorkspaceInboxTests: XCTestCase {
     }
 
     @MainActor
+    func testDockBadgeLabelFormatting() {
+        XCTAssertNil(NotificationManager.badgeLabel(for: 0))
+        XCTAssertNil(NotificationManager.badgeLabel(for: -3))
+        XCTAssertEqual(NotificationManager.badgeLabel(for: 1), "1")
+        XCTAssertEqual(NotificationManager.badgeLabel(for: 42), "42")
+    }
+
+    @MainActor
     func testProviderNavigationAndUnifiedFiltering() {
         let a = item(.messenger, title: "Alice", timestamp: 1, unread: true)
         let b = item(.zalo, title: "Bob", timestamp: 2)
@@ -81,6 +89,50 @@ final class WorkspaceInboxTests: XCTestCase {
         XCTAssertEqual(workspace.route, .unified)
         workspace.navigate(to: .provider(.instagram))
         XCTAssertEqual(workspace.route, .unified)
+    }
+
+    func testSortedPlacesPinnedStorageKeysFirstInPinOrder() {
+        let a = item(.messenger, id: "1", title: "Alice", timestamp: 10)
+        let b = item(.instagram, id: "2", title: "Bob", timestamp: 30)
+        let c = item(.zalo, id: "3", title: "Carol", timestamp: 20)
+        let sorted = WorkspaceInbox.sorted([a, b, c], pinnedStorageKeys: [c.id.storageKey, a.id.storageKey])
+        XCTAssertEqual(sorted.map(\.id), [c.id, a.id, b.id])
+    }
+
+    @MainActor
+    func testAllInboxPinStateIsSeparateFromProviderPinState() {
+        let suiteName = "WorkspaceInboxTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let a = item(.messenger, id: "t1", title: "Alice", timestamp: 10)
+        let b = item(.instagram, id: "t2", title: "Bob", timestamp: 30)
+        let messenger = TestMessagingProvider(account: a.id.account, conversations: [a.conversation])
+        let instagram = TestMessagingProvider(account: b.id.account, conversations: [b.conversation])
+        let workspace = WorkspaceStore(providers: [messenger, instagram], userDefaults: defaults)
+
+        XCTAssertFalse(workspace.isPinned(a))
+        XCTAssertEqual(workspace.unifiedConversations.map(\.id), [b.id, a.id])
+
+        // Pinning in All Inbox does not mutate the provider's pin state, and reorders All Inbox.
+        workspace.setPinned(true, on: a)
+        XCTAssertTrue(workspace.isPinned(a))
+        XCTAssertFalse(messenger.session.pinnedThreadIDs.contains("t1"))
+        XCTAssertEqual(workspace.unifiedConversations.map(\.id), [a.id, b.id])
+
+        // Pinning in a provider does not affect All Inbox pin state.
+        instagram.session.setThreadsPinned(["t2"], pinned: true)
+        XCTAssertFalse(workspace.isPinned(b))
+
+        // Persistence across WorkspaceStore instances using the same UserDefaults.
+        let reloaded = WorkspaceStore(providers: [messenger, instagram], userDefaults: defaults)
+        XCTAssertTrue(reloaded.isPinned(a))
+        XCTAssertFalse(reloaded.isPinned(b))
+        XCTAssertEqual(reloaded.unifiedConversations.map(\.id), [a.id, b.id])
+
+        reloaded.setPinned(false, on: a)
+        XCTAssertFalse(reloaded.isPinned(a))
+        XCTAssertEqual(reloaded.unifiedConversations.map(\.id), [b.id, a.id])
     }
 }
 

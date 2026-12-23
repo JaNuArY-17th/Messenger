@@ -21,7 +21,6 @@ extension MessengerStore {
     func updateUnreadCount(titleCount: Int?) {
         let total = titleCount ?? threads.lazy.filter(\.isUnread).count
         unreadTotalCount = total
-        NotificationManager.shared.updateDockBadge(unreadCount: total)
     }
 
     func cacheUnifiedInboxIfNeeded() {
@@ -534,7 +533,18 @@ extension MessengerStore {
     public func sendQuickReaction() {
         guard let threadID = selectedThreadID ?? activeHeader?.threadId else { return }
         let header = activeHeader?.threadId == threadID ? activeHeader : nil
-        sendTextMessage(QuickChatEmoji.resolve(header?.customEmoji), clearDraft: false, threadID: threadID)
+        let replyPreview = replyingToMessage.map {
+            ReplyPreview(senderName: $0.isOutgoing ? "You" : $0.senderName, snippet: $0.replyQuoteSnippet, targetID: $0.id)
+        }
+        if replyPreview != nil {
+            replyingToMessage = nil
+        }
+        sendTextMessage(
+            QuickChatEmoji.resolve(header?.customEmoji),
+            clearDraft: false,
+            retryReply: replyPreview,
+            threadID: threadID
+        )
     }
 
     public func forceSync() {

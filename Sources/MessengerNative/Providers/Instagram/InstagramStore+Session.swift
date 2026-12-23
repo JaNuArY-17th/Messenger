@@ -1,6 +1,9 @@
 import AppKit
 import Foundation
+import OSLog
 import UniformTypeIdentifiers
+
+private let instagramLog = Logger(subsystem: "com.local.messengernative", category: "Instagram")
 
 extension InstagramStore {
     var api: InstagramAPI? {
@@ -22,9 +25,20 @@ extension InstagramStore {
                 do {
                     try await connect(cookies: saved.cookies, save: false)
                     return
-                } catch {
+                } catch BackendTransportError.httpFailure(401, let message) {
+                    instagramLog.error("Instagram restore rejected with HTTP 401: \(message, privacy: .public)")
                     authState = .needsAuth(AuthPromptInfo(stage: "instagram", title: "Sign in to Instagram",
-                        message: "Your session could not be restored.", errorMessage: error.localizedDescription))
+                        message: "Your Instagram session has expired.", errorMessage: message))
+                    return
+                } catch BackendTransportError.httpFailure(403, let message) {
+                    instagramLog.error("Instagram restore requires verification (HTTP 403): \(message, privacy: .public)")
+                    authState = .needsAuth(AuthPromptInfo(stage: "instagram", title: "Verify your Instagram account",
+                        message: "Open Instagram in a browser to complete verification, then retry.", errorMessage: message))
+                    return
+                } catch {
+                    instagramLog.error("Instagram restore temporarily failed: \(error.localizedDescription, privacy: .public)")
+                    authState = .needsAuth(AuthPromptInfo(stage: "instagram", title: "Instagram temporarily unavailable",
+                        message: "Check your connection and retry. Your saved session is still kept.", errorMessage: error.localizedDescription))
                     return
                 }
             }
@@ -124,20 +138,38 @@ extension InstagramStore {
                 guard let self, self.generation == current, let api = self.api else { return }
                 do {
                     let status = try await api.status()
-                    if status == "expired" {
-                        self.signOut()
+                    if status == "expired" || status == "verification_required" {
+                        instagramLog.error("Instagram event stream stopped with status=\(status, privacy: .public); preserving Keychain credentials")
+                        self.eventTask?.cancel()
+                        self.eventTask = nil
                         self.recoveryState = .expired
-                        self.authState = .needsAuth(AuthPromptInfo(stage: "instagram", title: "Sign in to Instagram",
-                            message: "Your Instagram session has expired."))
+                        self.authState = .needsAuth(AuthPromptInfo(
+                            stage: "instagram",
+                            title: status == "verification_required" ? "Verify your Instagram account" : "Sign in to Instagram",
+                            message: status == "verification_required"
+                                ? "Open Instagram in a browser to complete verification, then retry."
+                                : "Your Instagram session has expired."
+                        ))
                         return
                     }
                     let revision = try await api.revision()
                     if ticks >= 30, let account = self.account,
-                       let cookies = try? await api.cookies(), !cookies.isEmpty, cookies != self.savedCookies {
-                        do {
-                            try SessionCredentialStore.save(cookies, platform: "instagram", accountID: account, provider: .instagram)
-                            self.savedCookies = cookies
-                        } catch { /* Retry saving on the next refresh. */ }
+                       let rawCookies = try? await api.cookies(), !rawCookies.isEmpty {
+                        if let valid = InstagramStore.validatedCookies(rawCookies), valid["ds_user_id"] == account {
+                            if valid != self.savedCookies {
+                                do {
+                                    try SessionCredentialStore.save(valid, platform: "instagram", accountID: account, provider: .instagram)
+                                    self.savedCookies = valid
+                                    let names = valid.keys.sorted().joined(separator: ",")
+                                    instagramLog.info("Updated Instagram Keychain cookies (names=\(names, privacy: .public))")
+                                } catch {
+                                    instagramLog.debug("Skipped Instagram Keychain refresh: \(error.localizedDescription, privacy: .public)")
+                                }
+                            }
+                        } else {
+                            let names = rawCookies.keys.sorted().joined(separator: ",")
+                            instagramLog.warning("Refusing to overwrite Instagram Keychain with incomplete cookies (names=\(names, privacy: .public))")
+                        }
                     }
                     if let id = self.selectedThreadID, !id.hasPrefix("new-") {
                         let typing = try? await api.typing(id)

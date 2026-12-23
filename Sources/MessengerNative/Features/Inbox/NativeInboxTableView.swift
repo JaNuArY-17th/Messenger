@@ -119,7 +119,7 @@ private enum ProviderBadgeImageCache {
 
 @MainActor
 final class FastInboxRowCellView: NSTableCellView {
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     private let rowBackgroundLayer = CALayer()
     private let rowBorderLayer = CAShapeLayer()

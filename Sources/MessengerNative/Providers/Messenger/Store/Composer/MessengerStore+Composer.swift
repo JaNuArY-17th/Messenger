@@ -83,36 +83,52 @@ extension MessengerStore {
             return
         }
         let text = currentDraft
+        let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let reply = replyingToMessage.map {
             ReplyPreview(senderName: $0.isOutgoing ? "You" : $0.senderName, snippet: $0.replyQuoteSnippet, targetID: $0.id)
         }
         fileSendErrorMessage = nil
+
+        // Clear the composer preview/draft immediately and show optimistic image bubbles with loading state.
+        let sentIDs = Set(images.map(\.id))
+        pastedImagesByDraft[key]?.removeAll { sentIDs.contains($0.id) }
+        if !trimmedText.isEmpty {
+            draftsByThread[key] = ""
+            scheduleDraftSave(accountID: account, threadID: tid, key: key, body: "")
+            if selectedThreadID == tid { replyingToMessage = nil }
+        }
+        var currentMessages = messagesByThread[tid] ?? []
+        let baseTimestamp = Int64(Date().timeIntervalSince1970 * 1000)
+        for (offset, image) in images.enumerated() {
+            let optimisticID = "opt_paste_" + image.id.uuidString
+            let mediaURL = "messengernative-media://media/" + image.id.uuidString
+            NativeMediaCache.shared.seedImage(data: image.data, for: mediaURL)
+            let attachment = MessageAttachment(id: image.id.uuidString, kind: "image", url: mediaURL,
+                                               title: image.filename, mimeType: image.mimeType)
+            currentMessages.append(Message(id: optimisticID, senderName: "You", isOutgoing: true, text: "",
+                timestampMs: baseTimestamp + Int64(offset), attachments: [attachment],
+                deliveryStatus: "sending", isOptimistic: true))
+        }
+        setMessages(currentMessages, for: tid)
+        recordOutgoingSend(in: tid)
+
         pastedBatchTasks[key] = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.pastedBatchTasks[key] = nil }
-            for image in images {
+            for (index, image) in images.enumerated() {
+                let optimisticID = "opt_paste_" + image.id.uuidString
                 guard !Task.isCancelled, BackendProcess.shared.activeAccountID == account else { return }
                 let path = staging.appendingPathComponent(UUID().uuidString + "-" + image.filename)
                 do {
                     try await Task.detached { try image.data.write(to: path, options: .atomic) }.value
                 } catch {
+                    self.removeOptimisticPaste(optimisticID, threadID: tid)
+                    self.restorePastedImages(Array(images[index...]), key: key, firstState: .ready)
                     self.fileSendErrorMessage = error.localizedDescription
                     return
                 }
                 defer { try? FileManager.default.removeItem(at: path) }
                 guard !Task.isCancelled, BackendProcess.shared.activeAccountID == account else { return }
-                self.updatePastedImage(image.id, key: key, state: .sending)
-                let optimisticID = "opt_paste_" + image.id.uuidString
-                let mediaURL = "messengernative-media://media/" + image.id.uuidString
-                NativeMediaCache.shared.seedImage(data: image.data, for: mediaURL)
-                let attachment = MessageAttachment(id: image.id.uuidString, kind: "image", url: mediaURL,
-                                                   title: image.filename, mimeType: image.mimeType)
-                var messages = self.messagesByThread[tid] ?? []
-                messages.append(Message(id: optimisticID, senderName: "You", isOutgoing: true, text: "",
-                    timestampMs: Int64(Date().timeIntervalSince1970 * 1000), attachments: [attachment],
-                    deliveryStatus: "sending", isOptimistic: true))
-                self.setMessages(messages, for: tid)
-                self.recordOutgoingSend(in: tid)
                 do {
                     let result = try await BackendAPIClient(socketPath: socketPath, accountID: account).sendFile(
                         threadID: tid, clientRequestID: image.requestID.uuidString, fileURL: path,
@@ -123,14 +139,13 @@ extension MessengerStore {
                     }
                     if result.state == "failed" {
                         self.removeOptimisticPaste(optimisticID, threadID: tid)
-                        self.resetFailedPastedImage(image.id, key: key)
+                        self.restorePastedImages(Array(images[index...]), key: key, firstState: .ready)
                         self.fileSendErrorMessage = self.l10n.text("Gửi ảnh thất bại.", "Image send failed.")
                         return
                     }
                     guard result.state == "sent" else {
                         throw BackendAPIError.fileSendUncertain
                     }
-                    self.pastedImagesByDraft[key]?.removeAll { $0.id == image.id }
                     self.removeOptimisticPaste(optimisticID, threadID: tid)
                     if self.selectedThreadID == tid {
                         try? await self.loadNativeMessages(threadID: tid, socketPath: socketPath)
@@ -142,7 +157,6 @@ extension MessengerStore {
                     guard !Task.isCancelled, BackendProcess.shared.activeAccountID == account else { return }
                     self.removeOptimisticPaste(optimisticID, threadID: tid)
                     if state == "sent" {
-                        self.pastedImagesByDraft[key]?.removeAll { $0.id == image.id }
                         if self.selectedThreadID == tid {
                             try? await self.loadNativeMessages(threadID: tid, socketPath: socketPath)
                         }
@@ -152,26 +166,33 @@ extension MessengerStore {
                         if case .connectionFailed = error { return true }
                         return false
                     }) == true {
-                        self.resetFailedPastedImage(image.id, key: key)
+                        self.restorePastedImages(Array(images[index...]), key: key, firstState: .ready)
                         self.fileSendErrorMessage = self.l10n.text("Gửi ảnh thất bại. Bạn có thể thử lại.", "Image send failed. You can retry.")
                         return
                     }
-                    self.updatePastedImage(image.id, key: key, state: .uncertain)
+                    self.restorePastedImages(Array(images[index...]), key: key, firstState: .uncertain)
                     self.fileSendErrorMessage = self.l10n.text("Kiểm tra hội thoại trước khi gửi lại ảnh chưa xác nhận.", "Check the conversation before retrying an unconfirmed image.")
                     await self.reloadUncertainSends(socketPath: socketPath)
                     return
                 }
             }
             guard !Task.isCancelled, BackendProcess.shared.activeAccountID == account else { return }
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                // Preserve any newer draft written while the batch was running.
-                guard self.draftsByThread[key] == text else { return }
-                self.draftsByThread[key] = ""
-                self.scheduleDraftSave(accountID: account, threadID: tid, key: key, body: "")
-                if self.selectedThreadID == tid { self.replyingToMessage = nil }
-                self.sendTextMessage(trimmed, clearDraft: false, retryReply: reply, threadID: tid)
+            if !trimmedText.isEmpty {
+                self.sendTextMessage(trimmedText, clearDraft: false, retryReply: reply, threadID: tid)
             }
+        }
+    }
+
+    func restorePastedImages(_ remaining: [PastedChatImage], key: String, firstState: PastedChatImage.State) {
+        for (offset, item) in remaining.enumerated() {
+            var restored = item
+            if offset == 0 {
+                restored.state = firstState
+                if firstState == .ready { restored.requestID = UUID() }
+            } else {
+                restored.state = .ready
+            }
+            pastedImagesByDraft[key, default: []].append(restored)
         }
     }
 

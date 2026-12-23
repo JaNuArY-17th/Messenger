@@ -12,6 +12,7 @@ struct MainSplitView: View {
     @State private var sidebarWidth: CGFloat = 300
     @State private var sidebarDragStartWidth: CGFloat?
     @State private var isResizingSidebar = false
+    @State private var isWindowLiveResizing = false
     @State private var frozenBubbleWidth: CGFloat?
     @State private var isHoveringResizeHandle = false
     @State private var isChatListCollapsed = false
@@ -145,7 +146,7 @@ struct MainSplitView: View {
                                         store: store,
                                         isChatListCollapsed: isChatListCollapsed,
                                         stabilizedMaxBubbleWidth: frozenBubbleWidth ?? stabilizedMaxBubbleWidth,
-                                        isPanelAnimating: isPanelAnimating || isResizingSidebar,
+                                        isPanelAnimating: isPanelAnimating || isResizingSidebar || isWindowLiveResizing,
                                         onExpandChatList: {
                                             animatePanelChange {
                                                 isChatListCollapsed = false
@@ -211,6 +212,23 @@ struct MainSplitView: View {
                             }
                         }
                         .padding([.horizontal, .bottom], 12)
+                        .background {
+                            WindowLiveResizeObserver(
+                                onStart: {
+                                    if frozenBubbleWidth == nil {
+                                        frozenBubbleWidth = stabilizedMaxBubbleWidth
+                                    }
+                                    isWindowLiveResizing = true
+                                },
+                                onEnd: {
+                                    isWindowLiveResizing = false
+                                    if !isResizingSidebar {
+                                        frozenBubbleWidth = nil
+                                    }
+                                }
+                            )
+                            .frame(width: 0, height: 0)
+                        }
                         .animation(Self.panelAnimation, value: isNavRailExpanded)
                         .animation(.easeInOut(duration: 0.18), value: isChatListCollapsed)
                         .animation(.easeInOut(duration: 0.18), value: store.showThreadInfo)
@@ -531,5 +549,82 @@ private final class HorizontalResizeCursorView: NSView {
     override func resetCursorRects() {
         super.resetCursorRects()
         addCursorRect(bounds, cursor: .resizeLeftRight)
+    }
+}
+
+private struct WindowLiveResizeObserver: NSViewRepresentable {
+    let onStart: () -> Void
+    let onEnd: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onStart: onStart, onEnd: onEnd)
+    }
+
+    func makeNSView(context: Context) -> ObserverView {
+        let view = ObserverView()
+        view.coordinator = context.coordinator
+        return view
+    }
+
+    func updateNSView(_ nsView: ObserverView, context: Context) {
+        context.coordinator.onStart = onStart
+        context.coordinator.onEnd = onEnd
+        context.coordinator.observe(window: nsView.window)
+    }
+
+    static func dismantleNSView(_ nsView: ObserverView, coordinator: Coordinator) {
+        coordinator.stopObserving()
+    }
+
+    final class ObserverView: NSView {
+        weak var coordinator: Coordinator?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            coordinator?.observe(window: window)
+        }
+    }
+
+    final class Coordinator {
+        var onStart: () -> Void
+        var onEnd: () -> Void
+        private weak var observedWindow: NSWindow?
+        private var tokens: [NSObjectProtocol] = []
+
+        init(onStart: @escaping () -> Void, onEnd: @escaping () -> Void) {
+            self.onStart = onStart
+            self.onEnd = onEnd
+        }
+
+        func observe(window: NSWindow?) {
+            guard observedWindow !== window else { return }
+            stopObserving()
+            guard let window else { return }
+            observedWindow = window
+            let nc = NotificationCenter.default
+            tokens.append(
+                nc.addObserver(forName: NSWindow.willStartLiveResizeNotification, object: window, queue: .main) { [weak self] _ in
+                    self?.onStart()
+                }
+            )
+            tokens.append(
+                nc.addObserver(forName: NSWindow.didEndLiveResizeNotification, object: window, queue: .main) { [weak self] _ in
+                    self?.onEnd()
+                }
+            )
+        }
+
+        func stopObserving() {
+            let nc = NotificationCenter.default
+            for token in tokens {
+                nc.removeObserver(token)
+            }
+            tokens.removeAll()
+            observedWindow = nil
+        }
+
+        deinit {
+            stopObserving()
+        }
     }
 }

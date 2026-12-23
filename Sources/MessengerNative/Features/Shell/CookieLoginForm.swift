@@ -22,32 +22,46 @@ struct CookieLoginForm<Logo: View>: View {
         ConnectButtonStyle(tint: tint, isSecondary: secondary, solidSecondaryFill: Color.primary.opacity(0.12))
     }
 
+    private var columnWidth: CGFloat { 264 }
+    private var columnSpacing: CGFloat { 16 }
+    private var formInnerWidth: CGFloat { columnWidth * 2 + columnSpacing }
+
     var body: some View {
-        VStack(spacing: 22) {
+        VStack(spacing: 16) {
             logo().accessibilityHidden(true)
             Text(l.text("Chào mừng đến \(provider.title)", "Welcome to \(provider.title)"))
                 .font(.googleSans(size: 23, weight: .bold))
 
-            VStack(spacing: 10) {
-                ConnectHelpPanel(lines: [
-                    l.text("Mở \(site) trong trình duyệt và đăng nhập.",
-                           "Open \(site) in your browser and sign in."),
-                    l.text("Trong công cụ nhà phát triển, mở Application → Cookies. Sao chép giá trị từng cookie vào các ô bên dưới.",
-                           "In developer tools, open Application → Cookies. Copy each cookie value into the fields below.")
-                ])
-                ForEach(fieldNames, id: \.self) { name in
-                    ConnectInputRow(icon: name == "c_user" || name == "ds_user_id" ? .userID : .lock,
-                                    accent: tint, isFocused: focusedField == name) {
-                        Group {
-                            if name == "c_user" || name == "ds_user_id" {
-                                TextField(name, text: binding(name))
-                            } else {
-                                SecureField(name, text: binding(name))
-                            }
-                        }
-                        .focused($focusedField, equals: name)
+            ConnectHelpPanel(lines: [
+                l.text("Mở \(site) trong trình duyệt và đăng nhập.",
+                       "Open \(site) in your browser and sign in."),
+                l.text("Trong công cụ nhà phát triển, mở Application → Cookies. Sao chép giá trị từng cookie vào các ô bên dưới.",
+                       "In developer tools, open Application → Cookies. Copy each cookie value into the fields below.")
+            ])
+            .frame(maxWidth: formInnerWidth)
+
+            HStack(alignment: .top, spacing: columnSpacing) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(l.text("Bắt buộc", "Required"))
+                        .font(.googleSans(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                    ForEach(requiredFieldNames, id: \.self) { name in
+                        cookieInputRow(name)
                     }
                 }
+                .frame(width: columnWidth, alignment: .top)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(l.text("Tùy chọn", "Optional"))
+                        .font(.googleSans(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                    ForEach(optionalFieldNames, id: \.self) { name in
+                        cookieInputRow(name)
+                    }
+                }
+                .frame(width: columnWidth, alignment: .top)
             }
 
             Button {
@@ -68,6 +82,7 @@ struct CookieLoginForm<Logo: View>: View {
             .buttonStyle(style(secondary: !draft.canSubmit && !busy))
             .disabled(!draft.canSubmit)
             .opacity(draft.canSubmit || busy ? 1 : 0.62)
+            .frame(maxWidth: 360)
 
             HStack(spacing: 6) {
                 if draft.status == .ready {
@@ -78,11 +93,12 @@ struct CookieLoginForm<Logo: View>: View {
                     .multilineTextAlignment(.center)
             }
             .foregroundStyle(hasError ? Color.red : Color.secondary)
-            .frame(minHeight: 32, alignment: .top)
+            .frame(minHeight: 24, alignment: .top)
             .accessibilityElement(children: .combine)
         }
-        .frame(maxWidth: 440)
-        .padding(24)
+        .frame(width: formInnerWidth)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 16)
         .onDisappear {
             draft.clear()
             values.removeAll()
@@ -92,8 +108,30 @@ struct CookieLoginForm<Logo: View>: View {
 
     private var site: String { provider == .messenger ? "messenger.com" : "instagram.com" }
 
-    private var fieldNames: [String] {
+    private var requiredFieldNames: [String] {
         provider == .messenger ? ["c_user", "xs", "datr"] : ["sessionid", "csrftoken", "ds_user_id"]
+    }
+
+    private var optionalFieldNames: [String] {
+        provider == .messenger
+            ? AuthService.messengerCookieNames.filter { !requiredFieldNames.contains($0) }
+            : InstagramStore.cookieNames.filter { !requiredFieldNames.contains($0) }
+    }
+
+    @ViewBuilder
+    private func cookieInputRow(_ name: String) -> some View {
+        let isPlainText = name == "c_user" || name == "ds_user_id" || name == "wd" || name == "ps_l" || name == "ps_n"
+        ConnectInputRow(icon: name == "c_user" || name == "ds_user_id" ? .userID : .lock,
+                        accent: tint, isFocused: focusedField == name) {
+            Group {
+                if isPlainText {
+                    TextField(name, text: binding(name))
+                } else {
+                    SecureField(name, text: binding(name))
+                }
+            }
+            .focused($focusedField, equals: name)
+        }
     }
 
     private func binding(_ name: String) -> Binding<String> {

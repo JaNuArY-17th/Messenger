@@ -11,10 +11,11 @@ struct SettingsView: View {
     @Environment(\.liquidGlassEnabled) private var glassIsEnabled
     @Environment(\.colorScheme) private var colorScheme
 
-    @State private var selectedSection: SettingsSection = .appearance
+    @State private var selectedSection: SettingsSection = .general
     @State private var fontImportError: String?
     @State private var settingsProvider: MessagingProviderID?
     private let fontManager = AppFontManager.shared
+    private let loginItemManager = LoginItemManager.shared
 
     private var accent: Color { store.accentTheme.color }
 
@@ -36,6 +37,8 @@ struct SettingsView: View {
                 CustomScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         switch selectedSection {
+                        case .general:
+                            generalContent
                         case .appearance:
                             appearanceContent
                         case .engine:
@@ -92,7 +95,7 @@ struct SettingsView: View {
             Spacer(minLength: 0)
         }
         .padding(12)
-        .frame(width: 200)
+        .frame(width: 224)
         .frame(maxHeight: .infinity, alignment: .topLeading)
         .background(glassIsEnabled ? Color.primary.opacity(0.035) : Color.primary.opacity(colorScheme == .dark ? 0.03 : 0.02))
     }
@@ -120,6 +123,54 @@ struct SettingsView: View {
         .padding(.horizontal, 22)
         .padding(.top, 18)
         .padding(.bottom, 12)
+    }
+
+    // MARK: - General Tab
+
+    private var generalContent: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            settingsCard(title: store.l10n.generalTitle) {
+                settingsRow(
+                    title: store.l10n.startAtLoginLabel,
+                    subtitle: startAtLoginSubtitle
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { loginItemManager.isEnabled },
+                            set: { loginItemManager.setEnabled($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(accent)
+                    .disabled(!loginItemManager.isBundledApp)
+                }
+
+                if let error = loginItemManager.lastError {
+                    rowDivider
+                    Text(error)
+                        .font(.googleSans(size: 11.5, weight: .medium))
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                }
+            }
+            .onAppear {
+                loginItemManager.refresh()
+            }
+        }
+    }
+
+    private var startAtLoginSubtitle: String {
+        if !loginItemManager.isBundledApp {
+            return store.l10n.startAtLoginUnavailable
+        }
+        if loginItemManager.requiresApproval {
+            return store.l10n.startAtLoginRequiresApproval
+        }
+        return store.l10n.startAtLoginHint
     }
 
     // MARK: - Appearance Tab
@@ -250,22 +301,47 @@ struct SettingsView: View {
     }
 
     private var engineContent: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 18) {
             if store.connectedProviders.count > 1 {
-                Picker("Platform", selection: Binding(
-                    get: { settingsProvider ?? store.activeProviderID },
+                let selectedProviderBinding = Binding<MessagingProviderID>(
+                    get: {
+                        if let settingsProvider, store.connectedProviders.contains(settingsProvider) {
+                            return settingsProvider
+                        }
+                        if store.connectedProviders.contains(store.activeProviderID) {
+                            return store.activeProviderID
+                        }
+                        return store.connectedProviders[0]
+                    },
                     set: { settingsProvider = $0 }
-                )) {
-                    ForEach(store.connectedProviders) { provider in
-                        Text(provider.title).tag(provider)
+                )
+                settingsCard(title: store.l10n.platformLabel) {
+                    settingsRow(title: store.l10n.platformLabel) {
+                        segmentedPills(
+                            items: store.connectedProviders,
+                            selection: selectedProviderBinding,
+                            label: { $0.title }
+                        )
                     }
                 }
             }
-            if let view = store.providerSettingsView(for: settingsProvider ?? store.activeProviderID) {
+            let activeSettingsProvider: MessagingProviderID = {
+                if let settingsProvider, store.connectedProviders.contains(settingsProvider) {
+                    return settingsProvider
+                }
+                if store.connectedProviders.contains(store.activeProviderID) {
+                    return store.activeProviderID
+                }
+                return store.connectedProviders.first ?? store.activeProviderID
+            }()
+            if let view = store.providerSettingsView(for: activeSettingsProvider) {
                 view
             } else {
-                Text("No provider settings available")
-                    .foregroundStyle(.secondary)
+                settingsCard(title: store.l10n.engineTitle) {
+                    settingsRow(title: "No provider settings available") {
+                        EmptyView()
+                    }
+                }
             }
         }
     }
@@ -402,73 +478,21 @@ struct SettingsView: View {
 
     // MARK: - Design Helpers
 
-    private func settingsCard<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.googleSans(size: 12.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 4)
-
-            VStack(spacing: 0) {
-                content()
-            }
-            .background(
-                Color.primary.opacity(colorScheme == .dark ? 0.055 : 0.035),
-                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-            )
-            .overlay {
-                if glassIsEnabled {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.10 : 0.32), lineWidth: 0.75)
-                }
-            }
-        }
+    private func settingsCard<Content: View>(title: String, @ViewBuilder content: @escaping () -> Content) -> some View {
+        SettingsCard(title: title, content: content)
     }
 
     private func settingsRow<Control: View>(
         title: String,
         subtitle: String? = nil,
         badge: String? = nil,
-        @ViewBuilder control: () -> Control
+        @ViewBuilder control: @escaping () -> Control
     ) -> some View {
-        HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(title)
-                        .font(.googleSans(size: 13, weight: .medium))
-                        .foregroundStyle(.primary)
-
-                    if let badge {
-                        Text(badge)
-                            .font(.googleSans(size: 11, weight: .semibold))
-                            .foregroundStyle(accent)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(accent.opacity(0.12), in: Capsule())
-                    }
-                }
-
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.googleSans(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            Spacer(minLength: 12)
-
-            control()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
+        SettingsRow(title: title, subtitle: subtitle, badge: badge, accent: accent, control: control)
     }
 
     private var rowDivider: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(0.065))
-            .frame(height: 0.5)
-            .padding(.horizontal, 14)
+        SettingsRowDivider()
     }
 
     private func segmentedPills<T: Hashable & Identifiable>(
@@ -476,78 +500,37 @@ struct SettingsView: View {
         selection: Binding<T>,
         label: @escaping (T) -> String
     ) -> some View {
-        HStack(spacing: 4) {
-            ForEach(items) { item in
-                let isSelected = selection.wrappedValue == item
-                Button {
-                    withAnimation(.easeOut(duration: 0.14)) {
-                        selection.wrappedValue = item
-                    }
-                } label: {
-                    Text(label(item))
-                        .font(.googleSans(size: 11.5, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? .white : .secondary)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
-                        .background(
-                            isSelected ? accent : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(3)
-        .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private func metricBadge(_ value: String) -> some View {
-        Text(value)
-            .font(.googleSans(size: 12, weight: .semibold).monospacedDigit())
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06), in: Capsule())
+        SettingsSegmentedPills(items: items, selection: selection, accent: accent, label: label)
     }
 
     private func actionPill(_ title: String, emphasized: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.googleSans(size: 12, weight: .semibold))
-                .foregroundStyle(emphasized ? accent : .primary.opacity(0.88))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(
-                    emphasized
-                        ? accent.opacity(colorScheme == .dark ? 0.18 : 0.12)
-                        : Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07),
-                    in: Capsule()
-                )
-        }
-        .buttonStyle(.plain)
+        SettingsActionPill(title: title, emphasized: emphasized, accent: accent, action: action)
     }
 }
 
 private enum SettingsSection: String, CaseIterable, Identifiable {
+    case general
     case appearance
     case engine
 
     var id: String { rawValue }
     func title(_ l10n: L10n) -> String {
         switch self {
+        case .general: l10n.generalTitle
         case .appearance: l10n.appearanceTitle
         case .engine: l10n.engineTitle
         }
     }
     func subtitle(_ l10n: L10n) -> String {
         switch self {
+        case .general: l10n.generalSubtitle
         case .appearance: l10n.appearanceSubtitle
         case .engine: l10n.engineSubtitle
         }
     }
     var icon: SolarIconName {
         switch self {
+        case .general: .settings
         case .appearance: .paintBrush
         case .engine: .cpu
         }

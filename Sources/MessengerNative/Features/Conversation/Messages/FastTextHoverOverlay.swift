@@ -272,8 +272,7 @@ struct FastTextHoverOverlay: View {
                     actions.onReact(message, emoji)
                     controller.showReactionPicker = false
                 } label: {
-                    Text(emoji)
-                        .font(.system(size: 24))
+                    MetaEmojiView(emoji: emoji, size: 26)
                         .scaleEffect(hoveredEmoji == emoji ? 1.2 : 1.0)
                         .frame(width: 36, height: 36)
                 }

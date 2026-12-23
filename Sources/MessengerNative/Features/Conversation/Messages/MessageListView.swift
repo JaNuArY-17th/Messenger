@@ -110,9 +110,38 @@ struct MessageListView: View {
         let group = matchedHeader?.isGroup ?? (store.incomingSendersByThread[tid]?.contains { $0 != headerTitle } ?? false)
         let headerAvatar = group ? nil : (matchedHeader?.avatarURL ?? store.activeThread?.avatarURL ?? matchedHeader?.avatarURL)
 
-        return GeometryReader { viewportGeo in
+        if let stabilizedMaxBubbleWidth {
+            return AnyView(messageListContent(
+                maxBubbleWidth: stabilizedMaxBubbleWidth,
+                messages: messages,
+                tid: tid,
+                group: group,
+                headerTitle: headerTitle,
+                headerAvatar: headerAvatar
+            ))
+        }
+        return AnyView(GeometryReader { viewportGeo in
             let quantizedWidth = max(220, min((((viewportGeo.size.width - 32) * 0.52) / 4).rounded() * 4, 560))
-            let maxBubbleWidth = stabilizedMaxBubbleWidth ?? quantizedWidth
+            messageListContent(
+                maxBubbleWidth: quantizedWidth,
+                messages: messages,
+                tid: tid,
+                group: group,
+                headerTitle: headerTitle,
+                headerAvatar: headerAvatar
+            )
+        })
+    }
+
+    @ViewBuilder
+    private func messageListContent(
+        maxBubbleWidth: CGFloat,
+        messages: [Message],
+        tid: String,
+        group: Bool,
+        headerTitle: String,
+        headerAvatar: String?
+    ) -> some View {
             let tableRows = buildTableRows(messages: messages)
             let renderConfig = ChatTableRenderConfig(
                 threadID: tid,
@@ -288,7 +317,6 @@ struct MessageListView: View {
                     emptyThreadStateOverlay
                 }
             }
-        }
     }
 
     @ViewBuilder
@@ -453,12 +481,12 @@ struct MessageListView: View {
             await Task.yield()
             guard isCurrent() else { return }
             scroll.onScrollToMessage?(targetID, true)
-            do { try await Task.sleep(for: .milliseconds(260)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
             guard isCurrent() else { return }
-            withAnimation(.easeOut(duration: 0.18)) { highlightedMessageID = targetID }
-            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            highlightedMessageID = targetID
+            do { try await Task.sleep(for: .milliseconds(1000)) } catch { return }
             guard isCurrent() else { return }
-            withAnimation(.easeInOut(duration: 0.2)) { highlightedMessageID = nil }
+            highlightedMessageID = nil
         }
     }
 }

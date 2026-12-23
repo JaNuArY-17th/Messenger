@@ -41,13 +41,16 @@ struct ChatView: View {
         .overlay {
             if isDropTargeted {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(liquidGlassEnabled ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color(nsColor: .controlBackgroundColor)))
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(accent.opacity(0.10))
+                    Rectangle()
+                        .fill(.ultraThinMaterial)
+                        .opacity(0.65)
+                    Rectangle()
+                        .fill((colorScheme == .dark ? Color.black : Color.white).opacity(0.22))
+                    Rectangle()
+                        .fill(accent.opacity(0.08))
                     if liquidGlassEnabled {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(accent.opacity(0.85), style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                        Rectangle()
+                            .strokeBorder(accent.opacity(0.75), style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
                     }
 
                     VStack(spacing: 10) {
@@ -60,7 +63,6 @@ struct ChatView: View {
                     .padding(.vertical, 18)
                     .liquidGlassSurface(cornerRadius: 14, tint: accent, shadowRadius: 16, shadowY: 8)
                 }
-                .padding(14)
                 .transition(.opacity)
             }
         }
@@ -69,8 +71,14 @@ struct ChatView: View {
             for provider in providers {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     guard let url else { return }
+                    let image = ComposerImageClipboard.image(from: url)
                     Task { @MainActor in
-                        store.sendFile(at: url)
+                        if let image {
+                            store.addPastedImages([image])
+                            store.composerFocusTrigger += 1
+                        } else {
+                            store.sendFile(at: url)
+                        }
                     }
                 }
             }

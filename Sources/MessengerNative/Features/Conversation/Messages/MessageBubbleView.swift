@@ -192,7 +192,10 @@ struct MessageBubbleView: View, @MainActor Equatable {
                                 }
                             }
                             .compositingGroup()
-                            .scaleEffect(isReplyHighlighted ? 1.1 : 1, anchor: message.isOutgoing ? .trailing : .leading)
+                            .modifier(ReplyHighlightPulseModifier(
+                                messageID: message.id,
+                                anchor: message.isOutgoing ? .trailing : .leading
+                            ))
                         }
                         .zIndex(0)
                         .onHover { hovering in
@@ -300,6 +303,44 @@ struct MessageBubbleView: View, @MainActor Equatable {
             bubbleTimestampTask = nil
         }
     }
+}
 
+private struct ReplyHighlightPulseModifier: ViewModifier {
+    let messageID: String
+    let anchor: UnitPoint
+    @Environment(ChatReplyHighlightModel.self) private var replyHighlight: ChatReplyHighlightModel?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var scale: CGFloat = 1.0
+    @State private var opacity: Double = 1.0
+    @State private var pulseTask: Task<Void, Never>?
 
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(scale, anchor: anchor)
+            .opacity(opacity)
+            .onChange(of: replyHighlight?.pulseID ?? 0) { _, _ in
+                guard replyHighlight?.messageID == messageID else { return }
+                pulseTask?.cancel()
+                pulseTask = Task { @MainActor in
+                    if reduceMotion {
+                        withAnimation(.easeInOut(duration: 0.33)) { opacity = 0.65 }
+                        try? await Task.sleep(for: .milliseconds(330))
+                        guard !Task.isCancelled else { return }
+                        withAnimation(.easeInOut(duration: 0.62)) { opacity = 1.0 }
+                    } else {
+                        scale = 1.0
+                        withAnimation(.easeInOut(duration: 0.33)) { scale = 1.07 }
+                        try? await Task.sleep(for: .milliseconds(330))
+                        guard !Task.isCancelled else { return }
+                        withAnimation(.easeInOut(duration: 0.62)) { scale = 1.0 }
+                    }
+                }
+            }
+            .onDisappear {
+                pulseTask?.cancel()
+                pulseTask = nil
+                scale = 1.0
+                opacity = 1.0
+            }
+    }
 }

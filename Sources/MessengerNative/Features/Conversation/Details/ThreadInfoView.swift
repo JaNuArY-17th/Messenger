@@ -198,7 +198,8 @@ struct ThreadInfoView: View {
                         .font(.googleSans(size: 13.5, weight: .semibold))
                         .foregroundStyle(.primary)
                     Spacer()
-                    SolarIcon(name: .altArrowDown, size: Self.rowIconSize)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 12, weight: .semibold))
                         .rotationEffect(.degrees(isExpanded ? 180 : 0))
                         .foregroundStyle(.secondary)
                 }

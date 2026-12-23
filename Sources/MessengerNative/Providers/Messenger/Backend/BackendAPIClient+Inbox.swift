@@ -173,4 +173,5 @@ extension BackendAPIClient {
 struct ThreadEmojiResponse: Decodable, Sendable {
     let customEmoji: String
     let customEmojiImageURL: String
+    let theme: ConversationTheme?
 }

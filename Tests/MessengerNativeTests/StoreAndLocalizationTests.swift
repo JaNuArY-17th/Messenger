@@ -17,6 +17,12 @@ final class StoreAndLocalizationTests: XCTestCase {
         XCTAssertEqual(en.syncingEncryptedMessages, "Syncing encrypted messages...")
         XCTAssertEqual(vi.reloadChat, "Tải lại đoạn chat")
         XCTAssertEqual(en.reloadChat, "Reload Chat")
+        XCTAssertEqual(vi.generalTitle, "Cài đặt chung")
+        XCTAssertEqual(en.generalTitle, "General")
+        XCTAssertEqual(vi.startAtLoginLabel, "Khởi động cùng macOS")
+        XCTAssertEqual(en.startAtLoginLabel, "Start at login")
+        XCTAssertEqual(vi.platformLabel, "Nền tảng")
+        XCTAssertEqual(en.platformLabel, "Platform")
     }
 
     func testMessagePageDecodesOptionalConversationTheme() throws {
@@ -34,6 +40,22 @@ final class StoreAndLocalizationTests: XCTestCase {
         let other = json.replacingOccurrences(of: "scontent.fbcdn.net", with: "fbcdn.net.example.com")
         let untrusted = try JSONDecoder().decode(BackendMessagesPage.self, from: Data(other.utf8))
         XCTAssertNil(untrusted.theme?.wallpaperURL)
+
+        let extendedJSON = """
+        {"messages":[],"hasMoreCached":false,"historyState":"unknown","connectionStatus":"connected",
+         "theme":{"themeId":77,"name":"Ocean","appColorMode":"2","outgoing":"#0088ff","hotLike":"#ff3366","deliveryReceipt":"#00aa44","quotedIncoming":"#222222","primaryButton":"#112233","tertiaryText":"#777777","composerSecondaryButton":"#888888","placeholder":"#999999"}}
+        """
+        let extended = try JSONDecoder().decode(BackendMessagesPage.self, from: Data(extendedJSON.utf8))
+        XCTAssertEqual(extended.theme?.themeId, 77)
+        XCTAssertEqual(extended.theme?.name, "Ocean")
+        XCTAssertEqual(extended.theme?.appColorMode, "2")
+        XCTAssertEqual(extended.theme?.hotLike, "#ff3366")
+        XCTAssertEqual(extended.theme?.deliveryReceipt, "#00aa44")
+        XCTAssertEqual(extended.theme?.quotedIncoming, "#222222")
+        XCTAssertEqual(extended.theme?.primaryButton, "#112233")
+        XCTAssertEqual(extended.theme?.tertiaryText, "#777777")
+        XCTAssertEqual(extended.theme?.composerSecondaryButton, "#888888")
+        XCTAssertEqual(extended.theme?.placeholder, "#999999")
     }
 
     func testRestorePINAcceptsOnlySixASCIIDigits() {

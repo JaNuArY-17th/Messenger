@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"time"
 
+	"messenger-native/backend/internal/providers/messenger/storage/schema"
+
 	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
@@ -14,14 +16,46 @@ import (
 func refreshThreadThemes(ctx context.Context, state *messengerRuntime, client *messagix.Client, updates []*table.LSUpdateThreadTheme) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+	remap := state.backfill.snapshotRemap()
+	hasHybrid, _ := schema.TableExists(ctx, state.db, "hybrid_thread_mappings")
+	hasCutovers, _ := schema.TableExists(ctx, state.db, "thread_cutovers")
 	seen := make(map[int64]bool)
 	var tasks []socket.Task
+	addTask := func(key int64) {
+		if key <= 0 || seen[key] {
+			return
+		}
+		seen[key] = true
+		tasks = append(tasks, &socket.FetchAdditionalThreadData{ThreadKey: key})
+	}
 	for _, update := range updates {
-		if update == nil || update.ThreadKey == 0 || seen[update.ThreadKey] {
+		if update == nil || update.ThreadKey == 0 {
 			continue
 		}
-		seen[update.ThreadKey] = true
-		tasks = append(tasks, &socket.FetchAdditionalThreadData{ThreadKey: update.ThreadKey})
+		key := update.ThreadKey
+		for fb, wa := range remap {
+			if wa == key {
+				key = fb
+				break
+			}
+		}
+		if key == update.ThreadKey && hasHybrid {
+			var fbID string
+			if err := state.db.QueryRowContext(ctx, `SELECT fb_thread_key FROM hybrid_thread_mappings WHERE wa_thread_jid=? LIMIT 1`, strconv.FormatInt(update.ThreadKey, 10)).Scan(&fbID); err == nil {
+				if fbKey, err := strconv.ParseInt(fbID, 10, 64); err == nil && fbKey > 0 {
+					key = fbKey
+				}
+			}
+		}
+		addTask(key)
+		if hasCutovers {
+			var openID string
+			if err := state.db.QueryRowContext(ctx, `SELECT open_thread_id FROM thread_cutovers WHERE e2ee_thread_id=? LIMIT 1`, strconv.FormatInt(update.ThreadKey, 10)).Scan(&openID); err == nil {
+				if openKey, err := strconv.ParseInt(openID, 10, 64); err == nil && openKey > 0 {
+					addTask(openKey)
+				}
+			}
+		}
 	}
 	if len(tasks) == 0 {
 		return

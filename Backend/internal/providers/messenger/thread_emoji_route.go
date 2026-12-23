@@ -60,22 +60,49 @@ func registerThreadEmojiRoute(mux *http.ServeMux, state *messengerRuntime) {
 			return
 		}
 		state.clientEventMu.Lock()
-		defer state.clientEventMu.Unlock()
 		state.mu.RLock()
 		current := state.client == client
 		state.mu.RUnlock()
 		if !current {
+			state.clientEventMu.Unlock()
 			http.Error(w, "account changed", http.StatusConflict)
 			return
 		}
 		if err := persistTableWithRemap(ctx, state.db, batch, remap, state.events); err != nil {
+			state.clientEventMu.Unlock()
 			http.Error(w, "thread emoji update failed", http.StatusInternalServerError)
 			return
+		}
+		state.clientEventMu.Unlock()
+		theme := readThemeResponse(ctx, state.db, id)
+		if theme == nil {
+			if hasCutovers, _ := schema.TableExists(ctx, state.db, "thread_cutovers"); hasCutovers {
+				var openID string
+				if err := state.db.QueryRowContext(ctx, `SELECT open_thread_id FROM thread_cutovers WHERE e2ee_thread_id=? LIMIT 1`, id).Scan(&openID); err == nil {
+					if openKey, err := strconv.ParseInt(openID, 10, 64); err == nil && openKey > 0 && openKey != key {
+						if openBatch, fetchErr := client.ExecuteTasks(ctx, &socket.FetchAdditionalThreadData{ThreadKey: openKey}); fetchErr == nil && openBatch != nil {
+							state.clientEventMu.Lock()
+							state.mu.RLock()
+							stillCurrent := state.client == client
+							state.mu.RUnlock()
+							if stillCurrent {
+								_ = persistTableWithRemap(ctx, state.db, openBatch, remap, state.events)
+							}
+							state.clientEventMu.Unlock()
+							theme = readThemeResponse(ctx, state.db, id)
+						}
+					}
+				}
+			}
 		}
 		if err := state.db.QueryRowContext(ctx, `SELECT custom_emoji, custom_emoji_image_url FROM threads WHERE id=?`, id).Scan(&emoji, &imageURL); err != nil {
 			http.Error(w, "thread unavailable", http.StatusNotFound)
 			return
 		}
-		writeJSON(w, map[string]string{"customEmoji": emoji, "customEmojiImageURL": imageURL})
+		resp := map[string]any{"customEmoji": emoji, "customEmojiImageURL": imageURL}
+		if theme != nil {
+			resp["theme"] = theme
+		}
+		writeJSON(w, resp)
 	})
 }

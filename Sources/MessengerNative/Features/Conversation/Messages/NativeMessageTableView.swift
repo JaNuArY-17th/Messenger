@@ -72,9 +72,9 @@ final class ChatClipView: NSClipView {
     var suppressBoundsNotifications = false
     var lockedMinY: CGFloat?
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
-    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+    @objc dynamic override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
         var constrained = super.constrainBoundsRect(proposedBounds)
         if !suppressBoundsNotifications, let minY = lockedMinY, constrained.origin.y < minY {
             constrained.origin.y = minY
@@ -82,7 +82,7 @@ final class ChatClipView: NSClipView {
         return constrained
     }
 
-    override func setBoundsOrigin(_ newOrigin: NSPoint) {
+    @objc dynamic override func setBoundsOrigin(_ newOrigin: NSPoint) {
         var target = newOrigin
         if !suppressBoundsNotifications, let minY = lockedMinY, target.y < minY {
             target.y = minY
@@ -168,8 +168,20 @@ final class ChatHostingCellView: NSTableCellView {
     }
 }
 
+@MainActor @Observable
+final class ChatReplyHighlightModel {
+    var messageID: String?
+    var pulseID: Int = 0
+
+    func trigger(_ id: String) {
+        messageID = id
+        pulseID &+= 1
+    }
+}
+
 private struct ChatCellMotionBridge<Content: View>: View {
     let motion: ChatMotionModel
+    let replyHighlight: ChatReplyHighlightModel
     let colorScheme: ColorScheme
     let liquidGlassEnabled: Bool
     let actionMenu: AppActionMenuController
@@ -178,6 +190,7 @@ private struct ChatCellMotionBridge<Content: View>: View {
     var body: some View {
         content
             .environment(\.chatMoving, motion.isMoving)
+            .environment(replyHighlight)
             .environment(\.colorScheme, colorScheme)
             .environment(\.liquidGlassEnabled, liquidGlassEnabled)
             .environment(actionMenu)
@@ -273,6 +286,7 @@ struct NativeMessageTableView: NSViewRepresentable {
         private var store: WorkspaceStore
         private let scroll: ChatScrollCoordinator
         private var actionMenu: AppActionMenuController
+        private let replyHighlight = ChatReplyHighlightModel()
         private let heightCache = ChatRowHeightCache()
 
         private weak var scrollView: NSScrollView?
@@ -284,6 +298,7 @@ struct NativeMessageTableView: NSViewRepresentable {
         private var actions: ChatTableActions?
         private var currentThreadID: String?
         private var isPanelAnimating = false
+        private var pendingWidthReload = false
 
         private var isLiveScrolling = false
         private var lastObservedDocumentHeight: CGFloat = 0
@@ -295,6 +310,13 @@ struct NativeMessageTableView: NSViewRepresentable {
         private var hoverOverlayController = FastTextHoverController()
         private var observers: [NSObjectProtocol] = []
         private var wheelMonitor: Any?
+        private var scrollAnimationLink: CADisplayLink?
+        private var scrollAnimationStart: CFTimeInterval = 0
+        private var scrollAnimationDuration: CFTimeInterval = 0.30
+        private var scrollAnimationFromY: CGFloat = 0
+        private var scrollAnimationToY: CGFloat = 0
+        private var scrollAnimationEaseInOut = true
+        private var scrollAnimationCaptureAnchor = false
 
         init(store: WorkspaceStore, scroll: ChatScrollCoordinator, actionMenu: AppActionMenuController) {
             self.store = store
@@ -330,6 +352,7 @@ struct NativeMessageTableView: NSViewRepresentable {
             observers.append(
                 nc.addObserver(forName: NSScrollView.willStartLiveScrollNotification, object: scrollView, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated {
+                        self?.stopScrollAnimation()
                         self?.isLiveScrolling = true
                         self?.actions?.onUserScrolled()
                     }
@@ -534,6 +557,7 @@ struct NativeMessageTableView: NSViewRepresentable {
         }
 
         func detach() {
+            stopScrollAnimation()
             tableView?.onHoveredRowChanged = nil
             hoverOverlayHost?.removeFromSuperview()
             hoverOverlayHost = nil
@@ -596,7 +620,25 @@ struct NativeMessageTableView: NSViewRepresentable {
                 oldConfig?.isVietnamese != newConfig.isVietnamese
             )
 
+            let onlyWidthChanged = oldConfig != nil &&
+                oldConfig?.maxBubbleWidth != newConfig.maxBubbleWidth &&
+                oldConfig?.fontSize == newConfig.fontSize &&
+                oldConfig?.fontID == newConfig.fontID &&
+                oldConfig?.cornerRadius == newConfig.cornerRadius &&
+                oldConfig?.isCompact == newConfig.isCompact &&
+                oldConfig?.accentColor == newConfig.accentColor &&
+                oldConfig?.themeGradient == newConfig.themeGradient &&
+                oldConfig?.themeIncoming == newConfig.themeIncoming &&
+                oldConfig?.themeOutgoingText == newConfig.themeOutgoingText &&
+                oldConfig?.themeIncomingText == newConfig.themeIncomingText &&
+                oldConfig?.colorScheme == newConfig.colorScheme &&
+                oldConfig?.liquidGlassEnabled == newConfig.liquidGlassEnabled &&
+                oldConfig?.isGroup == newConfig.isGroup &&
+                oldConfig?.isVietnamese == newConfig.isVietnamese
+
             if threadChanged || oldRows.isEmpty || newRows.isEmpty {
+                stopScrollAnimation()
+                pendingWidthReload = false
                 self.currentThreadID = newConfig.threadID
                 self.rows = newRows
                 CATransaction.begin()
@@ -618,7 +660,10 @@ struct NativeMessageTableView: NSViewRepresentable {
                 return
             }
 
-            if styleChanged {
+            if styleChanged && isPanelAnimating && onlyWidthChanged {
+                pendingWidthReload = true
+            } else if styleChanged || (pendingWidthReload && !isPanelAnimating) {
+                pendingWidthReload = false
                 let anchor = scroll.following ? nil : captureVisibleAnchor()
                 self.rows = newRows
                 CATransaction.begin()
@@ -697,36 +742,60 @@ struct NativeMessageTableView: NSViewRepresentable {
                 }
                 let anchor = (scroll.following || wasAtTopBeforeLoading) ? nil : captureVisibleAnchor()
                 self.rows = newRows
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                clipView.suppressBoundsNotifications = true
-                tableView.beginUpdates()
-                if !appendOrUpdate.removedIndices.isEmpty {
-                    tableView.removeRows(at: appendOrUpdate.removedIndices, withAnimation: [])
+                var highlightPulseRows: [(row: Int, id: String, isOutgoing: Bool)] = []
+                var hardReloadIndices = IndexSet()
+                for i in appendOrUpdate.reloadedIndices {
+                    if Self.isHighlightOnlyChange(oldRows[i], newRows[i]),
+                       case .message(let id, let msg, _, _, let isHighlighted) = newRows[i] {
+                        if isHighlighted {
+                            highlightPulseRows.append((row: i, id: id, isOutgoing: msg.isOutgoing))
+                        }
+                    } else {
+                        hardReloadIndices.insert(i)
+                    }
                 }
-                if !appendOrUpdate.insertedIndices.isEmpty {
-                    tableView.insertRows(at: appendOrUpdate.insertedIndices, withAnimation: [])
+                let hasStructuralChanges = !appendOrUpdate.removedIndices.isEmpty || !appendOrUpdate.insertedIndices.isEmpty
+                if hasStructuralChanges || !hardReloadIndices.isEmpty {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    clipView.suppressBoundsNotifications = true
+                    if hasStructuralChanges {
+                        tableView.beginUpdates()
+                        if !appendOrUpdate.removedIndices.isEmpty {
+                            tableView.removeRows(at: appendOrUpdate.removedIndices, withAnimation: [])
+                        }
+                        if !appendOrUpdate.insertedIndices.isEmpty {
+                            tableView.insertRows(at: appendOrUpdate.insertedIndices, withAnimation: [])
+                        }
+                        tableView.endUpdates()
+                    }
+                    if !hardReloadIndices.isEmpty {
+                        tableView.noteHeightOfRows(withIndexesChanged: hardReloadIndices)
+                        tableView.reloadData(forRowIndexes: hardReloadIndices, columnIndexes: IndexSet(integer: 0))
+                    }
+                    tableView.layoutSubtreeIfNeeded()
+                    if wasAtTopBeforeLoading {
+                        clipView.scroll(to: NSPoint(x: 0, y: 0))
+                        scrollView.reflectScrolledClipView(clipView)
+                    } else if scroll.following && !isPanelAnimating {
+                        scrollToBottomImmediate(scrollView: scrollView, clipView: clipView, tableView: tableView)
+                    } else if let anchor {
+                        restoreAnchor(anchor, in: newRows, scrollView: scrollView, clipView: clipView, tableView: tableView)
+                    }
+                    clipView.suppressBoundsNotifications = false
+                    CATransaction.commit()
+                    lastObservedDocumentHeight = tableView.bounds.height
+                    updateUpwardLockState()
+                    syncMetrics(userInitiated: false)
+                    captureTopVisibleAnchor()
                 }
-                tableView.endUpdates()
-                if !appendOrUpdate.reloadedIndices.isEmpty {
-                    tableView.noteHeightOfRows(withIndexesChanged: appendOrUpdate.reloadedIndices)
-                    tableView.reloadData(forRowIndexes: appendOrUpdate.reloadedIndices, columnIndexes: IndexSet(integer: 0))
+                for target in highlightPulseRows {
+                    if let cell = tableView.view(atColumn: 0, row: target.row, makeIfNecessary: false) as? FastTextMessageCellView {
+                        cell.playReplyHighlightPulse(isOutgoing: target.isOutgoing, accentColor: NSColor(newConfig.accentColor))
+                    } else {
+                        replyHighlight.trigger(target.id)
+                    }
                 }
-                tableView.layoutSubtreeIfNeeded()
-                if wasAtTopBeforeLoading {
-                    clipView.scroll(to: NSPoint(x: 0, y: 0))
-                    scrollView.reflectScrolledClipView(clipView)
-                } else if scroll.following && !isPanelAnimating {
-                    scrollToBottomImmediate(scrollView: scrollView, clipView: clipView, tableView: tableView)
-                } else if let anchor {
-                    restoreAnchor(anchor, in: newRows, scrollView: scrollView, clipView: clipView, tableView: tableView)
-                }
-                clipView.suppressBoundsNotifications = false
-                CATransaction.commit()
-                lastObservedDocumentHeight = tableView.bounds.height
-                updateUpwardLockState()
-                syncMetrics(userInitiated: false)
-                captureTopVisibleAnchor()
                 return
             }
 
@@ -798,6 +867,14 @@ struct NativeMessageTableView: NSViewRepresentable {
             let removedIndices: IndexSet
             let insertedIndices: IndexSet
             let reloadedIndices: IndexSet
+        }
+
+        private static func isHighlightOnlyChange(_ old: ChatTableRow, _ new: ChatTableRow) -> Bool {
+            guard case .message(let oid, let omsg, let ogrp, let ofirst, let ohl) = old,
+                  case .message(let nid, let nmsg, let ngrp, let nfirst, let nhl) = new else {
+                return false
+            }
+            return oid == nid && omsg == nmsg && ogrp == ngrp && ofirst == nfirst && ohl != nhl
         }
 
         private func detectAppendOrInPlaceUpdate(oldRows: [ChatTableRow], newRows: [ChatTableRow]) -> AppendOrUpdatePlan? {
@@ -877,22 +954,90 @@ struct NativeMessageTableView: NSViewRepresentable {
             scrollView.reflectScrolledClipView(clipView)
         }
 
+        private func stopScrollAnimation() {
+            scrollAnimationLink?.invalidate()
+            scrollAnimationLink = nil
+        }
+
+        private func startScrollAnimation(
+            to targetY: CGFloat,
+            duration: CFTimeInterval,
+            easeInOut: Bool,
+            captureAnchor: Bool
+        ) {
+            guard let scrollView, let clipView, let tableView else { return }
+            stopScrollAnimation()
+            let maxY = max(0, tableView.bounds.height - clipView.bounds.height)
+            let clampedTarget = min(max(0, targetY), maxY)
+            let startY = clipView.bounds.minY
+            guard abs(clampedTarget - startY) > 0.5, duration > 0 else {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                clipView.suppressBoundsNotifications = true
+                clipView.scroll(to: NSPoint(x: 0, y: clampedTarget))
+                scrollView.reflectScrolledClipView(clipView)
+                clipView.suppressBoundsNotifications = false
+                CATransaction.commit()
+                syncMetrics(userInitiated: false)
+                if captureAnchor {
+                    captureTopVisibleAnchor()
+                }
+                return
+            }
+            scrollAnimationStart = CACurrentMediaTime()
+            scrollAnimationDuration = duration
+            scrollAnimationFromY = startY
+            scrollAnimationToY = clampedTarget
+            scrollAnimationEaseInOut = easeInOut
+            scrollAnimationCaptureAnchor = captureAnchor
+            let link = scrollView.displayLink(target: self, selector: #selector(handleScrollAnimationFrame))
+            scrollAnimationLink = link
+            link.add(to: .main, forMode: .common)
+        }
+
+        @objc private func handleScrollAnimationFrame() {
+            guard let scrollView, let clipView, let tableView else {
+                stopScrollAnimation()
+                return
+            }
+            let elapsed = CACurrentMediaTime() - scrollAnimationStart
+            let rawT = min(1.0, max(0.0, elapsed / scrollAnimationDuration))
+            let easedT: CGFloat
+            if scrollAnimationEaseInOut {
+                // Smooth cubic ease-in-out
+                easedT = rawT < 0.5
+                    ? CGFloat(4.0 * rawT * rawT * rawT)
+                    : CGFloat(1.0 - pow(-2.0 * rawT + 2.0, 3.0) / 2.0)
+            } else {
+                // Smooth cubic ease-out
+                easedT = CGFloat(1.0 - pow(1.0 - rawT, 3.0))
+            }
+            let maxY = max(0, tableView.bounds.height - clipView.bounds.height)
+            let currentY = min(max(0, scrollAnimationFromY + (scrollAnimationToY - scrollAnimationFromY) * easedT), maxY)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            clipView.suppressBoundsNotifications = true
+            clipView.scroll(to: NSPoint(x: 0, y: currentY))
+            scrollView.reflectScrolledClipView(clipView)
+            clipView.suppressBoundsNotifications = false
+            CATransaction.commit()
+            if rawT >= 1.0 {
+                let shouldCaptureAnchor = scrollAnimationCaptureAnchor
+                stopScrollAnimation()
+                syncMetrics(userInitiated: false)
+                if shouldCaptureAnchor {
+                    captureTopVisibleAnchor()
+                }
+            }
+        }
+
         func scrollToBottom(animated: Bool) {
             guard let scrollView, let clipView, let tableView else { return }
             let maxY = max(0, tableView.bounds.height - clipView.bounds.height)
             if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 0.22
-                    ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                    clipView.animator().setBoundsOrigin(NSPoint(x: 0, y: maxY))
-                } completionHandler: { [weak self] in
-                    MainActor.assumeIsolated {
-                        guard let self, let sv = self.scrollView, let cv = self.clipView else { return }
-                        sv.reflectScrolledClipView(cv)
-                        self.syncMetrics(userInitiated: false)
-                    }
-                }
+                startScrollAnimation(to: maxY, duration: 0.22, easeInOut: false, captureAnchor: false)
             } else {
+                stopScrollAnimation()
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 clipView.suppressBoundsNotifications = true
@@ -911,19 +1056,9 @@ struct NativeMessageTableView: NSViewRepresentable {
             let maxY = max(0, tableView.bounds.height - clipView.bounds.height)
             let targetY = min(max(0, centeredY), maxY)
             if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 0.25
-                    ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                    clipView.animator().setBoundsOrigin(NSPoint(x: 0, y: targetY))
-                } completionHandler: { [weak self] in
-                    MainActor.assumeIsolated {
-                        guard let self, let sv = self.scrollView, let cv = self.clipView else { return }
-                        sv.reflectScrolledClipView(cv)
-                        self.syncMetrics(userInitiated: false)
-                        self.captureTopVisibleAnchor()
-                    }
-                }
+                startScrollAnimation(to: targetY, duration: 0.30, easeInOut: true, captureAnchor: true)
             } else {
+                stopScrollAnimation()
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 clipView.suppressBoundsNotifications = true
@@ -1121,6 +1256,7 @@ struct NativeMessageTableView: NSViewRepresentable {
                 .padding(.horizontal, 16)
                 cell.configure(with: ChatCellMotionBridge(
                     motion: scroll.motion,
+                    replyHighlight: replyHighlight,
                     colorScheme: config.colorScheme,
                     liquidGlassEnabled: config.liquidGlassEnabled,
                     actionMenu: actionMenu,
@@ -1139,6 +1275,7 @@ struct NativeMessageTableView: NSViewRepresentable {
                 .padding(.horizontal, 16)
                 cell.configure(with: ChatCellMotionBridge(
                     motion: scroll.motion,
+                    replyHighlight: replyHighlight,
                     colorScheme: config.colorScheme,
                     liquidGlassEnabled: config.liquidGlassEnabled,
                     actionMenu: actionMenu,

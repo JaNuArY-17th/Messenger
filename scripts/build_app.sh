@@ -16,6 +16,7 @@ RESOURCES_DIR="$CONTENTS_DIR/Resources"
 HELPERS_DIR="$CONTENTS_DIR/Helpers"
 
 cd "$ROOT_DIR"
+"$ROOT_DIR/scripts/prepare_emoji_assets.sh"
 if [[ "${1:-}" == "--injection" ]]; then
     echo "==> Building Messenger Dev with InjectionIII..."
     if [[ ! -d /Applications/InjectionIII.app/Contents/Resources/macOSInjection.bundle ]]; then

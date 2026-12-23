@@ -2,16 +2,18 @@ import AppKit
 import UniformTypeIdentifiers
 
 enum ComposerImageClipboard {
+    static func image(from url: URL) -> PastedChatImage? {
+        guard let type = UTType(filenameExtension: url.pathExtension), type.conforms(to: .image) else { return nil }
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
+        return makeImage(data: data, type: type)
+    }
+
     static func images(from pasteboard: NSPasteboard) -> [PastedChatImage] {
         if let urls = pasteboard.readObjects(forClasses: [NSURL.self],
                                              options: [.urlReadingFileURLsOnly: true]) as? [URL] {
-            let images = urls.compactMap { url -> PastedChatImage? in
-                guard let type = UTType(filenameExtension: url.pathExtension), type.conforms(to: .image) else { return nil }
-                let access = url.startAccessingSecurityScopedResource()
-                defer { if access { url.stopAccessingSecurityScopedResource() } }
-                guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
-                return makeImage(data: data, type: type)
-            }
+            let images = urls.compactMap { image(from: $0) }
             if !images.isEmpty { return images }
         }
         let items = pasteboard.pasteboardItems ?? []

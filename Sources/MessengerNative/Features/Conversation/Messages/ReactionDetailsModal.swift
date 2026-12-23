@@ -125,8 +125,7 @@ struct ReactionDetailsModal: View {
             VStack(spacing: 8) {
                 HStack(spacing: 5) {
                     if let emoji {
-                        Text(emoji)
-                            .font(.system(size: 15))
+                        MetaEmojiView(emoji: emoji, size: 16)
                     }
                     Text(title)
                         .font(.googleSans(size: 13, weight: isSelected ? .semibold : .medium))
@@ -162,8 +161,7 @@ struct ReactionDetailsModal: View {
                         return ReactionSummary.normalizeEmoji($0.emoji) == ReactionSummary.normalizeEmoji(selectedEmojiFilter)
                     }) { reaction in
                         HStack(spacing: 12) {
-                            Text(reaction.emoji)
-                                .font(.system(size: 22))
+                            MetaEmojiView(emoji: reaction.emoji, size: 22)
                             Text("\(max(1, reaction.count))")
                                 .font(.googleSans(size: 14, weight: .semibold))
                             Spacer()
@@ -220,8 +218,7 @@ struct ReactionDetailsModal: View {
 
                 Spacer(minLength: 8)
 
-                Text(detail.emoji)
-                    .font(.system(size: 20))
+                MetaEmojiView(emoji: detail.emoji, size: 22)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 7)

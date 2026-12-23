@@ -41,19 +41,20 @@ final class CookieLoginDraft {
     func updateField(_ name: String, value: String, for provider: MessagingProviderID) {
         guard submission == nil else { return }
         var fields = cookies
-        fields[name] = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        fields[name] = trimmed.isEmpty ? nil : trimmed
         switch provider {
         case .messenger:
-            cookies = fields.filter { ["c_user", "xs", "datr"].contains($0.key) }
+            cookies = fields.filter { AuthService.messengerCookieNames.contains($0.key) && !$0.value.isEmpty }
             status = AuthService.validatedMessengerCookies(cookies) == nil ? .incomplete : .ready
         case .instagram:
-            cookies = fields.filter { InstagramStore.cookieNames.contains($0.key) }
+            cookies = fields.filter { InstagramStore.cookieNames.contains($0.key) && !$0.value.isEmpty }
             status = InstagramStore.validatedCookies(cookies) == nil ? .incomplete : .ready
         case .zalo:
             cookies.removeAll()
             status = .wrongPlatform
         }
-        if cookies.values.allSatisfy(\.isEmpty) { status = .empty }
+        if cookies.isEmpty { status = .empty }
     }
 
     @discardableResult
