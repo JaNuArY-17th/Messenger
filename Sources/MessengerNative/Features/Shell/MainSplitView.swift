@@ -489,8 +489,18 @@ struct MainSplitView: View {
         .overlay {
             ReactionPickerLayer(controller: reactionPicker)
         }
+        .errorToast(message: activeErrorToastMessage, onDismiss: clearErrorToastMessages)
         .environment(actionMenu)
         .environment(reactionPicker)
+    }
+
+    private var activeErrorToastMessage: String? {
+        store.fileSendErrorMessage ?? store.pollSendErrorMessage
+    }
+
+    private func clearErrorToastMessages() {
+        store.fileSendErrorMessage = nil
+        store.pollSendErrorMessage = nil
     }
 
     private func openConnectModal() {

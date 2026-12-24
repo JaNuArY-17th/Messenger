@@ -66,6 +66,15 @@ final class StoreAndLocalizationTests: XCTestCase {
         XCTAssertFalse(MessengerStore.isSixDigitRestorePIN("12345"))
     }
 
+    @MainActor
+    func testE2EEPinInputNormalizedPINFiltersAndTruncates() {
+        XCTAssertEqual(E2EEPinInputView.normalizedPIN("1"), "1")
+        XCTAssertEqual(E2EEPinInputView.normalizedPIN("1a2b3c"), "123")
+        XCTAssertEqual(E2EEPinInputView.normalizedPIN("１２３456"), "456")
+        XCTAssertEqual(E2EEPinInputView.normalizedPIN("123456789"), "123456")
+        XCTAssertEqual(E2EEPinInputView.normalizedPIN(""), "")
+    }
+
     func testE2EEOverlayActivatesFromBackendPinRequiredState() {
         let store = MessengerStore()
         XCTAssertFalse(store.isE2EEPinChallengeActive)

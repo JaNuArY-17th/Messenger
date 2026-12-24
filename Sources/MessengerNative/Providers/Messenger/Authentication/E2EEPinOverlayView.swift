@@ -6,8 +6,8 @@ struct E2EEPinOverlayView: View {
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
     @Environment(\.colorScheme) private var colorScheme
 
-    @State private var digits = Array(repeating: "", count: 6)
-    @FocusState private var focusedDigit: Int?
+    @State private var pinCode: String = ""
+    @State private var pinFocusTrigger: Int = 0
 
     private var accent: Color {
         store.accentTheme.color
@@ -58,30 +58,23 @@ struct E2EEPinOverlayView: View {
                     errorBanner(error)
                 }
 
-                HStack(spacing: 7) {
-                    ForEach(0..<6, id: \.self) { index in
-                        SecureField("", text: digitBinding(at: index))
-                            .textFieldStyle(.plain)
-                            .font(.googleSans(size: 17, weight: .semibold))
-                            .multilineTextAlignment(.center)
-                            .focused($focusedDigit, equals: index)
-                            .frame(width: 34, height: 44)
-                            .background(liquidGlassEnabled ? AnyShapeStyle(.thinMaterial) : AnyShapeStyle(MessengerSolidPalette.input(for: colorScheme)), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                            .overlay {
-                                if liquidGlassEnabled {
-                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                        .strokeBorder(
-                                            focusedDigit == index || !digits[index].isEmpty
-                                                ? accent.opacity(0.72)
-                                                : Color.primary.opacity(0.12),
-                                            lineWidth: focusedDigit == index ? 1.4 : 0.9
-                                        )
-                                }
-                            }
-                            .accessibilityLabel("PIN digit \(index + 1)")
-                            .disabled(store.isSubmittingRestore)
+                E2EEPinInputView(
+                    code: $pinCode,
+                    accent: accent,
+                    isDisabled: store.isSubmittingRestore,
+                    focusTrigger: pinFocusTrigger,
+                    boxWidth: 34,
+                    boxHeight: 44,
+                    boxSpacing: 7,
+                    cornerRadius: 11,
+                    onEdit: {
+                        store.restoreErrorMessage = nil
+                    },
+                    onComplete: { completedCode in
+                        guard !store.isSubmittingRestore else { return }
+                        store.submitRestoreCode(completedCode)
                     }
-                }
+                )
 
                 HStack(spacing: 8) {
                     if store.isSubmittingRestore {
@@ -124,52 +117,13 @@ struct E2EEPinOverlayView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .contentShape(Rectangle())
         .onAppear {
-            focusedDigit = 0
+            pinFocusTrigger += 1
         }
         .onChange(of: store.isSubmittingRestore) { _, isSubmitting in
-            if !isSubmitting {
-                if store.restoreErrorMessage != nil {
-                    digits = Array(repeating: "", count: 6)
-                    focusedDigit = 0
-                }
+            if !isSubmitting, store.restoreErrorMessage != nil {
+                pinCode = ""
+                pinFocusTrigger += 1
             }
-        }
-    }
-
-    private func digitBinding(at index: Int) -> Binding<String> {
-        Binding(
-            get: { digits[index] },
-            set: { updateDigits(with: $0, startingAt: index) }
-        )
-    }
-
-    private func updateDigits(with input: String, startingAt index: Int) {
-        let filtered = input.filter(\.isNumber)
-        guard filtered != digits[index] else { return }
-
-        let incoming = Array(filtered)
-        if incoming.isEmpty {
-            digits[index] = ""
-            if index > 0 {
-                focusedDigit = index - 1
-            }
-            return
-        }
-
-        store.restoreErrorMessage = nil
-        for (offset, character) in incoming.enumerated() {
-            let target = index + offset
-            guard target < digits.count else { break }
-            digits[target] = String(character)
-        }
-
-        let nextEmpty = digits.firstIndex(where: \.isEmpty)
-        if let nextEmpty {
-            focusedDigit = nextEmpty
-        } else {
-            focusedDigit = nil
-            guard !store.isSubmittingRestore else { return }
-            store.submitRestoreCode(digits.joined())
         }
     }
 

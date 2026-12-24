@@ -166,14 +166,6 @@ struct ComposerView: View {
                     }
                 }
             }
-            if let error = store.fileSendErrorMessage {
-                Text(error)
-                    .font(.googleSans(size: 12, weight: .medium))
-                    .foregroundStyle(.red)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-            }
-
             if let threadID = store.selectedThreadID,
                let uncertainSend = store.uncertainSends.first(where: { $0.threadID == threadID }) {
                 HStack(alignment: .top, spacing: 8) {
@@ -283,14 +275,6 @@ struct ComposerView: View {
                 .padding(.vertical, 8)
                 .liquidGlassSurface(cornerRadius: 14, tint: accent, shadowRadius: 8, shadowY: 3)
                 .padding(.horizontal, 10)
-            }
-
-            if let pollError = store.pollSendErrorMessage, store.editingMessageID == nil {
-                Text(pollError)
-                    .font(.googleSans(size: 12, weight: .medium))
-                    .foregroundStyle(.red)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
             }
 
             // Web-Matched Liquid Glass Composer Bar
@@ -670,18 +654,6 @@ struct ComposerView: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: store.replyingToMessage?.id)
-        .task(id: store.fileSendErrorMessage) {
-            guard let current = store.fileSendErrorMessage else { return }
-            try? await Task.sleep(for: .seconds(5))
-            guard !Task.isCancelled, store.fileSendErrorMessage == current else { return }
-            store.fileSendErrorMessage = nil
-        }
-        .task(id: store.pollSendErrorMessage) {
-            guard let current = store.pollSendErrorMessage else { return }
-            try? await Task.sleep(for: .seconds(5))
-            guard !Task.isCancelled, store.pollSendErrorMessage == current else { return }
-            store.pollSendErrorMessage = nil
-        }
     }
 
     private var emojiPicker: some View {
