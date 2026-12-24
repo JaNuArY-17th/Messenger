@@ -690,7 +690,11 @@ func (s *state) syncV2StartHandler(w http.ResponseWriter, r *http.Request) {
 	if host, e := os.Hostname(); e == nil && strings.TrimSpace(host) != "" {
 		pcName = strings.TrimSpace(host)
 	}
-	baseDir := filepath.Join(os.TempDir(), "messenger-zalo-sync-v2", account)
+	syncV2Root := filepath.Join(os.TempDir(), "messenger-zalo-sync-v2")
+	if root := strings.TrimSpace(s.importMediaRoot); root != "" && filepath.IsAbs(root) {
+		syncV2Root = filepath.Join(filepath.Dir(root), "SyncV2Temp")
+	}
+	baseDir := filepath.Join(syncV2Root, account)
 	var requestIDs []string
 	ussidx := 0
 	for i := 0; i < len(plan.Partitions); i += syncV2PartitionsPerRequest {

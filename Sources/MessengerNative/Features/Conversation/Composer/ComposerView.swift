@@ -670,6 +670,18 @@ struct ComposerView: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: store.replyingToMessage?.id)
+        .task(id: store.fileSendErrorMessage) {
+            guard let current = store.fileSendErrorMessage else { return }
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, store.fileSendErrorMessage == current else { return }
+            store.fileSendErrorMessage = nil
+        }
+        .task(id: store.pollSendErrorMessage) {
+            guard let current = store.pollSendErrorMessage else { return }
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, store.pollSendErrorMessage == current else { return }
+            store.pollSendErrorMessage = nil
+        }
     }
 
     private var emojiPicker: some View {

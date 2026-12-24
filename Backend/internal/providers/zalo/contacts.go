@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -27,17 +28,31 @@ func isValidZaloPhone(raw string) bool {
 
 func (s *state) listFriends(w http.ResponseWriter, r *http.Request) {
 	account := httpapi.AccountID(r.Context())
-	rows, err := s.db.QueryContext(r.Context(), "SELECT id, title, avatar FROM zalo_contacts WHERE account=? ORDER BY lower(title), id", account)
+	s.mu.RLock()
+	c := s.client
+	s.mu.RUnlock()
+	if r.URL.Query().Get("refresh") == "1" && c != nil && c.GetOwnID() == account {
+		s.syncContacts(r.Context(), c, account)
+	}
+	// Prefer synced friend IDs when available; fall back to all cached contacts if friend sync hasn't run yet.
+	var friendCount int
+	_ = s.db.QueryRowContext(r.Context(), "SELECT count(*) FROM zalo_friend_ids WHERE account=?", account).Scan(&friendCount)
+	query := "SELECT c.id, c.title, c.avatar FROM zalo_contacts c WHERE c.account=? ORDER BY lower(c.title), c.id"
+	if friendCount > 0 {
+		query = "SELECT f.user_id, COALESCE(c.title, f.user_id), COALESCE(c.avatar, '') FROM zalo_friend_ids f LEFT JOIN zalo_contacts c ON c.account=f.account AND c.id=f.user_id WHERE f.account=? ORDER BY lower(COALESCE(c.title, f.user_id)), f.user_id"
+	}
+	rows, err := s.db.QueryContext(r.Context(), query, account)
 	if err != nil {
 		http.Error(w, "Database unavailable", 500)
 		return
 	}
 	defer rows.Close()
 	type friend struct {
-		UserID      string `json:"userID"`
-		Title       string `json:"title"`
-		AvatarURL   string `json:"avatarURL"`
-		PhoneNumber string `json:"phoneNumber,omitempty"`
+		UserID      string         `json:"userID"`
+		Title       string         `json:"title"`
+		AvatarURL   string         `json:"avatarURL"`
+		PhoneNumber string         `json:"phoneNumber,omitempty"`
+		Categories  []zaloCategory `json:"categories,omitempty"`
 	}
 	out := []friend{}
 	ids := []string{}
@@ -49,11 +64,29 @@ func (s *state) listFriends(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_ = rows.Close()
+	// Hydrate categories assigned to each u-<userID> thread.
+	if len(out) > 0 {
+		catRows, catErr := s.db.QueryContext(r.Context(),
+			`SELECT tc.thread, c.id, c.name, c.color, c.position FROM zalo_thread_categories tc JOIN zalo_categories c ON c.account=tc.account AND c.id=tc.category_id WHERE tc.account=? ORDER BY c.position, c.name`, account)
+		if catErr == nil {
+			index := make(map[string]int, len(out))
+			for i := range out {
+				index[threadKey(out[i].UserID, false)] = i
+			}
+			for catRows.Next() {
+				var threadID string
+				var cat zaloCategory
+				if catRows.Scan(&threadID, &cat.ID, &cat.Name, &cat.Color, &cat.Position) == nil {
+					if i, ok := index[threadID]; ok {
+						out[i].Categories = append(out[i].Categories, cat)
+					}
+				}
+			}
+			_ = catRows.Close()
+		}
+	}
 	// The local contact cache stores Zalo user IDs, which are not phone numbers.
 	// Ask Zalo profiles for the real phone number when privacy settings expose it.
-	s.mu.RLock()
-	c := s.client
-	s.mu.RUnlock()
 	if c != nil && c.GetOwnID() == account {
 		byID := make(map[string]int, len(out))
 		for i := range out {
@@ -109,33 +142,51 @@ func (s *state) friendRequests(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sent, sentErr := c.GetSentFriendRequest(r.Context())
-	var received []map[string]string
+	var received []map[string]any
+	var recommendations []map[string]any
 	receivedOK := false
 	if sc, err := c.GetContext(); err == nil {
 		if raw, e := serviceRequest(r.Context(), sc, "friend", "/api/friend/recommendsv2/list", map[string]any{"imei": sc.IMEI()}); e == nil {
-			received, receivedOK = receivedFriendRequests(raw)
+			received, recommendations, receivedOK = parseFriendRecommendations(raw)
 		}
 	}
-	sentRows := []map[string]string{}
+	sentRows := []map[string]any{}
 	if sent != nil {
 		for _, item := range *sent {
 			if item.UserID != "" {
-				sentRows = append(sentRows, map[string]string{"userId": item.UserID, "displayName": item.DisplayName, "zaloName": item.ZaloName, "avatar": item.Avatar})
+				sentRows = append(sentRows, map[string]any{
+					"userId":      item.UserID,
+					"displayName": item.DisplayName,
+					"zaloName":    item.ZaloName,
+					"avatar":      item.Avatar,
+					"message":     item.FReqInfo.Message,
+					"time":        int64(item.FReqInfo.Time),
+				})
 			}
 		}
 	}
-	sort.Slice(sentRows, func(i, j int) bool { return sentRows[i]["userId"] < sentRows[j]["userId"] })
+	sort.Slice(sentRows, func(i, j int) bool {
+		ti, _ := sentRows[i]["time"].(int64)
+		tj, _ := sentRows[j]["time"].(int64)
+		if ti != tj {
+			return ti > tj
+		}
+		ui, _ := sentRows[i]["userId"].(string)
+		uj, _ := sentRows[j]["userId"].(string)
+		return ui < uj
+	})
 	out := map[string]any{
-		"sent":     sentRows,
-		"received": received,
-		"partial":  sentErr != nil || !receivedOK,
+		"sent":            sentRows,
+		"received":        received,
+		"recommendations": recommendations,
+		"partial":         sentErr != nil || !receivedOK,
 	}
 	httpapi.WriteJSON(w, out)
 }
 
-// The recommendations endpoint also includes suggestions. Only type 2 is an
-// incoming friend request. requested/list contains outgoing requests.
-func receivedFriendRequests(raw json.RawMessage) ([]map[string]string, bool) {
+// The recommendations endpoint returns both incoming friend requests (type 2) and
+// friend suggestions (type 1).
+func parseFriendRecommendations(raw json.RawMessage) ([]map[string]any, []map[string]any, bool) {
 	var data struct {
 		Items []struct {
 			Info struct {
@@ -146,20 +197,23 @@ func receivedFriendRequests(raw json.RawMessage) ([]map[string]string, bool) {
 				ZaloName    string          `json:"zaloName"`
 				Avatar      string          `json:"avatar"`
 				Time        int64           `json:"recommTime"`
+				RecommInfo  struct {
+					Message string `json:"message"`
+				} `json:"recommInfo"`
 			} `json:"dataInfo"`
 		} `json:"recommItems"`
 	}
 	if json.Unmarshal(raw, &data) != nil || data.Items == nil {
-		return nil, false
+		return nil, nil, false
 	}
 	type row struct {
-		value map[string]string
+		value map[string]any
 		time  int64
 	}
-	rows := []row{}
+	var reqRows, recRows []row
 	for _, item := range data.Items {
 		info := item.Info
-		if info.Type != 2 {
+		if info.Type != 1 && info.Type != 2 {
 			continue
 		}
 		id := strings.Trim(string(info.UserID), `" `)
@@ -169,14 +223,59 @@ func receivedFriendRequests(raw json.RawMessage) ([]map[string]string, bool) {
 		if id == "" || id == "null" {
 			continue
 		}
-		rows = append(rows, row{map[string]string{"userId": id, "displayName": info.DisplayName, "zaloName": info.ZaloName, "avatar": info.Avatar}, info.Time})
+		entry := map[string]any{
+			"userId":      id,
+			"displayName": info.DisplayName,
+			"zaloName":    info.ZaloName,
+			"avatar":      info.Avatar,
+			"message":     info.RecommInfo.Message,
+			"time":        info.Time,
+		}
+		if info.Type == 2 {
+			reqRows = append(reqRows, row{entry, info.Time})
+		} else {
+			recRows = append(recRows, row{entry, info.Time})
+		}
 	}
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].time > rows[j].time })
+	sort.SliceStable(reqRows, func(i, j int) bool { return reqRows[i].time > reqRows[j].time })
+	sort.SliceStable(recRows, func(i, j int) bool { return recRows[i].time > recRows[j].time })
+	received := make([]map[string]any, 0, len(reqRows))
+	for _, item := range reqRows {
+		received = append(received, item.value)
+	}
+	recommendations := make([]map[string]any, 0, len(recRows))
+	for _, item := range recRows {
+		recommendations = append(recommendations, item.value)
+	}
+	return received, recommendations, true
+}
+
+// The recommendations endpoint also includes suggestions. Only type 2 is an
+// incoming friend request. requested/list contains outgoing requests.
+func receivedFriendRequests(raw json.RawMessage) ([]map[string]string, bool) {
+	rows, _, ok := parseFriendRecommendations(raw)
+	if !ok {
+		return nil, false
+	}
 	out := make([]map[string]string, 0, len(rows))
-	for _, item := range rows {
-		out = append(out, item.value)
+	for _, r := range rows {
+		m := map[string]string{
+			"userId":      stringField(r["userId"]),
+			"displayName": stringField(r["displayName"]),
+			"zaloName":    stringField(r["zaloName"]),
+			"avatar":      stringField(r["avatar"]),
+		}
+		if t, ok := r["time"].(int64); ok && t > 0 {
+			m["time"] = strconv.FormatInt(t, 10)
+		}
+		out = append(out, m)
 	}
 	return out, true
+}
+
+func stringField(v any) string {
+	s, _ := v.(string)
+	return s
 }
 
 func (s *state) friendAction(w http.ResponseWriter, r *http.Request) {

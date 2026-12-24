@@ -42,6 +42,8 @@ public struct L10n: Sendable {
     public func folderTitle(_ folder: InboxFolder) -> String {
         switch folder {
         case .chats: text("Đoạn chat", "Chats")
+        case .contacts: text("Danh bạ", "Contacts")
+        case .hidden: "Hidden"
         case .marketplace: "Marketplace"
         case .requests: text("Tin nhắn chờ", "Requests")
         case .archive: text("Kho lưu trữ", "Archive")

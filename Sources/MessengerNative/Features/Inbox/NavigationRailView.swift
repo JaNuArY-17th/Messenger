@@ -6,7 +6,11 @@ struct NavigationRailView: View {
     let onToggleExpand: () -> Void
     let onOpenSettings: () -> Void
     var onAddProvider: () -> Void = {}
+    @State private var profileAnchor = CGRect.zero
     @State private var isProfileMenuPresented = false
+    @State private var signOutError: String?
+    @State private var pendingZaloSignOut: (slot: String, name: String)?
+    @Environment(AppActionMenuController.self) private var actionMenu
     @State private var profileSkeletonTimedOut = false
     @State private var hoveredRoute: WorkspaceRoute?
     @State private var draggingProvider: MessagingProviderID?
@@ -54,7 +58,7 @@ struct NavigationRailView: View {
     var body: some View {
         VStack(spacing: 8) {
             navigationItems
-            if store.availableProviders.contains(where: { !store.connectedProviders.contains($0) }) {
+            if !ConnectPlatformOptions.available(store.availableProviders, connected: store.connectedProviders).isEmpty {
                 Button(action: onAddProvider) {
                     Image(systemName: "plus")
                         .font(.system(size: 15.2, weight: .semibold))
@@ -78,8 +82,40 @@ struct NavigationRailView: View {
         .padding(.bottom, 10)
         .frame(width: railWidth)
         .frame(maxHeight: .infinity)
+        .alert(store.l10n.text("Không thể đăng xuất", "Unable to sign out"), isPresented: Binding(
+            get: { signOutError != nil }, set: { if !$0 { signOutError = nil } }
+        )) {
+            Button(store.l10n.close) { signOutError = nil }
+        } message: {
+            Text(signOutError ?? "")
+        }
+        .alert(
+            store.l10n.text("Đăng xuất tài khoản Zalo?", "Sign out of Zalo account?"),
+            isPresented: Binding(
+                get: { pendingZaloSignOut != nil },
+                set: { if !$0 { pendingZaloSignOut = nil } }
+            )
+        ) {
+            Button(store.l10n.text("Hủy", "Cancel"), role: .cancel) {
+                pendingZaloSignOut = nil
+            }
+            Button(store.l10n.signOut, role: .destructive) {
+                guard let target = pendingZaloSignOut, let adapter = store.zaloAdapter else { return }
+                pendingZaloSignOut = nil
+                Task {
+                    do { try await adapter.signOut(slot: target.slot, wipeLocalData: true) }
+                    catch { signOutError = error.localizedDescription }
+                }
+            }
+        } message: {
+            let name = pendingZaloSignOut?.name ?? "Zalo"
+            Text(store.l10n.text(
+                "Đăng xuất \(name) sẽ xóa toàn bộ tin nhắn, media và dữ liệu đã lưu cục bộ của tài khoản này. Khi đăng nhập lại, bạn sẽ cần import lại dữ liệu.",
+                "Signing out of \(name) will permanently delete all locally stored messages, media, and data for this account. You will need to re-import data when signing back in."
+            ))
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-            store.zaloSession?.lockHiddenThreads()
+            store.lockZaloHiddenThreads()
         }
         .task(id: store.authState == .ready && store.profile == nil) {
             guard store.authState == .ready && store.profile == nil else {
@@ -366,10 +402,18 @@ struct NavigationRailView: View {
     @ViewBuilder
     private func profileAvatar(size: CGFloat) -> some View {
         Button {
-            isProfileMenuPresented.toggle()
+            if store.activeProviderID == .zalo { showProfileMenu() }
+            else { isProfileMenuPresented.toggle() }
         } label: {
             Group {
-                if let profile = store.profile,
+                if store.activeProviderID == .zalo, let zalo = store.zaloAdapter, !zalo.connectedStores.isEmpty {
+                    let members = zalo.connectedStores.compactMap { accountStore -> ConversationAvatarMember? in
+                        guard let account = accountStore.account else { return nil }
+                        return ConversationAvatarMember(id: account, name: accountStore.profile?.name ?? "Zalo",
+                                                        avatarURL: accountStore.profile?.avatarURL ?? "")
+                    }
+                    ConversationAvatarView(urlString: nil, title: "Zalo", members: members, size: size, memberCount: members.count)
+                } else if let profile = store.profile,
                    !profile.name.isEmpty || profile.avatarURL != nil || profile.username != nil || profile.nickname != nil {
                     CachedAvatarView(urlString: profile.avatarURL, title: profile.name, size: size, onLoadFailure: {
                         store.refreshProfileAvatar()
@@ -391,6 +435,13 @@ struct NavigationRailView: View {
             }
         }
         .buttonStyle(.plain)
+        .background {
+            GeometryReader { geometry in
+                let frame = geometry.frame(in: .global)
+                Color.clear.onAppear { profileAnchor = frame }
+                    .onChange(of: frame) { _, value in profileAnchor = value }
+            }.allowsHitTesting(false)
+        }
         .help("Account menu")
         .accessibilityLabel("Account menu")
         .popover(isPresented: $isProfileMenuPresented, arrowEdge: .trailing) {
@@ -398,7 +449,6 @@ struct NavigationRailView: View {
                 Text(profileName)
                     .font(.googleSans(size: 13.5, weight: .semibold))
                     .lineLimit(1)
-
                 Button {
                     isProfileMenuPresented = false
                     onOpenSettings()
@@ -406,32 +456,8 @@ struct NavigationRailView: View {
                     Label(store.l10n.settings, systemImage: "gearshape")
                         .font(.googleSans(size: 12, weight: .medium))
                         .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-
-                if store.activeProviderID == .zalo, let zalo = store.zaloSession {
-                    Button(zalo.hiddenThreadsUnlocked ? "Khóa hội thoại ẩn" : "Mở hội thoại ẩn") {
-                        isProfileMenuPresented = false
-                        if zalo.hiddenThreadsUnlocked { zalo.lockHiddenThreads() }
-                        else { Task { await zalo.unlockHiddenThreads() } }
-                    }
-                    Menu("Chuyển tài khoản Zalo") {
-                        ForEach(zalo.accountSlots) { slot in
-                            let unread = zalo.inactiveUnreadCounts[slot.id] ?? 0
-                            Button(unread > 0 ? "\(slot.name) (\(unread))" : slot.name) {
-                                isProfileMenuPresented = false
-                                Task { await zalo.switchAccountSlot(slot.id) }
-                            }.disabled(slot.id == zalo.selectedAccountSlot)
-                        }
-                        Button("Thêm tài khoản…") {
-                            isProfileMenuPresented = false
-                            Task { await zalo.switchAccountSlot() }
-                        }
-                    }
-                }
-
+                }.buttonStyle(.plain)
                 Divider()
-
                 Button(role: .destructive) {
                     isProfileMenuPresented = false
                     store.signOut()
@@ -439,12 +465,33 @@ struct NavigationRailView: View {
                     Label(store.l10n.signOut, systemImage: "rectangle.portrait.and.arrow.right")
                         .font(.googleSans(size: 12, weight: .medium))
                         .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
+                }.buttonStyle(.plain)
             }
             .padding(14)
             .frame(width: 210)
         }
+    }
+
+    private func showProfileMenu() {
+        var actions = [AppMenuAction(title: store.l10n.settings, icon: .settings) { onOpenSettings() }]
+        if store.activeProviderID == .zalo, let zalo = store.zaloSession, let adapter = store.zaloAdapter {
+            for accountStore in adapter.connectedStores {
+                let slot = accountStore.fixedAccountSlot
+                let name = accountStore.profile?.name ?? "Zalo"
+                let avatar = AppMenuAvatar(url: accountStore.profile?.avatarURL, name: name)
+                let signOut = AppMenuTrailingAction(title: "\(store.l10n.signOut) · \(name)", icon: .logout) {
+                    pendingZaloSignOut = (slot: slot, name: name)
+                }
+                actions.append(AppMenuAction(title: name, icon: .userCircle, isSelected: slot == adapter.selectedSlotID,
+                                             avatar: avatar, trailingAction: signOut) {
+                    if slot != zalo.fixedAccountSlot { Task { await adapter.selectSlot(slot) } }
+                })
+            }
+            actions.append(AppMenuAction(title: store.l10n.text("Thêm tài khoản…", "Add account…"), icon: .addCircle, startsSection: true) {
+                Task { await adapter.addAccount() }
+            })
+        }
+        actionMenu.show(at: CGPoint(x: profileAnchor.maxX + 6, y: profileAnchor.maxY), actions: actions, width: 245, anchorBottom: true)
     }
 
     private var collapseButton: some View {

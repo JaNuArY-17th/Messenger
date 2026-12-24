@@ -1,5 +1,43 @@
 import SwiftUI
 
+enum ConnectPlatformOptions {
+    static func available(_ providers: [MessagingProviderID], connected: [MessagingProviderID]) -> [MessagingProviderID] {
+        providers.filter { $0 == .zalo || !connected.contains($0) }
+    }
+}
+
+struct ConnectModalStateObserver: ViewModifier {
+    let store: WorkspaceStore
+    @Binding var selected: MessagingProviderID
+    @Binding var movingForward: Bool
+    @Binding var isPresented: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: store.zaloAdapter?.pendingLoginSlotID) { previous, pending in
+                if pending != nil {
+                    selected = .zalo
+                    movingForward = true
+                    withAnimation(.easeInOut(duration: 0.18)) { isPresented = true }
+                } else if previous != nil, isPresented, selected == .zalo {
+                    withAnimation(.easeInOut(duration: 0.18)) { isPresented = false }
+                }
+            }
+            .onChange(of: selected) { previous, selected in
+                if previous == .zalo, selected != .zalo {
+                    store.zaloAdapter?.closePendingLogin()
+                }
+            }
+            .onChange(of: store.connectedProviders) { previous, connected in
+                store.reconcileConnectedProviders()
+                // Zalo finishes its import prompt after the account becomes connected.
+                if isPresented, selected != .zalo, !previous.contains(selected), connected.contains(selected) {
+                    isPresented = false
+                }
+            }
+    }
+}
+
 /// An in-window connect surface with a fixed size and scrollable form content.
 struct ConnectPlatformModal: View {
     let store: WorkspaceStore
@@ -8,7 +46,7 @@ struct ConnectPlatformModal: View {
     let onClose: () -> Void
 
     private var available: [MessagingProviderID] {
-        store.availableProviders.filter { !store.connectedProviders.contains($0) }
+        ConnectPlatformOptions.available(store.availableProviders, connected: store.connectedProviders)
     }
 
     var body: some View {
@@ -40,7 +78,7 @@ struct ConnectPlatformModal: View {
                     .frame(height: 44)
 
                     ProviderConnectCarousel(store: store, selected: $selected, movingForward: $movingForward,
-                                            available: available, modal: true)
+                                            available: available, modal: true, onConnected: onClose)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .frame(width: max(0, min(760, geometry.size.width - 40)),

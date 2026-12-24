@@ -78,13 +78,13 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
         UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
     }
 
-    func notifyZaloMessage(_ thread: Conversation, account: String) {
+    func notifyZaloMessage(_ thread: Conversation, account: String, accountName: String) {
         guard isBundledApp, isEnabled, !NSApp.isActive else { return }
         let content = UNMutableNotificationContent()
-        content.title = thread.title
+        content.title = "\(thread.title) · \(accountName)"
         content.body = thread.snippet.isEmpty ? "Tin nhắn Zalo mới" : thread.snippet
         content.sound = .default
-        content.threadIdentifier = thread.id
+        content.threadIdentifier = "zalo:\(account):\(thread.id)"
         content.userInfo = ["provider": MessagingProviderID.zalo.rawValue, "threadId": thread.id, "accountID": account]
         let request = UNNotificationRequest(identifier: "zalo_msg_\(UUID().uuidString)", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)

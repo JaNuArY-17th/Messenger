@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +18,11 @@ import (
 	"github.com/amrakk/zcago/model"
 	"github.com/amrakk/zcago/session/auth"
 	"messenger-native/backend/internal/infrastructure/httpapi"
+)
+
+var (
+	errAccountMismatch  = errors.New("Zalo account does not match the saved account slot")
+	errAccountDuplicate = errors.New("Zalo account is already connected in another slot")
 )
 
 func zaloImageMetadata(path string) (model.AttachmentMetadata, error) {
@@ -169,6 +175,9 @@ func (s *state) startQR(w http.ResponseWriter, r *http.Request) {
 			if err != nil || ctx.Err() != nil {
 				if s.client == nil {
 					s.qrState = "failed"
+					if errors.Is(err, errAccountMismatch) || errors.Is(err, errAccountDuplicate) {
+						s.authFailure = err.Error()
+					}
 				}
 			}
 		}
@@ -187,11 +196,19 @@ func (s *state) activate(ctx context.Context, client zcago.API, raw []byte) erro
 	}
 	account := client.GetOwnID()
 	s.mu.Lock()
+	if s.expectedAccount != "" && account != s.expectedAccount {
+		s.mu.Unlock()
+		return errAccountMismatch
+	}
+	if s.excludedAccounts[account] {
+		s.mu.Unlock()
+		return errAccountDuplicate
+	}
 	if ctx.Err() != nil || s.client != nil {
 		s.mu.Unlock()
 		return context.Canceled
 	}
-	if _, err = s.db.ExecContext(ctx, "INSERT OR REPLACE INTO zalo_session(id,credentials) VALUES(1,?)", string(raw)); err != nil {
+	if _, err = s.db.ExecContext(ctx, "INSERT OR REPLACE INTO zalo_session(id,credentials,account) VALUES(1,?,?)", string(raw), account); err != nil {
 		s.mu.Unlock()
 		return err
 	}
@@ -212,12 +229,12 @@ func (s *state) activate(ctx context.Context, client zcago.API, raw []byte) erro
 	s.qrImage = ""
 	s.mu.Unlock()
 	s.revision.Add(1)
-	go s.repairStoredMedia(sessionCtx, account)
 	go s.preloadConversations(sessionCtx, client, account, wake)
 	go s.listen(sessionCtx, client, account)
 	go s.syncContacts(sessionCtx, client, account)
-	go s.syncGroupCloud(sessionCtx, client, account, cloudWake)
 	if !s.monitorOnly {
+		go s.repairStoredMedia(sessionCtx, account)
+		go s.syncGroupCloud(sessionCtx, client, account, cloudWake)
 		go s.runScheduler(sessionCtx, account)
 	}
 	return nil
@@ -233,9 +250,22 @@ func (s *state) restore(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Login already active", 409)
 		return
 	}
-	var raw string
-	if err := s.db.QueryRowContext(r.Context(), "SELECT credentials FROM zalo_session WHERE id=1").Scan(&raw); err != nil {
+	var raw, savedAccount string
+	if err := s.db.QueryRowContext(r.Context(), "SELECT credentials,account FROM zalo_session WHERE id=1").Scan(&raw, &savedAccount); err != nil {
 		http.Error(w, "No saved Zalo session", 401)
+		return
+	}
+	savedAccount = strings.TrimSpace(savedAccount)
+	s.mu.RLock()
+	expected := s.expectedAccount
+	excluded := savedAccount != "" && s.excludedAccounts[savedAccount]
+	s.mu.RUnlock()
+	if savedAccount != "" && expected != "" && savedAccount != expected {
+		http.Error(w, errAccountMismatch.Error(), http.StatusConflict)
+		return
+	}
+	if excluded {
+		http.Error(w, errAccountDuplicate.Error(), http.StatusConflict)
 		return
 	}
 	var cred zcago.Credentials
@@ -275,6 +305,10 @@ func (s *state) restore(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.activate(ctx, client, freshRaw); err != nil {
 		log.Printf("zalo restore activate failed: %v", err)
+		if errors.Is(err, errAccountMismatch) || errors.Is(err, errAccountDuplicate) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
 		if isTransientRestoreError(err) {
 			http.Error(w, "Temporary network error activating Zalo session", http.StatusServiceUnavailable)
 			return

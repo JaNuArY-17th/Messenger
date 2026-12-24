@@ -4,6 +4,9 @@ private let zaloCategoryColors = ["#EF4444", "#E91EBA", "#F97316", "#F5B900", "#
 
 struct ZaloCategoryFilterButton: View {
     @Bindable var store: ZaloStore
+    var accounts: [ZaloAccountOption] = []
+    @Binding var accountSelection: Set<String>
+    var showCategories = true
     @Environment(\.colorScheme) private var colorScheme
     @State private var isPresented = false
     @State private var isManaging = false
@@ -14,15 +17,10 @@ struct ZaloCategoryFilterButton: View {
                 Text("Phân loại")
                     .font(.googleSans(size: 12, weight: .semibold))
                     .fixedSize()
-                if !store.selectedZaloCategoryIDs.isEmpty {
-                    Text("\(store.selectedZaloCategoryIDs.count)")
-                        .font(.googleSans(size: 10, weight: .bold))
-                        .foregroundStyle(Color.accentColor)
-                }
                 Image(systemName: "chevron.down")
                     .font(.system(size: 10, weight: .semibold))
             }
-            .foregroundStyle(store.selectedZaloCategoryIDs.isEmpty && !store.strangerFilterEnabled ? .secondary : Color.accentColor)
+            .foregroundStyle(filterCount == 0 ? .secondary : Color.accentColor)
             .padding(.horizontal, 2).frame(height: 24)
         }
         .buttonStyle(.plain)
@@ -38,43 +36,76 @@ struct ZaloCategoryFilterButton: View {
         }
     }
 
+    private var filterCount: Int {
+        accountSelection.count + (showCategories ? store.selectedZaloCategoryIDs.count + (store.strangerFilterEnabled ? 1 : 0) : 0)
+    }
+
     private var filterPanel: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Theo thẻ phân loại").font(.googleSans(size: 14, weight: .semibold))
-                Spacer()
-                if !store.selectedZaloCategoryIDs.isEmpty || store.strangerFilterEnabled {
-                    Button("Xóa lọc") {
-                        store.selectedZaloCategoryIDs = []
-                        store.strangerFilterEnabled = false
-                    }.buttonStyle(.plain).font(.googleSans(size: 11)).foregroundStyle(.secondary)
-                }
-            }.padding(.bottom, 9)
-
             ScrollView {
                 VStack(spacing: 2) {
-                    ForEach(store.categories) { category in
-                        categoryToggle(category)
+                    if !accounts.isEmpty {
+                        sectionTitle("Phân loại theo tài khoản")
+                        ForEach(accounts, id: \.id) { account in
+                            accountToggle(account)
+                        }
                     }
-                    if store.strangerFilterAvailable { strangerFilterRow }
+                    if showCategories {
+                        sectionTitle("Phân loại theo thẻ")
+                            .padding(.top, accounts.isEmpty ? 0 : 10)
+                        ForEach(store.categories) { category in
+                            categoryToggle(category)
+                        }
+                        if store.strangerFilterAvailable { strangerFilterRow }
+                    }
                 }
             }
-            .frame(maxHeight: 270)
+            .frame(maxHeight: 400)
 
-            Rectangle().fill(Color.primary.opacity(0.10)).frame(height: 1).padding(.top, 8)
-            Button { isPresented = false; isManaging = true } label: {
+            if showCategories {
+                Rectangle().fill(Color.primary.opacity(0.10)).frame(height: 1).padding(.top, 8)
+                Button { isPresented = false; isManaging = true } label: {
                 HStack(spacing: 8) {
                     SolarIcon(name: .settings, size: 13)
                     Text("Quản lý thẻ phân loại").font(.googleSans(size: 12.5, weight: .medium))
                     Spacer()
                     Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
-                }.foregroundStyle(.primary).padding(.horizontal, 7).frame(height: 37)
-            }.buttonStyle(.plain).padding(.top, 3)
+                }.foregroundStyle(.primary).padding(.horizontal, 7).frame(height: 30)
+                }.buttonStyle(.plain).padding(.top, 3)
+            }
         }
-        .padding(13)
+        .padding(.horizontal, 13)
+        .padding(.top, 13)
+        .padding(.bottom, showCategories ? 5 : 13)
         .frame(width: 290)
         .presentationBackground(.clear)
-        .task { await store.refreshCategories() }
+        .task { if showCategories { await store.refreshCategories() } }
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.googleSans(size: 14, weight: .semibold))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, 7)
+    }
+
+    private func accountToggle(_ account: ZaloAccountOption) -> some View {
+        let selected = accountSelection.contains(account.id)
+        return Button {
+            if selected { accountSelection.remove(account.id) }
+            else { accountSelection.insert(account.id) }
+        } label: {
+            HStack(spacing: 10) {
+                checkmark(selected)
+                CachedAvatarView(urlString: account.avatarURL, title: account.name, size: 20)
+                Text(account.name).font(.googleSans(size: 12.5)).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 7).frame(height: 34)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
     private func categoryToggle(_ category: ZaloCategory) -> some View {

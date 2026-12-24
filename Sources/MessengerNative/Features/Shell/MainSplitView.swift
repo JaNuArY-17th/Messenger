@@ -41,16 +41,17 @@ struct MainSplitView: View {
                         .ignoresSafeArea(.container, edges: .top)
 
                     GeometryReader { splitGeo in
-                        let hasSelectedChat = store.selectedThreadID != nil || store.activeHeader != nil
-                        let showInfo = store.showThreadInfo && hasSelectedChat
-                        let _ = AppFontManager.shared.activeFontID
                         let isUnified = store.route == .unified
+                        let isZaloContacts = !isUnified && store.activeProviderID == .zalo && store.selectedFolder == .contacts
+                        let hasSelectedChat = store.selectedThreadID != nil || store.activeHeader != nil
+                        let showInfo = !isZaloContacts && store.showThreadInfo && hasSelectedChat
+                        let _ = AppFontManager.shared.activeFontID
                         let activeHeaderTitle = isUnified
                             ? store.allInboxTitle
                             : store.l10n.folderTitle(store.selectedFolder)
                         let hasCollapseButton = isUnified
                             ? (store.selectedConversationID != nil)
-                            : hasSelectedChat
+                            : (hasSelectedChat || isZaloContacts)
                         let minSidebarWidth = SidebarLayoutMetrics.minimumWidth(
                             title: activeHeaderTitle,
                             showsChevron: !isUnified,
@@ -142,7 +143,19 @@ struct MainSplitView: View {
                                 .frame(width: 12, height: 1)
 
                             ZStack {
-                                if (store.selectedThreadID != nil || store.activeHeader != nil) {
+                                if isZaloContacts, let zalo = store.zaloSession {
+                                    ZaloContactsDetailView(
+                                        store: zalo,
+                                        accent: store.accentTheme.color,
+                                        isChatListCollapsed: isChatListCollapsed,
+                                        onExpandChatList: {
+                                            animatePanelChange {
+                                                isChatListCollapsed = false
+                                            }
+                                        }
+                                    )
+                                    .platformSwitchMotion(store.activeProviderID, forward: store.providerMovingForward)
+                                } else if (store.selectedThreadID != nil || store.activeHeader != nil) {
                                     ChatView(
                                         store: store,
                                         isChatListCollapsed: isChatListCollapsed,
@@ -257,6 +270,7 @@ struct MainSplitView: View {
             }
         }
         .zaloFloatingCallHost(store: store)
+        .modifier(ZaloAccountLoginPresenter(store: store))
         .onReceive(NotificationCenter.default.publisher(for: .zaloCallAgain)) { notification in
             guard store.activeProviderID == .zalo, let id = store.selectedThreadID else { return }
             store.zaloSession?.zaloCalls.dial(threadID: id, title: store.activeThread?.title ?? "Zalo",
@@ -306,18 +320,15 @@ struct MainSplitView: View {
         .overlay {
             if showConnectModal {
                 ConnectPlatformModal(store: store, selected: $modalProvider, movingForward: $modalMovingForward) {
+                    store.zaloAdapter?.closePendingLogin()
                     withAnimation(.easeInOut(duration: 0.18)) { showConnectModal = false }
                 }
                 .transition(.opacity)
                 .zIndex(30)
             }
         }
-        .onChange(of: store.connectedProviders) { _, connected in
-            store.reconcileConnectedProviders()
-            if showConnectModal, connected.contains(modalProvider) {
-                showConnectModal = false
-            }
-        }
+        .modifier(ConnectModalStateObserver(store: store, selected: $modalProvider,
+                                            movingForward: $modalMovingForward, isPresented: $showConnectModal))
         .overlay {
             if let inspectingMessage = store.inspectingReactionsForMessage {
                 ReactionDetailsModal(store: store, message: inspectingMessage)
@@ -466,7 +477,8 @@ struct MainSplitView: View {
     }
 
     private func openConnectModal() {
-        guard let first = store.availableProviders.first(where: { !store.connectedProviders.contains($0) }) else { return }
+        guard let first = store.availableProviders.first(where: { !store.connectedProviders.contains($0) })
+                ?? store.availableProviders.first(where: { $0 == .zalo }) else { return }
         modalProvider = first
         modalMovingForward = true
         withAnimation(.easeInOut(duration: 0.18)) { showConnectModal = true }

@@ -29,7 +29,13 @@ extension WorkspaceStore {
     }
     var showUnreadOnly: Bool {
         get { session.showUnreadOnly }
-        set { session.showUnreadOnly = newValue }
+        set {
+            if activeProviderID == .zalo, let zalo = zaloAdapter {
+                for accountStore in zalo.connectedStores { accountStore.showUnreadOnly = newValue }
+            } else {
+                session.showUnreadOnly = newValue
+            }
+        }
     }
     var threadActionErrorMessage: String? {
         get { session.threadActionErrorMessage }
@@ -68,9 +74,47 @@ extension WorkspaceStore {
         session.setThreadsPinned(ids, pinned: pinned)
     }
     func setUnreadFilter(_ enabled: Bool) {
-        session.setUnreadFilter(enabled)
+        if activeProviderID == .zalo, let zalo = zaloAdapter {
+            for accountStore in zalo.connectedStores { accountStore.setUnreadFilter(enabled) }
+        } else {
+            session.setUnreadFilter(enabled)
+        }
     }
     func switchFolder(_ folder: InboxFolder) {
+        if activeProviderID == .zalo, let zalo = zaloAdapter {
+            let accounts = zalo.connectedStores
+            if folder == .hidden {
+                for account in accounts {
+                    account.remoteSearchTask?.cancel()
+                    account.remoteSearchResults = []
+                    account.isSearchingRemote = false
+                }
+                let current = zalo.store
+                Task {
+                    await current.unlockHiddenThreads()
+                    guard current.hiddenThreadsUnlocked, activeProviderID == .zalo,
+                          zaloAdapter?.store === current else { return }
+                    for account in accounts {
+                        if account !== current {
+                            account.hiddenThreadsUnlocked = true
+                            await account.refreshInbox()
+                        }
+                        account.switchFolder(.hidden)
+                    }
+                }
+            } else {
+                for account in accounts {
+                    account.lockHiddenThreads()
+                    account.switchFolder(folder)
+                }
+            }
+            return
+        }
         session.switchFolder(folder)
+    }
+
+    func lockZaloHiddenThreads() {
+        guard let zalo = zaloAdapter else { return }
+        for account in zalo.connectedStores { account.lockHiddenThreads() }
     }
 }

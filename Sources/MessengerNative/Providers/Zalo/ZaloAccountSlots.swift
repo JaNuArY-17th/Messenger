@@ -6,6 +6,8 @@ struct ZaloAccountSlot: Codable, Identifiable, Equatable {
     var name: String
     var accountID: String? = nil
     var avatarURL: String? = nil
+
+    static func isValidID(_ id: String) -> Bool { id == "default" || UUID(uuidString: id) != nil }
 }
 
 extension ZaloStore {
@@ -16,7 +18,7 @@ extension ZaloStore {
         let defaults = UserDefaults.standard
         if let data = defaults.data(forKey: Self.slotsKey),
            let slots = try? JSONDecoder().decode([ZaloAccountSlot].self, from: data) {
-            accountSlots = slots.filter { $0.id == "default" || UUID(uuidString: $0.id) != nil }
+            accountSlots = slots.filter { ZaloAccountSlot.isValidID($0.id) }
         }
         if !accountSlots.contains(where: { $0.id == "default" }) {
             accountSlots.insert(ZaloAccountSlot(id: "default", name: "Zalo"), at: 0)
@@ -30,6 +32,7 @@ extension ZaloStore {
     }
 
     func accountDirectory(_ slot: String) throws -> URL {
+        guard ZaloAccountSlot.isValidID(slot) else { throw CocoaError(.fileWriteInvalidFileName) }
         let bundle = Bundle.main.bundleIdentifier ?? ""
         let base: String
         if bundle == "com.local.messengernative.dev" {
@@ -53,18 +56,32 @@ extension ZaloStore {
 
     func recordAccountSlot(name: String, avatarURL: String) {
         if let index = accountSlots.firstIndex(where: { $0.id == selectedAccountSlot }) {
-            accountSlots[index].name = name.isEmpty ? "Zalo" : name
+            let previousAvatar = accountSlots[index].accountID == account ? accountSlots[index].avatarURL : nil
+            if !name.isEmpty { accountSlots[index].name = name }
+            else if accountSlots[index].accountID != account { accountSlots[index].name = "Zalo" }
             accountSlots[index].accountID = account
-            accountSlots[index].avatarURL = avatarURL.isEmpty ? nil : avatarURL
+            accountSlots[index].avatarURL = avatarURL.isEmpty ? previousAvatar : avatarURL
         }
         persistAccountSlots()
     }
 
     private func persistAccountSlots() {
-        if let data = try? JSONEncoder().encode(accountSlots) {
+        let defaults = UserDefaults.standard
+        var latest = defaults.data(forKey: Self.slotsKey)
+            .flatMap { try? JSONDecoder().decode([ZaloAccountSlot].self, from: $0) } ?? accountSlots
+        if let current = accountSlots.first(where: { $0.id == selectedAccountSlot }),
+           let index = latest.firstIndex(where: { $0.id == selectedAccountSlot }) {
+            latest[index] = current
+        } else if let current = accountSlots.first(where: { $0.id == selectedAccountSlot }) {
+            latest.append(current)
+        }
+        if !latest.contains(where: { $0.id == "default" }) {
+            latest.insert(ZaloAccountSlot(id: "default", name: "Zalo"), at: 0)
+        }
+        accountSlots = latest
+        if let data = try? JSONEncoder().encode(latest) {
             UserDefaults.standard.set(data, forKey: Self.slotsKey)
         }
-        UserDefaults.standard.set(selectedAccountSlot, forKey: Self.selectedSlotKey)
     }
 
     func switchAccountSlot(_ id: String? = nil) async {

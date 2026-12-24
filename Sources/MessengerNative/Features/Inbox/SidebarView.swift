@@ -19,6 +19,7 @@ struct SidebarView: View {
     private struct SidebarConfirmation: Identifiable {
         let id = UUID()
         let threadID: String
+        var workspaceItem: WorkspaceConversation? = nil
         let action: SidebarAction
         let title: String
     }
@@ -27,17 +28,22 @@ struct SidebarView: View {
         store.accentTheme.color
     }
 
+    private var isZaloContactsMode: Bool {
+        store.activeProviderID == .zalo && store.selectedFolder == .contacts && store.zaloSession != nil
+    }
+
     private var hasSelectedChat: Bool {
-        store.selectedThreadID != nil || store.activeHeader != nil
+        store.selectedThreadID != nil || store.activeHeader != nil || isZaloContactsMode
     }
 
     var body: some View {
-        let filteredThreads = store.filteredThreads
+        let zaloItems = store.activeProviderID == .zalo ? store.zaloInboxConversations : []
+        let filteredThreads = store.activeProviderID == .zalo ? zaloItems.map(\.conversation) : store.filteredThreads
         VStack(spacing: 0) {
             // Liquid Glass Sidebar Header
             VStack(spacing: 10) {
-                if store.activeProviderID == .zalo, showZaloAccountBar, let zalo = store.zaloSession {
-                    ZaloAccountBar(store: zalo)
+                if store.activeProviderID == .zalo, showZaloAccountBar, let zalo = store.zaloAdapter {
+                    ZaloAccountBar(adapter: zalo)
                 }
                 HStack(alignment: .center, spacing: 8) {
                     InboxFolderTitle(store: store)
@@ -97,13 +103,25 @@ struct SidebarView: View {
                             .font(.googleSans(size: 12, weight: .semibold))
                         Spacer()
                         Button(store.l10n.text("Ghim", "Pin")) {
-                            let ids = store.filteredThreads.map(\.id).filter { selectedIDs.contains($0) }
-                            store.setThreadsPinned(ids, pinned: true)
+                            if store.activeProviderID == .zalo {
+                                for item in zaloItems where selectedIDs.contains(item.id.storageKey) {
+                                    store.setPinned(true, on: item)
+                                }
+                            } else {
+                                let ids = store.filteredThreads.map(\.id).filter { selectedIDs.contains($0) }
+                                store.setThreadsPinned(ids, pinned: true)
+                            }
                             finishSelection()
                         }
                         .disabled(selectedIDs.isEmpty)
                         Button(store.l10n.text("Bỏ ghim", "Unpin")) {
-                            store.setThreadsPinned(Array(selectedIDs), pinned: false)
+                            if store.activeProviderID == .zalo {
+                                for item in zaloItems where selectedIDs.contains(item.id.storageKey) {
+                                    store.setPinned(false, on: item)
+                                }
+                            } else {
+                                store.setThreadsPinned(Array(selectedIDs), pinned: false)
+                            }
                             finishSelection()
                         }
                         .disabled(selectedIDs.isEmpty)
@@ -169,20 +187,23 @@ struct SidebarView: View {
                 .liquidGlassSingleLineInput(cornerRadius: 14, isFocused: isSearchFocused, accent: accent)
 
                 // All / Unread Liquid Glass pills
-                HStack(spacing: 7) {
-                    filterPill(title: store.l10n.filterAll, isSelected: !store.showUnreadOnly) {
-                        store.setUnreadFilter(false)
-                    }
-                    filterPill(
-                        title: store.l10n.filterUnread(store.unreadTotalCount),
-                        isSelected: store.showUnreadOnly
-                    ) {
-                        store.setUnreadFilter(true)
-                    }
-                    Spacer()
-                    if store.activeProviderID == .zalo, let zalo = store.zaloSession {
-                        ZaloCategoryFilterButton(store: zalo)
-                            .layoutPriority(1)
+                if !isZaloContactsMode {
+                    HStack(spacing: 7) {
+                        filterPill(title: store.l10n.filterAll, isSelected: !store.showUnreadOnly) {
+                            store.setUnreadFilter(false)
+                        }
+                        filterPill(
+                            title: store.l10n.filterUnread(store.unreadTotalCount),
+                            isSelected: store.showUnreadOnly
+                        ) {
+                            store.setUnreadFilter(true)
+                        }
+                        Spacer()
+                        if store.activeProviderID == .zalo, let zalo = store.zaloSession {
+                            ZaloCategoryFilterButton(store: zalo, accounts: store.zaloAdapter?.connectedAccountOptions ?? [],
+                                                     accountSelection: $store.zaloInboxAccountIDs)
+                                .layoutPriority(1)
+                        }
                     }
                 }
                 }
@@ -196,7 +217,10 @@ struct SidebarView: View {
                 .frame(height: 0.5)
                 .padding(.horizontal, 14)
 
-            if filteredThreads.isEmpty && store.remoteSearchResults.isEmpty {
+            if isZaloContactsMode, let zalo = store.zaloSession {
+                ZaloContactsSidebarList(store: zalo, accent: accent)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if filteredThreads.isEmpty && store.remoteSearchResults.isEmpty {
                 if store.isSearchingRemote {
                     VStack(spacing: 4) {
                         RemoteSearchRowSkeleton(titleWidth: 132)
@@ -225,7 +249,7 @@ struct SidebarView: View {
                             .font(.googleSans(size: 12))
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
-                        if case .provider(.zalo) = store.route, let zalo = store.zaloSession,
+                        if false, case .provider(.zalo) = store.route, let zalo = store.zaloSession,
                            store.searchQuery.isEmpty && !store.showUnreadOnly {
                             ZaloPhoneSyncControls(store: zalo)
                         }
@@ -244,11 +268,14 @@ struct SidebarView: View {
                 }
             } else {
                 let isCompact = store.bubbleDensity == .compact
-                let pinnedSet = Set(store.pinnedThreadIDs)
+                let pinnedSet = store.activeProviderID == .zalo
+                    ? Set(store.unifiedPinnedStorageKeys)
+                    : Set(store.pinnedThreadIDs)
                 let rows = buildInboxRows(
                     filteredThreads: filteredThreads,
                     isCompact: isCompact,
-                    pinnedSet: pinnedSet
+                    pinnedSet: pinnedSet,
+                    workspaceItems: zaloItems
                 )
                 let config = InboxTableRenderConfig(
                     routeKey: "\(store.route):\(store.selectedFolder.rawValue)",
@@ -260,7 +287,9 @@ struct SidebarView: View {
                 let actions = InboxTableActions(
                     onSelectRow: { model in
                         if isSelecting {
-                            if !selectedIDs.insert(model.thread.id).inserted { selectedIDs.remove(model.thread.id) }
+                            if !selectedIDs.insert(model.stableID).inserted { selectedIDs.remove(model.stableID) }
+                        } else if let item = zaloItems.first(where: { $0.id.storageKey == model.stableID }) {
+                            store.selectConversation(item)
                         } else {
                             store.selectThread(model.thread)
                         }
@@ -269,10 +298,12 @@ struct SidebarView: View {
                         store.selectRemoteSearchResult(result)
                     },
                     onOpenMenu: { model, point in
-                        showMenu(for: model.thread, at: point)
+                        let item = zaloItems.first(where: { $0.id.storageKey == model.stableID })
+                        showMenu(for: model.thread, workspaceItem: item, at: point)
                     },
                     onContextMenu: { model in
-                        buildContextMenu(for: model.thread)
+                        let item = zaloItems.first(where: { $0.id.storageKey == model.stableID })
+                        return buildContextMenu(for: model.thread, workspaceItem: item)
                     },
                     onLoadMore: {
                         store.loadMoreNativeThreads()
@@ -307,7 +338,8 @@ struct SidebarView: View {
                     if case .delete = item.action { return true }; return false
                 }() ? "Deleting an Instagram group also leaves the group." : store.l10n.text("Bạn có chắc muốn thực hiện thao tác này?", "Are you sure you want to continue?")),
                 primaryButton: .destructive(Text(store.l10n.text("Xác nhận", "Confirm"))) {
-                    store.performSidebarAction(item.action, threadID: item.threadID)
+                    if let conversation = item.workspaceItem { store.perform(item.action, on: conversation) }
+                    else { store.performSidebarAction(item.action, threadID: item.threadID) }
                 },
                 secondaryButton: .cancel(Text(store.l10n.cancel))
             )
@@ -334,7 +366,8 @@ struct SidebarView: View {
     private func buildInboxRows(
         filteredThreads: [Conversation],
         isCompact: Bool,
-        pinnedSet: Set<String>
+        pinnedSet: Set<String>,
+        workspaceItems: [WorkspaceConversation] = []
     ) -> [InboxTableRow] {
         var rows: [InboxTableRow] = []
         rows.reserveCapacity(filteredThreads.count + 6)
@@ -351,27 +384,33 @@ struct SidebarView: View {
             }
         }
         let selColor = store.activeProviderID.inboxThemeColor
-        for thread in filteredThreads {
+        for (index, thread) in filteredThreads.enumerated() {
+            let workspaceItem = workspaceItems.indices.contains(index) ? workspaceItems[index] : nil
+            let categoryStore = workspaceItem.flatMap { item in
+                store.zaloAdapter?.connectedStores.first { $0.account == item.id.account.value }
+            } ?? store.zaloSession
             let categoryBadges = store.activeProviderID == .zalo
-                ? (store.zaloSession?.threadCategories[thread.id] ?? []).map { InboxCategoryBadge(name: $0.name, color: $0.color) }
+                ? (categoryStore?.threadCategories[thread.id] ?? []).map { InboxCategoryBadge(name: $0.name, color: $0.color) }
                 : []
             rows.append(.thread(InboxRowModel(
-                stableID: thread.id,
+                stableID: workspaceItem?.id.storageKey ?? thread.id,
                 thread: thread,
-                isSelected: store.selectedThreadID == thread.id,
+                accountAvatar: workspaceItem.flatMap { store.zaloAccountAvatar(for: $0.id.account) },
+                isSelected: workspaceItem.map { $0.id == store.selectedConversationID } ?? (store.selectedThreadID == thread.id),
                 accentColor: accent,
                 selectionColor: selColor,
                 isCompact: isCompact,
                 tapToOpenText: store.l10n.tapToOpen,
                 youLabel: store.l10n.selfBadgeLabel,
-                draftPreview: thread.id == store.selectedThreadID ? nil : store.session.savedDraftText(for: thread.id),
+                draftPreview: workspaceItem.map { $0.id == store.selectedConversationID ? nil : store.savedDraftText(for: $0) }
+                    ?? (thread.id == store.selectedThreadID ? nil : store.session.savedDraftText(for: thread.id)),
                 draftStatusText: store.l10n.unsentDraftLabel,
-                hasUncertainSend: store.hasUncertainSend(threadID: thread.id),
+                hasUncertainSend: workspaceItem.map { store.hasUncertainSend(for: $0) } ?? store.hasUncertainSend(threadID: thread.id),
                 uncertainSendHelp: store.l10n.uncertainSendBadge,
-                isPinned: pinnedSet.contains(thread.id),
+                isPinned: pinnedSet.contains(workspaceItem?.id.storageKey ?? thread.id),
                 isSelecting: isSelecting,
-                isChecked: selectedIDs.contains(thread.id),
-                isMenuOpen: menuThreadID == thread.id,
+                isChecked: selectedIDs.contains(workspaceItem?.id.storageKey ?? thread.id),
+                isMenuOpen: menuThreadID == (workspaceItem?.id.storageKey ?? thread.id),
                 provider: nil,
                 categoryBadges: categoryBadges
             )))
@@ -382,9 +421,9 @@ struct SidebarView: View {
         return rows
     }
 
-    private func buildContextMenu(for thread: Conversation) -> NSMenu {
+    private func buildContextMenu(for thread: Conversation, workspaceItem: WorkspaceConversation? = nil) -> NSMenu {
         let menu = NSMenu()
-        for item in sidebarActions(for: thread) {
+        for item in sidebarActions(for: thread, workspaceItem: workspaceItem) {
             if item.startsSection { menu.addItem(.separator()) }
             let menuItem = NSMenuItem(title: item.title, action: #selector(InboxMenuTarget.invoke(_:)), keyEquivalent: "")
             let box = InboxMenuActionBox(item.action)
@@ -400,29 +439,38 @@ struct SidebarView: View {
         selectedIDs = []
     }
 
-    private func sidebarActions(for thread: Conversation) -> [AppMenuAction] {
+    private func sidebarActions(for thread: Conversation, workspaceItem: WorkspaceConversation? = nil) -> [AppMenuAction] {
         let l = store.l10n
-        let pinned = store.pinnedThreadIDs.contains(thread.id)
+        func perform(_ action: SidebarAction) {
+            if let workspaceItem { store.perform(action, on: workspaceItem) }
+            else { store.performSidebarAction(action, threadID: thread.id) }
+        }
+        let pinned = workspaceItem.map { store.isPinned($0) } ?? store.pinnedThreadIDs.contains(thread.id)
+        let direct = workspaceItem.map { store.isKnownDirectThread($0) } ?? store.isKnownDirectThread(thread.id)
         var actions: [AppMenuAction] = []
         if thread.isUnread {
             actions.append(AppMenuAction(title: l.text("Đánh dấu đã đọc", "Mark as read"), icon: .letter) {
-                store.performSidebarAction(.read, threadID: thread.id)
+                perform(.read)
             })
         }
         actions.append(AppMenuAction(title: thread.isMuted ? l.unmuteButton : l.muteButton, icon: thread.isMuted ? .bell : .bellOff) {
-            store.performSidebarAction(.mute(!thread.isMuted), threadID: thread.id)
+            perform(.mute(!thread.isMuted))
         })
-        if store.isKnownDirectThread(thread.id) {
+        if direct {
             actions.append(AppMenuAction(title: l.text("Xem trang cá nhân", "View profile"), icon: .userCircle) {
-                store.performSidebarAction(.profile, threadID: thread.id)
+                perform(.profile)
             })
         }
         if store.capabilities.contains(.pinning) {
             actions.append(AppMenuAction(title: pinned ? l.text("Bỏ ghim chat", "Unpin chat") : l.text("Ghim chat", "Pin chat"), icon: .pin, startsSection: true) {
-                store.setThreadsPinned([thread.id], pinned: !pinned)
+                if let workspaceItem { store.setPinned(!pinned, on: workspaceItem) }
+                else { store.setThreadsPinned([thread.id], pinned: !pinned) }
             })
         }
-        if store.activeProviderID == .zalo, let zalo = store.zaloSession {
+        let menuZaloStore = workspaceItem.map { item in
+            store.zaloAdapter?.connectedStores.first { $0.account == item.id.account.value }
+        } ?? store.zaloSession
+        if store.activeProviderID == .zalo, let zalo = menuZaloStore {
             let assigned = Set(zalo.threadCategories[thread.id, default: []].map(\.id))
             let categoryActions = zalo.categories.map { category in
                 AppMenuAction(title: category.name, icon: .tagHorizontal, iconColor: Color(categoryHex: category.color), showsCheckmark: assigned.contains(category.id)) {
@@ -439,7 +487,7 @@ struct SidebarView: View {
         if store.capabilities.contains(.conversationManagement) {
             actions.append(AppMenuAction(title: l.text("Chọn đoạn chat", "Select chats"), icon: .checkCircle) {
                 isSelecting = true
-                selectedIDs = [thread.id]
+                selectedIDs = [workspaceItem?.id.storageKey ?? thread.id]
             })
             if let url = store.conversationURL(for: thread.href) {
                 actions.append(AppMenuAction(title: l.text("Sao chép liên kết", "Copy link"), icon: .link) {
@@ -447,27 +495,27 @@ struct SidebarView: View {
                     NSPasteboard.general.setString(url.absoluteString, forType: .string)
                 })
             }
-            actions.append(AppMenuAction(title: l.archiveThreadLabel, icon: .inboxArchive, startsSection: !store.isKnownDirectThread(thread.id)) {
-                store.performSidebarAction(.archive, threadID: thread.id)
+            actions.append(AppMenuAction(title: l.archiveThreadLabel, icon: .inboxArchive, startsSection: !direct) {
+                perform(.archive)
             })
         }
-        if store.capabilities.contains(.blocking), store.isKnownDirectThread(thread.id) {
-            let blocked = store.isThreadBlockedLocally(thread.id)
+        if store.capabilities.contains(.blocking), direct {
+            let blocked = workspaceItem.map { store.isThreadBlockedLocally($0) } ?? store.isThreadBlockedLocally(thread.id)
             actions.append(AppMenuAction(title: blocked ? l.text("Bỏ chặn", "Unblock") : l.text("Chặn", "Block"), icon: .shield, startsSection: true) {
-                confirmation = SidebarConfirmation(threadID: thread.id, action: .block(!blocked), title: blocked ? l.text("Bỏ chặn", "Unblock") : l.text("Chặn", "Block"))
+                confirmation = SidebarConfirmation(threadID: thread.id, workspaceItem: workspaceItem, action: .block(!blocked), title: blocked ? l.text("Bỏ chặn", "Unblock") : l.text("Chặn", "Block"))
             })
         }
         if store.capabilities.contains(.deletion) {
             actions.append(AppMenuAction(title: l.text("Xóa đoạn chat", "Delete chat"), icon: .trash, destructive: true) {
-                confirmation = SidebarConfirmation(threadID: thread.id, action: .delete, title: l.text("Xóa đoạn chat", "Delete chat"))
+                confirmation = SidebarConfirmation(threadID: thread.id, workspaceItem: workspaceItem, action: .delete, title: l.text("Xóa đoạn chat", "Delete chat"))
             })
         }
         return actions
     }
 
-    private func showMenu(for thread: Conversation, at point: CGPoint) {
-        menuThreadID = thread.id
-        actionMenu.show(at: point, actions: sidebarActions(for: thread), width: 236)
+    private func showMenu(for thread: Conversation, workspaceItem: WorkspaceConversation? = nil, at point: CGPoint) {
+        menuThreadID = workspaceItem?.id.storageKey ?? thread.id
+        actionMenu.show(at: point, actions: sidebarActions(for: thread, workspaceItem: workspaceItem), width: 236)
     }
 
     private func filterPill(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {

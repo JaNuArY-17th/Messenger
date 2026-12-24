@@ -31,6 +31,122 @@ final class WorkspaceInboxTests: XCTestCase {
         XCTAssertTrue(WorkspaceInbox.sorted([a], query: "missing").isEmpty)
     }
 
+    func testZaloAccountFilterLeavesOtherProvidersVisible() {
+        let messenger = item(.messenger, account: "m", title: "Messenger", timestamp: 1)
+        let instagram = item(.instagram, account: "i", title: "Instagram", timestamp: 2)
+        let zaloA = item(.zalo, account: "a", title: "Zalo A", timestamp: 3)
+        let zaloB = item(.zalo, account: "b", title: "Zalo B", timestamp: 4)
+        let filtered = WorkspaceInbox.sorted([messenger, instagram, zaloA, zaloB], zaloAccountID: "b")
+        XCTAssertEqual(Set(filtered.map(\.id)), Set([messenger.id, instagram.id, zaloB.id]))
+    }
+
+    func testMultipleZaloAccountsFilterWithoutHidingOtherProviders() {
+        let messenger = item(.messenger, title: "Messenger", timestamp: 1)
+        let a = item(.zalo, account: "a", title: "A", timestamp: 2)
+        let b = item(.zalo, account: "b", title: "B", timestamp: 3)
+        let c = item(.zalo, account: "c", title: "C", timestamp: 4)
+        let all = [messenger, a, b, c]
+        XCTAssertEqual(Set(WorkspaceInbox.sorted(all, zaloAccountIDs: ["a", "c"]).map(\.id)),
+                       Set([messenger.id, a.id, c.id]))
+        XCTAssertEqual(WorkspaceInbox.sorted(all, zaloAccountIDs: []).count, 4)
+    }
+
+    @MainActor
+    func testUnifiedInboxAppliesZaloCategorySelection() {
+        let suite = "WorkspaceInboxTests.Categories.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let adapter = ZaloAdapter(userDefaults: defaults)
+        let zalo = adapter.store
+        zalo.account = "a"
+        zalo.threads = [
+            Conversation(id: "one", href: "", title: "One", snippet: "", timestampText: ""),
+            Conversation(id: "two", href: "", title: "Two", snippet: "", timestampText: "")
+        ]
+        zalo.threadCategories["one"] = [ZaloCategory(id: "work", name: "Work", color: "#1677FF", position: 0)]
+        let workspace = WorkspaceStore(providers: [adapter], userDefaults: defaults)
+        XCTAssertEqual(workspace.unifiedConversations.count, 2)
+        zalo.selectedZaloCategoryIDs = ["work"]
+        XCTAssertEqual(workspace.unifiedConversations.map(\.id.value), ["one"])
+    }
+
+    @MainActor
+    func testZaloInboxFiltersAcrossAccountsAndKeepsConnectedProvider() {
+        let suite = "WorkspaceInboxTests.Filters.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let slot = "00000000-0000-0000-0000-000000000002"
+        let slots = [ZaloAccountSlot(id: "default", name: "A", accountID: "a"),
+                     ZaloAccountSlot(id: slot, name: "B", accountID: "b")]
+        defaults.set(try? JSONEncoder().encode(slots), forKey: "zalo.accountSlots.v1")
+        let adapter = ZaloAdapter(userDefaults: defaults)
+        let a = adapter.storesBySlot["default"]!
+        let b = adapter.storesBySlot[slot]!
+        b.account = "b"
+        b.threads = [Conversation(id: "same", href: "/b", title: "An", snippet: "", timestampText: "", isUnread: true)]
+        let workspace = WorkspaceStore(providers: [adapter], userDefaults: defaults)
+        XCTAssertEqual(workspace.connectedProviders, [.zalo])
+        XCTAssertEqual(workspace.allConversations.count, 1)
+        adapter.selectConnectedAccountIfNeeded()
+        XCTAssertTrue(adapter.store === b)
+        a.account = "a"
+        a.threads = [Conversation(id: "same", href: "/a", title: "Binh", snippet: "", timestampText: "", isUnread: false)]
+        workspace.searchQuery = "An"
+        workspace.setUnreadFilter(true)
+        XCTAssertEqual(workspace.zaloInboxConversations.map(\.id.account.value), ["b"])
+        workspace.zaloInboxAccountFilter = "a"
+        XCTAssertTrue(workspace.zaloInboxConversations.isEmpty)
+        XCTAssertEqual(defaults.stringArray(forKey: "zalo.inbox.accountFilter"), ["a"])
+    }
+
+    @MainActor
+    func testZaloAdapterAggregatesAndSelectsIndependentAccountStores() {
+        let suite = "WorkspaceInboxTests.ZaloAdapter.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let slots = [
+            ZaloAccountSlot(id: "default", name: "Personal", accountID: "uid-a"),
+            ZaloAccountSlot(id: "00000000-0000-0000-0000-000000000002", name: "Work", accountID: "uid-b")
+        ]
+        defaults.set(try? JSONEncoder().encode(slots), forKey: "zalo.accountSlots.v1")
+        defaults.set("default", forKey: "zalo.selectedAccountSlot.v1")
+        let adapter = ZaloAdapter(userDefaults: defaults)
+        let a = adapter.storesBySlot["default"]!
+        let b = adapter.storesBySlot["00000000-0000-0000-0000-000000000002"]!
+        a.account = "uid-a"
+        b.account = "uid-b"
+        let threadA = Conversation(id: "u-same", href: "/a", title: "A", snippet: "A", timestampText: "", isUnread: false)
+        let threadB = Conversation(id: "u-same", href: "/b", title: "B", snippet: "B", timestampText: "", isUnread: false)
+        a.threads = [threadA]
+        b.threads = [threadB]
+        a.unreadTotalCount = 2
+        b.unreadTotalCount = 3
+
+        let workspace = WorkspaceStore(providers: [adapter], userDefaults: defaults)
+        XCTAssertEqual(Set(workspace.allConversations.map(\.id.account.value)), Set(["uid-a", "uid-b"]))
+        XCTAssertEqual(workspace.allConversations.count, 2)
+        XCTAssertEqual(workspace.totalUnreadCount, 5)
+        XCTAssertEqual(workspace.unreadBadgeCount(for: .zalo), 5)
+        let itemB = workspace.allConversations.first { $0.id.account.value == "uid-b" }!
+        workspace.selectConversation(itemB)
+        XCTAssertTrue(adapter.store === b)
+        XCTAssertEqual(workspace.selectedConversationID, itemB.id)
+        b.currentDraft = "draft B"
+        workspace.unifiedZaloAccountFilter = "uid-a"
+        XCTAssertNil(b.selectedThreadID)
+        XCTAssertEqual(b.drafts["u-same"], "draft B")
+        NotificationManager.shared.onOpenProviderThread?(.zalo, "u-same", "uid-missing")
+        XCTAssertTrue(adapter.store === b)
+        XCTAssertNotNil(workspace.externalConversationError)
+        NotificationManager.shared.onOpenProviderThread?(.zalo, "u-same", "uid-b")
+        XCTAssertNil(workspace.unifiedZaloAccountFilter)
+        XCTAssertNil(workspace.externalConversationError)
+        XCTAssertEqual(workspace.selectedConversationID, itemB.id)
+        NotificationManager.shared.onOpenProviderThread?(.zalo, "u-same", "uid-a")
+        XCTAssertTrue(adapter.store === a)
+        XCTAssertEqual(workspace.selectedConversationID?.account.value, "uid-a")
+    }
+
     @MainActor
     func testSelectionRoutesByAccountAndRejectsStaleItems() {
         let a = item(.messenger, title: "A", timestamp: 1)

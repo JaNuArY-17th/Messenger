@@ -14,10 +14,13 @@ struct ZaloFloatingCallView: View {
     var accent: Color = .accentColor
     @Binding var mode: ZaloCallCardMode
     var isDragging: Bool = false
+    var onDragChanged: (CGSize) -> Void = { _ in }
+    var onDragEnded: (CGSize) -> Void = { _ in }
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
     @State private var showDevices = false
+    @State private var isHoveringHandle = false
 
     var body: some View {
         Group {
@@ -30,34 +33,66 @@ struct ZaloFloatingCallView: View {
                     .transition(.scale(scale: 0.92, anchor: .topTrailing).combined(with: .opacity))
             }
         }
-        .scaleEffect(isDragging ? 1.025 : 1.0)
-        .animation(.spring(response: 0.24, dampingFraction: 0.84), value: isDragging)
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: mode)
-        .onHover { hovering in
-            if isDragging {
-                NSCursor.closedHand.set()
-            } else if hovering {
-                NSCursor.arrow.set()
-            }
-        }
         .onChange(of: isDragging) { _, dragging in
             if dragging {
                 NSCursor.closedHand.set()
+            } else if isHoveringHandle {
+                NSCursor.openHand.set()
             } else {
                 NSCursor.arrow.set()
             }
         }
         .onDisappear {
-            if isDragging {
+            if isDragging || isHoveringHandle {
                 NSCursor.arrow.set()
             }
         }
     }
 
+    private func dragHandle(width: CGFloat) -> some View {
+        ZStack {
+            Capsule()
+                .fill(handleColor)
+                .frame(width: width, height: 4)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 16)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHoveringHandle = hovering
+            guard !isDragging else { return }
+            if hovering {
+                NSCursor.openHand.set()
+            } else {
+                NSCursor.arrow.set()
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .named(ZaloFloatingCallLayer.coordinateSpaceName))
+                .onChanged { value in
+                    onDragChanged(value.translation)
+                }
+                .onEnded { value in
+                    onDragEnded(value.translation)
+                }
+        )
+        .accessibilityLabel("Kéo để di chuyển")
+    }
+
+    private var handleColor: Color {
+        if isDragging || isHoveringHandle {
+            return colorScheme == .dark ? Color.white.opacity(0.62) : Color.black.opacity(0.48)
+        }
+        return colorScheme == .dark ? Color.white.opacity(0.36) : Color.black.opacity(0.28)
+    }
+
     // MARK: - Full Mode
 
     private var fullCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
+            dragHandle(width: 38)
+
             headerRow
 
             if case .failed(let error) = calls.phase {
@@ -79,24 +114,17 @@ struct ZaloFloatingCallView: View {
             }
 
             fullControlsRow
-                .allowsHitTesting(!isDragging)
         }
-        .padding(14)
+        .padding(.top, 6)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 14)
         .frame(width: calls.remoteFrames.isEmpty ? 286 : 320)
         .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .frostedSquircleSurface(
-            cornerRadius: 20,
-            tint: accent,
-            shadowRadius: isDragging ? 24 : 16,
-            shadowY: isDragging ? 12 : 8
+        .zaloFloatingCallSurface(
+            RoundedRectangle(cornerRadius: 20, style: .continuous),
+            accent: accent,
+            isDragging: isDragging
         )
-        .overlay {
-            if isDragging {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(accent.opacity(0.65), lineWidth: 1.2)
-                    .allowsHitTesting(false)
-            }
-        }
     }
 
     private var headerRow: some View {
@@ -144,7 +172,6 @@ struct ZaloFloatingCallView: View {
                     mode = .compact
                 }
             }
-            .allowsHitTesting(!isDragging)
         }
     }
 
@@ -244,79 +271,77 @@ struct ZaloFloatingCallView: View {
     // MARK: - Compact Mode (Action Buttons Only)
 
     private var compactCard: some View {
-        HStack(spacing: 8) {
-            if calls.phase == .ringing && calls.incoming {
-                ZaloCallCircleButton(
-                    systemImage: "phone.fill",
-                    helpText: "Nhận cuộc gọi",
-                    tint: .green,
-                    prominent: true,
-                    size: 34,
-                    iconSize: 14
-                ) {
-                    calls.answer(accept: true)
-                }
-                ZaloCallCircleButton(
-                    systemImage: "phone.down.fill",
-                    helpText: "Từ chối",
-                    tint: .red,
-                    prominent: true,
-                    size: 34,
-                    iconSize: 14
-                ) {
-                    calls.answer(accept: false)
-                }
-            } else if case .failed = calls.phase {
-                ZaloCallCircleButton(
-                    systemImage: "xmark",
-                    helpText: "Đóng",
-                    tint: .red,
-                    prominent: false,
-                    size: 34,
-                    iconSize: 13
-                ) {
-                    calls.dismissFailure()
-                }
-            } else {
-                if calls.phase == .connected {
-                    muteButton(size: 34, iconSize: 14)
-                    cameraButton(size: 34, iconSize: 14)
-                    deviceSettingsButton(size: 34, iconSize: 13)
-                }
-                endCallButton(size: 34, iconSize: 14)
-            }
+        VStack(spacing: 6) {
+            dragHandle(width: 30)
 
-            Divider()
-                .frame(height: 18)
-                .opacity(0.4)
+            HStack(spacing: 8) {
+                if calls.phase == .ringing && calls.incoming {
+                    ZaloCallCircleButton(
+                        systemImage: "phone.fill",
+                        helpText: "Nhận cuộc gọi",
+                        tint: .green,
+                        prominent: true,
+                        size: 34,
+                        iconSize: 14
+                    ) {
+                        calls.answer(accept: true)
+                    }
+                    ZaloCallCircleButton(
+                        systemImage: "phone.down.fill",
+                        helpText: "Từ chối",
+                        tint: .red,
+                        prominent: true,
+                        size: 34,
+                        iconSize: 14
+                    ) {
+                        calls.answer(accept: false)
+                    }
+                } else if case .failed = calls.phase {
+                    ZaloCallCircleButton(
+                        systemImage: "xmark",
+                        helpText: "Đóng",
+                        tint: .red,
+                        prominent: false,
+                        size: 34,
+                        iconSize: 13
+                    ) {
+                        calls.dismissFailure()
+                    }
+                } else {
+                    if calls.phase == .connected {
+                        muteButton(size: 34, iconSize: 14)
+                        cameraButton(size: 34, iconSize: 14)
+                        deviceSettingsButton(size: 34, iconSize: 13)
+                    }
+                    endCallButton(size: 34, iconSize: 14)
+                }
 
-            ZaloCallCircleButton(
-                systemImage: "arrow.up.left.and.arrow.down.right",
-                helpText: "Mở rộng",
-                size: 34,
-                iconSize: 12
-            ) {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                    mode = .full
+                Divider()
+                    .frame(height: 18)
+                    .opacity(0.4)
+
+                ZaloCallCircleButton(
+                    systemImage: "arrow.up.left.and.arrow.down.right",
+                    helpText: "Mở rộng",
+                    size: 34,
+                    iconSize: 12
+                ) {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        mode = .full
+                    }
                 }
             }
         }
-        .allowsHitTesting(!isDragging)
+        .padding(.top, 5)
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .contentShape(Capsule())
-        .messengerFloatingPanel(
-            Capsule(),
-            shadowRadius: isDragging ? 22 : 12,
-            shadowY: isDragging ? 10 : 5
+        .padding(.bottom, 9)
+        .fixedSize()
+        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .zaloFloatingCallSurface(
+            RoundedRectangle(cornerRadius: 20, style: .continuous),
+            accent: accent,
+            isDragging: isDragging
         )
-        .overlay {
-            if isDragging {
-                Capsule()
-                    .strokeBorder(accent.opacity(0.65), lineWidth: 1.2)
-                    .allowsHitTesting(false)
-            }
-        }
     }
 
     // MARK: - Shared Action Buttons
@@ -415,6 +440,60 @@ struct ZaloFloatingCallView: View {
             return String(format: "%d:%02d:%02d", hours, minutes, seconds)
         }
         return String(format: "%02d:%02d", minutes, seconds)
+    }
+}
+
+// MARK: - High-Contrast Floating Call Surface (No Bright Border)
+
+private struct ZaloFloatingCallSurfaceModifier<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let accent: Color
+    let isDragging: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if liquidGlassEnabled {
+                    shape
+                        .fill(.regularMaterial)
+                        .overlay {
+                            shape.fill(
+                                colorScheme == .dark
+                                    ? Color(red: 0.11, green: 0.12, blue: 0.16).opacity(0.78)
+                                    : Color.white.opacity(0.84)
+                            )
+                        }
+                        .overlay {
+                            shape.fill(accent.opacity(colorScheme == .dark ? 0.08 : 0.05))
+                        }
+                } else {
+                    shape.fill(
+                        colorScheme == .dark
+                            ? Color(red: 0.16, green: 0.17, blue: 0.21)
+                            : Color(white: 0.98)
+                    )
+                }
+            }
+            .clipShape(shape)
+            .compositingGroup()
+            .shadow(
+                color: .black.opacity(colorScheme == .dark ? 0.44 : 0.16),
+                radius: 18,
+                y: 8
+            )
+    }
+}
+
+private extension View {
+    func zaloFloatingCallSurface<S: InsettableShape>(
+        _ shape: S,
+        accent: Color,
+        isDragging: Bool
+    ) -> some View {
+        modifier(ZaloFloatingCallSurfaceModifier(shape: shape, accent: accent, isDragging: isDragging))
     }
 }
 

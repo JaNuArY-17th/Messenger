@@ -1,4 +1,19 @@
 import SwiftUI
+
+private struct HeaderAvatarCutout: Shape {
+    var overlap: CGFloat
+    var clearance: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let diameter = min(rect.width, rect.height)
+        let frontCenterX = rect.minX + diameter * 1.5 - overlap
+        let radius = diameter / 2 + clearance
+        var path = Path(rect)
+        path.addEllipse(in: CGRect(x: frontCenterX - radius, y: rect.midY - radius,
+                                   width: radius * 2, height: radius * 2))
+        return path
+    }
+}
 import UniformTypeIdentifiers
 
 struct ChatView: View {
@@ -224,7 +239,20 @@ struct ChatView: View {
             let title = matchedHeader?.title ?? store.activeThread?.title ?? store.activeHeader?.title ?? store.activeProviderTitle
             let avatar = matchedHeader?.avatarURL ?? store.activeThread?.avatarURL ?? store.activeHeader?.avatarURL
 
-            ConversationAvatarView(urlString: avatar, title: title, members: store.activeThread?.avatarMembers, size: 34, memberCount: store.activeThread?.memberCount)
+            if let account = store.selectedConversationID.flatMap({ store.zaloAccountAvatar(for: $0.account) }) {
+                HStack(spacing: -3.4) {
+                    CachedAvatarView(urlString: account.url, title: account.name, size: 34)
+                        .mask {
+                            HeaderAvatarCutout(overlap: 3.4, clearance: 1)
+                                .fill(style: FillStyle(eoFill: true))
+                        }
+                        .accessibilityLabel(store.l10n.text("Tài khoản gửi", "Sending account") + ": \(account.name)")
+                    ConversationAvatarView(urlString: avatar, title: title, members: store.activeThread?.avatarMembers, size: 34, memberCount: store.activeThread?.memberCount)
+                        .zIndex(1)
+                }
+            } else {
+                ConversationAvatarView(urlString: avatar, title: title, members: store.activeThread?.avatarMembers, size: 34, memberCount: store.activeThread?.memberCount)
+            }
 
             VStack(alignment: .leading, spacing: 1.5) {
                 Text(title)

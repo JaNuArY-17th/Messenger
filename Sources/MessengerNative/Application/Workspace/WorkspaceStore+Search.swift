@@ -43,7 +43,13 @@ extension WorkspaceStore {
     }
     var searchQuery: String {
         get { session.searchQuery }
-        set { session.searchQuery = newValue }
+        set {
+            if activeProviderID == .zalo, let zalo = zaloAdapter {
+                for accountStore in zalo.connectedStores { accountStore.searchQuery = newValue }
+            } else {
+                session.searchQuery = newValue
+            }
+        }
     }
     var showNewChatSheet: Bool {
         get { session.showNewChatSheet }
@@ -65,6 +71,7 @@ extension WorkspaceStore {
         session.isGroupSelected(result)
     }
     func openNewChat() {
+        if activeProviderID == .zalo { prepareZaloAccountForNewChat() }
         session.openNewChat()
     }
     func searchNewChatRecipients(_ query: String) {
@@ -80,6 +87,11 @@ extension WorkspaceStore {
         session.toggleNewChatGroupSelection(result)
     }
     func triggerRemoteSearch() {
+        if activeProviderID == .zalo && selectedFolder == .hidden {
+            session.remoteSearchResults = []
+            session.isSearchingRemote = false
+            return
+        }
         session.triggerRemoteSearch()
     }
 }

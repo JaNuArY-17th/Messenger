@@ -49,7 +49,10 @@ extension ZaloStore {
         do { directory = slot.id == "default" ? nil : try accountDirectory(slot.id) }
         catch { return }
         let monitor = BackendProcess(provider: .zalo, supportDirectory: directory,
-                                     environmentOverrides: ["MESSENGER_ZALO_MONITOR": "1"])
+                                     environmentOverrides: [
+                                         "MESSENGER_ZALO_MONITOR": "1",
+                                         "MESSENGER_ZALO_EXPECTED_ACCOUNT": expectedAccount
+                                     ])
         accountMonitorProcess = monitor
         let count = await readInactiveUnread(monitor, expectedAccount: expectedAccount)
         await monitor.stopAndWait()

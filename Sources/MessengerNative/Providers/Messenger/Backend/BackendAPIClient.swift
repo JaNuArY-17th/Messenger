@@ -3,11 +3,13 @@ import Foundation
 struct BackendAPIClient: Sendable {
     let socketPath: String
     let accountID: String?
+    let dataDirectory: URL?
 
     @MainActor
-    init(socketPath: String, accountID: String? = nil) {
+    init(socketPath: String, accountID: String? = nil, dataDirectory: URL? = nil) {
         self.socketPath = socketPath
         self.accountID = accountID ?? BackendProcess.shared.activeAccountID
+        self.dataDirectory = dataDirectory ?? BackendProcess.dataDirectoriesBySocket[socketPath]
     }
 
     @MainActor

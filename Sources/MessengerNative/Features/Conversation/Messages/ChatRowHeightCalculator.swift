@@ -136,6 +136,13 @@ final class ChatRowHeightCache {
                 }
             case "audio":
                 total += 56
+            case "file":
+                if config.isZaloReactionStyle {
+                    let hasPreview = !(att.previewURL ?? "").isEmpty
+                    total += (hasPreview ? 210 : 88)
+                } else {
+                    total += 54
+                }
             case "zalo_contact":
                 let hasUserID = !att.id.isEmpty || !(att.previewDescription ?? "").isEmpty
                 total += hasUserID ? 112 : 78

@@ -54,6 +54,13 @@ struct NewChatSheet: View {
                     .keyboardShortcut(.cancelAction)
                 }
 
+                if store.activeProviderID == .zalo, let zalo = store.zaloAdapter, zalo.connectedStores.count > 1 {
+                    ZaloAccountSelector(title: "Tài khoản gửi", allTitle: nil, options: zalo.connectedAccountOptions,
+                                        selection: Binding(get: { zalo.store.account }, set: {
+                                            if let account = $0 { store.selectNewChatZaloAccount(account) }
+                                        }), accent: accent)
+                }
+
                 HStack(spacing: 9) {
                     SolarIcon(name: .magnifier, size: 13)
                         .foregroundStyle(.secondary)

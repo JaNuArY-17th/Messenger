@@ -23,5 +23,8 @@ extension WorkspaceStore {
     func forceSync() { session.forceSync() }
     func openRestoreMessagesSheet() { session.openRestoreMessagesSheet() }
     func promptReauthentication() { session.promptReauthentication() }
-    func signOut() { session.signOut() }
+    func signOut() {
+        session.signOut()
+        if activeProviderID == .zalo { zaloAdapter?.selectConnectedAccountIfNeeded() }
+    }
 }

@@ -8,9 +8,25 @@ extension ZaloStore {
         return ZaloAPI(path: path, account: account)
     }
     func start() async {
+        guard account == nil || !process.isRunning || authState != .ready else { return }
+        guard !isStartingBackend else { return }
+        isStartingBackend = true
+        defer { isStartingBackend = false }
+        let previousAccount = account
         if accountSlots.isEmpty { restoreAccountSlots() }
+        selectedAccountSlot = fixedAccountSlot
         do {
-            try await process.start()
+            if !process.isRunning {
+                let directory = fixedAccountSlot == "default" ? nil : try accountDirectory(fixedAccountSlot)
+                let expectedAccount = accountSlots.first(where: { $0.id == fixedAccountSlot })?.accountID
+                var environment = [String: String]()
+                if let expectedAccount, !expectedAccount.isEmpty { environment["MESSENGER_ZALO_EXPECTED_ACCOUNT"] = expectedAccount }
+                let otherAccounts = accountSlots.filter { $0.id != fixedAccountSlot }.compactMap(\.accountID)
+                if !otherAccounts.isEmpty { environment["MESSENGER_ZALO_EXCLUDED_ACCOUNTS"] = otherAccounts.joined(separator: ",") }
+                process = BackendProcess(provider: .zalo, supportDirectory: directory, environmentOverrides: environment)
+                try await process.start()
+            }
+            if Task.isCancelled { await process.stopAndWait(); return }
             guard let api else { throw BackendAPIError.notReady }
             var ready = false
             for _ in 0..<100 {
@@ -45,6 +61,11 @@ extension ZaloStore {
                     errorMessage: restoreError.localizedDescription
                 ))
             } else {
+                if previousAccount != nil {
+                    account = nil
+                    profile = nil
+                    recoveryState = .expired
+                }
                 authState = .needsAuth(AuthPromptInfo(stage: "zalo", title: "Sign in to Zalo", message: ""))
             }
         } catch {
@@ -53,9 +74,23 @@ extension ZaloStore {
         }
     }
     func activate(_ login: ZaloLogin) async {
+        let savedSlots = UserDefaults.standard.data(forKey: "zalo.accountSlots.v1")
+            .flatMap { try? JSONDecoder().decode([ZaloAccountSlot].self, from: $0) } ?? accountSlots
+        if savedSlots.contains(where: { $0.id != selectedAccountSlot && $0.accountID == login.userID }) {
+            await process.stopAndWait()
+            account = nil
+            authState = .needsAuth(AuthPromptInfo(stage: "zalo", title: "Account already connected",
+                message: "This Zalo account is already connected in another slot."))
+            return
+        }
         account = login.userID
         recordAccountSlot(name: login.name, avatarURL: login.avatarURL)
-        if let api { ZaloMediaLoader.shared.register(login.avatarURL, client: api.client) }
+        if let api {
+            let avatar = login.avatarURL.isEmpty
+                ? accountSlots.first(where: { $0.id == fixedAccountSlot })?.avatarURL ?? ""
+                : login.avatarURL
+            ZaloMediaLoader.shared.register(avatar, client: api.client)
+        }
         profile = MessagingProfile(name: login.name, avatarURL: login.avatarURL.isEmpty ? nil : login.avatarURL)
         authState = .ready
         recoveryState = .syncing
@@ -64,7 +99,6 @@ extension ZaloStore {
         await refreshInbox()
         await refreshOutbox()
         startEvents()
-        startAccountMonitoring()
         Task { await rescheduleLocalReminders() }
         if let api { zaloCalls.startListening(api: api, account: login.userID) }
     }
@@ -99,10 +133,11 @@ extension ZaloStore {
             threads = visibleZaloThreads + (hiddenThreadsUnlocked ? hiddenZaloThreads : []) + unsent
             groupIDs = Set(rows.filter(\.isGroup).map(\.id))
             pinnedThreadIDs = rows.filter(\.pinned).map(\.id)
-            unreadTotalCount = threads.filter(\.isUnread).count
+            unreadTotalCount = visibleZaloThreads.filter(\.isUnread).count
             if notify {
                 for thread in ZaloNotificationCandidates.newMessages(previous: previousVisible, current: visibleZaloThreads) {
-                    NotificationManager.shared.notifyZaloMessage(thread, account: account)
+                    NotificationManager.shared.notifyZaloMessage(thread, account: account,
+                        accountName: profile?.name ?? "Zalo")
                 }
             }
             return true
@@ -127,6 +162,7 @@ extension ZaloStore {
         guard hiddenThreadsUnlocked else { return }
         hiddenThreadsUnlocked = false
         let hiddenIDs = Set(hiddenZaloThreads.map(\.id))
+        if selectedFolder == .hidden { selectedFolder = .chats }
         if let selectedThreadID, hiddenIDs.contains(selectedThreadID) {
             self.selectedThreadID = nil
             currentDraft = ""
@@ -156,9 +192,20 @@ extension ZaloStore {
         let current = generation
         eventTask = Task { [weak self] in
             var last: Int64?
+            var backoff = RetryBackoff()
             while !Task.isCancelled {
-                guard let self, self.generation == current, let api = self.api else { return }
+                guard let self, self.generation == current else { return }
+                if !self.process.isRunning || self.authState != .ready {
+                    self.recoveryState = .reconnecting
+                    do { try await Task.sleep(for: .seconds(backoff.nextDelay())) } catch { return }
+                    guard self.generation == current, self.account != nil else { return }
+                    await self.start()
+                    guard self.generation == current, self.account != nil else { return }
+                    continue
+                }
+                guard let api = self.api else { return }
                 if let status = try? await api.connectionStatus() {
+                    backoff.reset()
                     self.phoneSyncStatus = status.phoneSync
                     if status.state == "online" {
                         if status.syncState == "ready" {
@@ -715,6 +762,9 @@ extension ZaloStore {
         generation = UUID(); eventTask?.cancel(); searchTask?.cancel(); remoteSearchTask?.cancel(); process.stop()
     }
     func signOut() {
+        signOut(logoutBackend: true, wipeLocalData: false)
+    }
+    func signOut(logoutBackend: Bool, wipeLocalData: Bool = false) {
         if let account { NotificationManager.shared.removeZaloReminders(account: account) }
         cancelAccountMonitoring()
         inactiveUnreadCounts = [:]
@@ -724,8 +774,9 @@ extension ZaloStore {
         generation = UUID(); eventTask?.cancel(); searchTask?.cancel(); remoteSearchTask?.cancel()
         typingExpiryTask?.cancel()
         hiddenThreadsUnlocked = false; hiddenZaloThreads = []; visibleZaloThreads = []
-        ZaloMediaLoader.shared.clear()
+        if let oldAPI { ZaloMediaLoader.shared.clear(client: oldAPI.client) }
         phoneSyncStatus = nil; phoneSyncError = nil; phoneSyncBusy = false
+        needsPostLoginImportPrompt = false; backupImport.reset()
         account = nil; profile = nil; draftThreads = []; threads = []; messageCache = [:]; groupIDs = []
         groupingByThread = [:]; groupingRevisionByThread = [:]; groupingGenerationByThread = [:]; olderHistoryRequestID = nil
         selectedThreadID = nil; currentDraft = ""; replyingToMessage = nil; drafts = [:]; uncertainSends = []
@@ -734,7 +785,11 @@ extension ZaloStore {
         historyExhausted = []; historyLoadNeedsRetry = false
         unreadTotalCount = 0; showThreadInfo = false
         authState = .needsAuth(AuthPromptInfo(stage: "zalo", title: "Sign in to Zalo", message: ""))
-        logoutTask = Task { if let oldAPI { await oldAPI.logout() } }
+        if logoutBackend {
+            logoutTask = Task { if let oldAPI { try? await oldAPI.logout(wipeLocalData: wipeLocalData) } }
+        } else {
+            logoutTask = nil
+        }
     }
     func confirmUncertainSendWasDelivered(_ item: UncertainSend) { resolveSend(item, delivered: true) }
     func resolveUncertainSendAsNotSent(_ item: UncertainSend) { resolveSend(item, delivered: false) }
@@ -761,7 +816,53 @@ extension ZaloStore {
     }
     func readHistory() {}
     func setUnreadFilter(_ enabled: Bool) { showUnreadOnly = enabled }
-    func switchFolder(_ folder: InboxFolder) { if folder == .chats { selectedFolder = folder } }
+    func switchFolder(_ folder: InboxFolder) {
+        if folder == .chats || folder == .contacts || (folder == .hidden && hiddenThreadsUnlocked) {
+            selectedFolder = folder
+        }
+    }
+
+    func openDirectThread(userID: String, title: String, avatarURL: String?) {
+        let clean = userID.hasPrefix("u-") ? String(userID.dropFirst(2)) : userID
+        guard !clean.isEmpty else { return }
+        let id = "u-" + clean
+        let thread = threads.first { $0.id == id } ?? Conversation(
+            id: id,
+            href: "",
+            title: title,
+            snippet: "",
+            timestampText: "",
+            avatarURL: (avatarURL?.isEmpty == false) ? avatarURL : nil
+        )
+        if !threads.contains(where: { $0.id == id }) {
+            draftThreads.insert(id)
+            threads.insert(thread, at: 0)
+        }
+        selectedFolder = .chats
+        selectThread(thread)
+    }
+
+    func openGroupThread(groupID: String, title: String, avatarURL: String?, memberCount: Int, members: [ConversationAvatarMember]? = nil) {
+        let clean = groupID.hasPrefix("g-") ? String(groupID.dropFirst(2)) : groupID
+        guard !clean.isEmpty else { return }
+        let id = "g-" + clean
+        let thread = threads.first { $0.id == id } ?? Conversation(
+            id: id,
+            href: "",
+            title: title,
+            snippet: "",
+            timestampText: "",
+            avatarURL: (avatarURL?.isEmpty == false) ? avatarURL : nil,
+            avatarMembers: members,
+            memberCount: memberCount > 0 ? memberCount : nil
+        )
+        if !threads.contains(where: { $0.id == id }) {
+            draftThreads.insert(id)
+            threads.insert(thread, at: 0)
+        }
+        selectedFolder = .chats
+        selectThread(thread)
+    }
     func loadMoreNativeThreads() {}
     func performSidebarAction(_ action: SidebarAction, threadID: String) {
         guard let api else { return }

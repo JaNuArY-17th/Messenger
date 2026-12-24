@@ -4,6 +4,14 @@ import XCTest
 @testable import MessengerNative
 
 final class NativeInboxTableViewTests: XCTestCase {
+    func testAccountBadgeIsLargerAndAtLowerLeft() {
+        let avatar = CGRect(x: 20, y: 10, width: 44, height: 44)
+        let badge = InboxAvatarBadgeLayout.accountFrame(in: avatar)
+        XCTAssertEqual(badge.width, 44 * InboxAvatarBadgeLayout.platformScale * 1.2, accuracy: 0.001)
+        XCTAssertEqual(badge.midX, avatar.minX + 44 * 0.20, accuracy: 0.001)
+        XCTAssertEqual(badge.midY, avatar.minY + 44 * 0.80, accuracy: 0.001)
+    }
+
     @MainActor
     func testFastInboxRowCellViewConfiguresAndLayoutsWithoutHosting() {
         let cell = FastInboxRowCellView(identifier: NSUserInterfaceItemIdentifier("inbox"))

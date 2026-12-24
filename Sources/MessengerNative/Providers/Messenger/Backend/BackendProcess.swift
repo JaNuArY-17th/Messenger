@@ -6,6 +6,7 @@ import CryptoKit
 @MainActor
 final class BackendProcess {
     static let shared = BackendProcess()
+    private(set) static var dataDirectoriesBySocket: [String: URL] = [:]
     private static let logger = Logger(subsystem: "com.local.messengernative", category: "Backend")
     private var process: Process?
     private var inputPipe: Pipe?
@@ -27,7 +28,8 @@ final class BackendProcess {
         let digest = SHA256.hash(data: Data(identity.utf8)).prefix(12)
             .map { String(format: "%02x", $0) }.joined()
         return FileManager.default.temporaryDirectory
-            .appendingPathComponent("mn-\(digest).sock", isDirectory: false)
+            .appendingPathComponent("mn-ipc", isDirectory: true)
+            .appendingPathComponent("s-\(digest).sock", isDirectory: false)
     }
 
     func setActiveAccountID(_ accountID: String?) {
@@ -88,6 +90,17 @@ final class BackendProcess {
         let stagingURL = supportDirectory.appendingPathComponent("Staging", isDirectory: true)
         try FileManager.default.createDirectory(at: stagingURL, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let socketURL = Self.socketURL(for: supportDirectory, provider: provider)
+        guard socketURL.path.utf8.count < MemoryLayout.size(ofValue: sockaddr_un().sun_path) else {
+            throw BackendTransportError.invalidSocketPath
+        }
+        let socketDirectory = socketURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: socketDirectory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        guard (try socketDirectory.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true else {
+            throw BackendTransportError.invalidSocketPath
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: socketDirectory.path)
+        Self.dataDirectoriesBySocket[socketURL.path] = supportDirectory
         let databaseURL = supportDirectory.appendingPathComponent("messenger.sqlite")
         socketPath = socketURL.path
         stagingDirectory = stagingURL

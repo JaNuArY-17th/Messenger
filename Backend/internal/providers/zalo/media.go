@@ -193,8 +193,8 @@ func (s *state) repairStoredMedia(ctx context.Context, account string) {
 }
 
 func fileAttachment(id string, c model.Content) attachment {
-	raw, _ := attachmentURLs(c, true)
-	f := attachment{ID: id, Kind: "file", URL: raw}
+	raw, preview := attachmentURLs(c, true)
+	f := attachment{ID: id, Kind: "file", URL: raw, PreviewURL: preview}
 	data := map[string]any(c.Other)
 	if c.String != nil {
 		_ = json.Unmarshal([]byte(*c.String), &data)

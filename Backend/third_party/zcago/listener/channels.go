@@ -53,8 +53,14 @@ type SyncEvent struct {
 	Data   json.RawMessage
 }
 
+type VoIPEvent struct {
+	Action string
+	Data   json.RawMessage
+}
+
 type channels struct {
 	SyncEvent         chan SyncEvent
+	VoIPEvent         chan VoIPEvent
 	Connected         chan struct{}
 	Disconnected      chan websocketx.CloseInfo
 	Closed            chan websocketx.CloseInfo
@@ -74,6 +80,7 @@ type channels struct {
 }
 
 func (ln *listener) SyncEvents() <-chan SyncEvent { return ln.ch.SyncEvent }
+func (ln *listener) VoIPEvents() <-chan VoIPEvent { return ln.ch.VoIPEvent }
 
 func (ln *listener) Connected() <-chan struct{}                { return ln.ch.Connected }
 func (ln *listener) Disconnected() <-chan websocketx.CloseInfo { return ln.ch.Disconnected }

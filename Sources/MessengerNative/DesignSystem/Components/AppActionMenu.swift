@@ -13,6 +13,17 @@ extension Color {
     }
 }
 
+struct AppMenuAvatar {
+    let url: String?
+    let name: String
+}
+
+struct AppMenuTrailingAction {
+    let title: String
+    let icon: SolarIconName
+    let action: () -> Void
+}
+
 struct AppMenuAction: Identifiable {
     let id = UUID()
     let title: String
@@ -23,6 +34,8 @@ struct AppMenuAction: Identifiable {
     var isSelected = false
     var showsCheckmark = false
     var children: [AppMenuAction] = []
+    var avatar: AppMenuAvatar? = nil
+    var trailingAction: AppMenuTrailingAction? = nil
     var action: () -> Void = {}
 }
 
@@ -35,14 +48,16 @@ final class AppActionMenuController {
         var actions: [AppMenuAction]
         var ownerMessageID: String? = nil
         var width: CGFloat = 184
+        var title: String? = nil
+        var anchorBottom = false
         var submenuActionID: UUID? = nil
         var submenuActions: [AppMenuAction]? = nil
         var submenuTopGlobal: CGFloat? = nil
     }
 
-    func show(at point: CGPoint, actions: [AppMenuAction], ownerMessageID: String? = nil, width: CGFloat = 184) {
+    func show(at point: CGPoint, actions: [AppMenuAction], ownerMessageID: String? = nil, width: CGFloat = 184, title: String? = nil, anchorBottom: Bool = false) {
         guard !actions.isEmpty else { return }
-        presentation = Presentation(point: point, actions: actions, ownerMessageID: ownerMessageID, width: width)
+        presentation = Presentation(point: point, actions: actions, ownerMessageID: ownerMessageID, width: width, title: title, anchorBottom: anchorBottom)
     }
 
     func showSubmenu(for action: AppMenuAction, topGlobal: CGFloat) {
@@ -69,9 +84,13 @@ struct AppActionMenuLayer: View {
             if let presentation = controller.presentation {
                 let frame = geometry.frame(in: .global)
                 let width = min(presentation.width, max(100, geometry.size.width - 12))
-                let height = panelHeight(for: presentation.actions, available: geometry.size.height - 12)
+                let availableHeight = presentation.anchorBottom
+                    ? max(0, min(geometry.size.height - 12, presentation.point.y - frame.minY - 6))
+                    : max(0, geometry.size.height - 12)
+                let height = min(availableHeight, panelHeight(for: presentation.actions, available: availableHeight) + (presentation.title == nil ? 0 : 29))
                 let x = min(max(presentation.point.x - frame.minX, 6), max(6, geometry.size.width - width - 6))
-                let y = min(max(presentation.point.y - frame.minY, 6), max(6, geometry.size.height - height - 6))
+                let requestedY = presentation.point.y - frame.minY - (presentation.anchorBottom ? height : 0)
+                let y = min(max(requestedY, 6), max(6, geometry.size.height - height - 6))
                 let submenu = presentation.submenuActions
                 let childWidth = min(width, max(100, geometry.size.width - 18 - width - panelGap))
                 let childHeight = submenu.map { panelHeight(for: $0, available: geometry.size.height - 12) } ?? 0
@@ -96,7 +115,7 @@ struct AppActionMenuLayer: View {
                     .offset(x: backdropX, y: backdropY)
                     .allowsHitTesting(false)
 
-                    menuPanel(actions: presentation.actions, width: width, height: height, submenuActionID: presentation.submenuActionID)
+                    menuPanel(actions: presentation.actions, width: width, height: height, submenuActionID: presentation.submenuActionID, title: presentation.title)
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { menuGlobalFrames["root"] = $0 }
                         .offset(x: x, y: y)
 
@@ -118,9 +137,18 @@ struct AppActionMenuLayer: View {
         return max(0, min(available, CGFloat(rows) * 32 + CGFloat(max(0, rows - 1)) * 3 + 12 + CGFloat(sections) * 12))
     }
 
-    private func menuPanel(actions: [AppMenuAction], width: CGFloat, height: CGFloat, submenuActionID: UUID?) -> some View {
+    private func menuPanel(actions: [AppMenuAction], width: CGFloat, height: CGFloat, submenuActionID: UUID?, title: String? = nil) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 3) {
+                if let title {
+                    Text(title)
+                        .font(.googleSans(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .frame(height: 26, alignment: .leading)
+                        .accessibilityAddTraits(.isHeader)
+                }
                 ForEach(actions) { item in
                     if item.startsSection {
                         Rectangle().fill(Color.primary.opacity(0.13))
@@ -128,6 +156,7 @@ struct AppActionMenuLayer: View {
                             .padding(.horizontal, 8)
                             .frame(height: 9)
                     }
+                    HStack(spacing: 2) {
                     Button {
                         if !item.children.isEmpty {
                             let top = rowGlobalFrames[item.id]?.minY ?? controller.presentation?.point.y ?? 6
@@ -138,12 +167,17 @@ struct AppActionMenuLayer: View {
                         }
                     } label: {
                         HStack(spacing: 9) {
-                            SolarIcon(name: item.icon, size: 15)
-                                .foregroundStyle(item.iconColor ?? (item.destructive ? Color.red : Color.primary))
-                                .frame(width: 17)
+                            if let avatar = item.avatar {
+                                CachedAvatarView(urlString: avatar.url, title: avatar.name, size: 22)
+                                    .frame(width: 22)
+                            } else {
+                                SolarIcon(name: item.icon, size: 15)
+                                    .foregroundStyle(item.iconColor ?? (item.destructive ? Color.red : Color.primary))
+                                    .frame(width: 17)
+                            }
                             Text(item.title).lineLimit(1)
                             Spacer(minLength: 0)
-                            if item.showsCheckmark {
+                            if item.showsCheckmark && item.trailingAction == nil {
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(Color.accentColor)
@@ -156,11 +190,30 @@ struct AppActionMenuLayer: View {
                         .foregroundStyle(item.destructive ? Color.red : Color.primary)
                         .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
                     }
-                    .buttonStyle(AppMenuRowStyle(isSelected: item.isSelected || submenuActionID == item.id))
+                    .buttonStyle(AppMenuRowStyle(isSelected: item.isSelected || submenuActionID == item.id,
+                                                 drawsBackground: item.trailingAction == nil))
                     .accessibilityAddTraits(item.isSelected ? .isSelected : [])
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
                         if rowGlobalFrames[item.id] != frame { rowGlobalFrames[item.id] = frame }
                     }
+                    if let trailing = item.trailingAction {
+                        Button {
+                            controller.dismiss()
+                            trailing.action()
+                        } label: {
+                            SolarIcon(name: trailing.icon, size: 15)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 28, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, 4)
+                        .help(trailing.title)
+                        .accessibilityLabel(trailing.title)
+                    }
+                    }
+                    .modifier(AppMenuCombinedRowBackground(enabled: item.trailingAction != nil,
+                                                           isSelected: item.isSelected || submenuActionID == item.id))
                 }
             }
             .padding(6)
@@ -243,6 +296,7 @@ private struct AppActionMenuPanelsShape: Shape {
 
 private struct AppMenuRowStyle: ButtonStyle {
     var isSelected = false
+    var drawsBackground = true
     @State private var hovering = false
     @Environment(\.colorScheme) private var colorScheme
 
@@ -251,11 +305,31 @@ private struct AppMenuRowStyle: ButtonStyle {
             .font(.googleSans(size: 13, weight: .medium))
             .padding(.horizontal, 8)
             .background {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.primary.opacity(configuration.isPressed ? 0.20 : isSelected ? (colorScheme == .dark ? 0.17 : 0.12) : hovering ? 0.09 : 0))
+                if drawsBackground {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.primary.opacity(configuration.isPressed ? 0.20 : isSelected ? (colorScheme == .dark ? 0.17 : 0.12) : hovering ? 0.09 : 0))
+                }
             }
             .contentShape(Rectangle())
             .onHover { hovering = $0 }
+    }
+}
+
+private struct AppMenuCombinedRowBackground: ViewModifier {
+    let enabled: Bool
+    let isSelected: Bool
+    @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if enabled {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.primary.opacity(isSelected ? (colorScheme == .dark ? 0.17 : 0.12) : hovering ? 0.09 : 0))
+                }
+            }
+            .onHover { if enabled { hovering = $0 } }
     }
 }
 

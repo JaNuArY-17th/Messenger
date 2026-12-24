@@ -29,6 +29,12 @@ struct WorkspaceConversation: Identifiable, Hashable, Sendable {
     let conversation: Conversation
 }
 
+struct ZaloAccountAvatar: Equatable {
+    let account: MessagingAccountID
+    let name: String
+    let url: String?
+}
+
 enum WorkspaceRoute: Hashable, Sendable {
     case unified
     case provider(MessagingProviderID)
@@ -54,11 +60,15 @@ struct WorkspaceInbox {
         _ conversations: [WorkspaceConversation],
         query: String = "",
         unreadOnly: Bool = false,
-        pinnedStorageKeys: [String] = []
+        pinnedStorageKeys: [String] = [],
+        zaloAccountID: String? = nil,
+        zaloAccountIDs: Set<String> = []
     ) -> [WorkspaceConversation] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let filtered = conversations.filter {
             (!unreadOnly || $0.conversation.isUnread) &&
+            ($0.id.account.provider != .zalo || zaloAccountID == nil || $0.id.account.value == zaloAccountID) &&
+            ($0.id.account.provider != .zalo || zaloAccountIDs.isEmpty || zaloAccountIDs.contains($0.id.account.value)) &&
             (query.isEmpty || $0.conversation.title.localizedCaseInsensitiveContains(query) ||
              $0.conversation.snippet.localizedCaseInsensitiveContains(query))
         }

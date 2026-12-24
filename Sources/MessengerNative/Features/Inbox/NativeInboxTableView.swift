@@ -4,6 +4,7 @@ import SwiftUI
 struct InboxRowModel: Equatable {
     let stableID: String
     let thread: Conversation
+    var accountAvatar: ZaloAccountAvatar? = nil
     let isSelected: Bool
     let accentColor: Color
     let selectionColor: Color
@@ -25,6 +26,20 @@ struct InboxRowModel: Equatable {
 struct InboxCategoryBadge: Equatable {
     let name: String
     let color: String
+}
+
+enum InboxAvatarBadgeLayout {
+    static let platformScale: CGFloat = 0.576
+    static let accountScale = platformScale * 1.2
+
+    static func accountCenterY(showsProvider: Bool) -> CGFloat { showsProvider ? 0.80 : 0.74 }
+
+    static func accountFrame(in avatar: CGRect, showsProvider: Bool = true) -> CGRect {
+        let size = avatar.width * accountScale
+        return CGRect(x: avatar.minX + avatar.width * 0.20 - size / 2,
+                      y: avatar.minY + avatar.height * accountCenterY(showsProvider: showsProvider) - size / 2,
+                      width: size, height: size)
+    }
 }
 
 private extension NSColor {
@@ -97,6 +112,32 @@ private enum ProviderBadgeImageCache {
     private static var badgeCache: [String: NSImage] = [:]
     private static var maskCache: [String: CGImage] = [:]
 
+    static func accountMask(avatarSize: CGFloat, showsProvider: Bool) -> CGImage? {
+        let key = "account:\(Int(avatarSize.rounded())):\(showsProvider)"
+        if let cached = maskCache[key] { return cached }
+        let accountSize = avatarSize * InboxAvatarBadgeLayout.accountScale + 2
+        let providerSize = avatarSize * InboxAvatarBadgeLayout.platformScale + 2
+        let view = Rectangle().fill(Color.black)
+            .frame(width: avatarSize, height: avatarSize)
+            .overlay {
+                ZStack {
+                    Circle().frame(width: accountSize, height: accountSize)
+                        .offset(x: -avatarSize * 0.30,
+                                y: avatarSize * (InboxAvatarBadgeLayout.accountCenterY(showsProvider: showsProvider) - 0.5))
+                    if showsProvider {
+                        Circle().frame(width: providerSize, height: providerSize)
+                            .offset(x: -avatarSize * 0.30, y: -avatarSize * 0.30)
+                    }
+                }.blendMode(.destinationOut)
+            }
+            .compositingGroup()
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
+        guard let image = renderer.cgImage else { return nil }
+        maskCache[key] = image
+        return image
+    }
+
     static func badgeImage(for provider: MessagingProviderID, size: CGFloat) -> NSImage? {
         let scale = NSScreen.main?.backingScaleFactor ?? 2.0
         let key = "\(provider.rawValue)@\(Int((size * scale).rounded()))"
@@ -162,6 +203,7 @@ final class FastInboxRowCellView: NSTableCellView {
     private let primaryAvatarView = NSImageView()
     private let groupAvatarViews: [NSImageView] = (0..<4).map { _ in NSImageView() }
     private let unreadRingLayer = CAShapeLayer()
+    private let accountBadgeView = NSImageView()
     private let providerBadgeView = NSImageView()
 
     private let titleLabel = NSTextField(labelWithString: "")
@@ -183,6 +225,9 @@ final class FastInboxRowCellView: NSTableCellView {
     private var isHovered = false
     private var avatarTasks: [Task<Void, Never>] = []
     private var loadedAvatarURLs: [String] = []
+    private var accountAvatarTask: Task<Void, Never>?
+    private var loadedAccountAvatar: ZaloAccountAvatar?
+    private var loadedAccountAvatarSize: CGFloat = 0
 
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
@@ -224,6 +269,14 @@ final class FastInboxRowCellView: NSTableCellView {
         unreadRingLayer.fillColor = NSColor.clear.cgColor
         unreadRingLayer.lineWidth = 1.5
         avatarContainer.layer?.addSublayer(unreadRingLayer)
+
+        accountBadgeView.wantsLayer = true
+        accountBadgeView.imageScaling = .scaleProportionallyUpOrDown
+        accountBadgeView.layer?.masksToBounds = true
+        accountBadgeView.layer?.borderWidth = 1
+        accountBadgeView.layer?.borderColor = NSColor.windowBackgroundColor.cgColor
+        accountBadgeView.isHidden = true
+        addSubview(accountBadgeView)
 
         providerBadgeView.wantsLayer = true
         providerBadgeView.imageScaling = .scaleProportionallyUpOrDown
@@ -285,6 +338,10 @@ final class FastInboxRowCellView: NSTableCellView {
     override func prepareForReuse() {
         super.prepareForReuse()
         cancelAvatarTasks()
+        accountAvatarTask?.cancel()
+        accountAvatarTask = nil
+        loadedAccountAvatar = nil
+        loadedAccountAvatarSize = 0
         isHovered = false
         hoverMenuButton.isHidden = true
         hoverOverlayLayer.isHidden = true
@@ -386,11 +443,20 @@ final class FastInboxRowCellView: NSTableCellView {
             selectionCheckView.isHidden = true
         }
 
+        let avatarSize: CGFloat = model.isCompact ? 36 : 44
+        configureAccountBadge(model.accountAvatar, avatarSize: avatarSize, isDark: isDark)
+        if model.accountAvatar != nil {
+            avatarMaskLayer.contents = ProviderBadgeImageCache.accountMask(avatarSize: avatarSize, showsProvider: model.provider != nil)
+            avatarMaskLayer.contentsGravity = .resize
+            avatarContainer.layer?.mask = avatarMaskLayer
+        }
         if let provider = model.provider {
             providerBadgeView.isHidden = false
             let size: CGFloat = model.isCompact ? 36 : 44
-            providerBadgeView.image = ProviderBadgeImageCache.badgeImage(for: provider, size: size * 0.576)
-            if let maskCG = ProviderBadgeImageCache.cutoutMaskImage(for: provider, avatarSize: size, gap: 1) {
+            providerBadgeView.image = ProviderBadgeImageCache.badgeImage(for: provider, size: size * InboxAvatarBadgeLayout.platformScale)
+            if model.accountAvatar != nil {
+                // The account mask already includes the platform badge cutout.
+            } else if let maskCG = ProviderBadgeImageCache.cutoutMaskImage(for: provider, avatarSize: size, gap: 1) {
                 avatarMaskLayer.contents = maskCG
                 avatarMaskLayer.contentsGravity = .resize
                 avatarContainer.layer?.mask = avatarMaskLayer
@@ -410,13 +476,56 @@ final class FastInboxRowCellView: NSTableCellView {
             providerGradientLayer.locations = [0, 0.25, 0.52, 0.78, 1]
         } else {
             providerBadgeView.isHidden = true
-            avatarContainer.layer?.mask = nil
+            if model.accountAvatar == nil { avatarContainer.layer?.mask = nil }
             providerGradientLayer.isHidden = true
         }
 
         updateBackgroundAndHoverLayers(model: model, config: config)
         configureAvatars(thread: thread, isCompact: model.isCompact, isDark: isDark)
         needsLayout = true
+    }
+
+    private func configureAccountBadge(_ account: ZaloAccountAvatar?, avatarSize: CGFloat, isDark: Bool) {
+        accountBadgeView.isHidden = account == nil
+        guard let account else {
+            accountAvatarTask?.cancel()
+            accountAvatarTask = nil
+            loadedAccountAvatar = nil
+            accountBadgeView.image = nil
+            return
+        }
+        guard loadedAccountAvatar != account || loadedAccountAvatarSize != avatarSize else { return }
+        accountAvatarTask?.cancel()
+        loadedAccountAvatar = account
+        loadedAccountAvatarSize = avatarSize
+        accountBadgeView.setAccessibilityLabel(account.name)
+        accountBadgeView.toolTip = account.name
+        let size = avatarSize * InboxAvatarBadgeLayout.accountScale
+        let pixels = size * 2
+        accountBadgeView.layer?.cornerRadius = size / 2
+        if let url = account.url, !url.isEmpty,
+           let image = NativeMediaCache.shared.cachedImage(for: url, maxPixelSize: pixels) {
+            accountBadgeView.image = squareAvatar(image, size: size)
+            return
+        }
+        accountBadgeView.image = fallbackInitialsImage(title: account.name, size: size, isDark: isDark)
+        guard let url = account.url, !url.isEmpty else { return }
+        accountAvatarTask = Task { @MainActor [weak self] in
+            let image = await NativeMediaCache.shared.loadImage(from: url, maxPixelSize: pixels)
+            guard !Task.isCancelled, let self, self.loadedAccountAvatar == account, let image else { return }
+            self.accountBadgeView.image = self.squareAvatar(image, size: size)
+        }
+    }
+
+    private func squareAvatar(_ image: NSImage, size: CGFloat) -> NSImage {
+        let side = min(image.size.width, image.size.height)
+        guard side > 0 else { return image }
+        let crop = CGRect(x: (image.size.width - side) / 2, y: (image.size.height - side) / 2,
+                          width: side, height: side)
+        return NSImage(size: CGSize(width: size, height: size), flipped: false) { rect in
+            image.draw(in: rect, from: crop, operation: .sourceOver, fraction: 1)
+            return true
+        }
     }
 
     func setHovered(_ hovered: Bool) {
@@ -637,8 +746,13 @@ final class FastInboxRowCellView: NSTableCellView {
             }
         }
 
+        if !accountBadgeView.isHidden {
+            accountBadgeView.frame = InboxAvatarBadgeLayout.accountFrame(
+                in: CGRect(x: avatarX, y: avatarY, width: avatarSize, height: avatarSize),
+                showsProvider: !providerBadgeView.isHidden)
+        }
         if !providerBadgeView.isHidden {
-            let markSize = avatarSize * 0.576
+            let markSize = avatarSize * InboxAvatarBadgeLayout.platformScale
             let centerX = avatarX + avatarSize * 0.5 - avatarSize * 0.30
             let centerY = avatarY + avatarSize * 0.5 - avatarSize * 0.30
             providerBadgeView.frame = CGRect(

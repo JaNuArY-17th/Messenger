@@ -1,7 +1,10 @@
 @preconcurrency import AVFoundation
 import AppKit
+import OSLog
 import Observation
 import SwiftUI
+
+private let zaloCallLogger = Logger(subsystem: "MessengerNative", category: "ZaloCalls")
 
 @MainActor @Observable
 final class ZaloCallController {
@@ -62,6 +65,7 @@ final class ZaloCallController {
                     for event in batch.events { self.handle(event) }
                 } catch {
                     guard !Task.isCancelled else { return }
+                    zaloCallLogger.error("callControls poll error: \(error.localizedDescription, privacy: .public)")
                     try? await Task.sleep(for: .seconds(5))
                 }
                 try? await Task.sleep(for: .milliseconds(400))
@@ -111,6 +115,7 @@ final class ZaloCallController {
                 }
                 guard (response["status"]?.int ?? 0) == 0 else { throw ZaloCallAudioError.unavailable }
                 callID = response["id"]?.text ?? String(requested)
+                zaloCallLogger.info("Zalo call 401 ok callID=\(self.callID, privacy: .public)")
                 sender = UInt32(truncatingIfNeeded: UInt64(response["fromId"]?.text ?? "") ?? UInt64(sender))
                 partner32 = UInt32(truncatingIfNeeded: UInt64(response["toId"]?.text ?? "") ?? UInt64(partner32))
                 session = response["sessId"]?.text ?? response["session"]?.text ?? response["callSetting"]?.object["session"]?.text ?? ""
@@ -130,6 +135,7 @@ final class ZaloCallController {
                 ])
                 guard self.generation == generation, !Task.isCancelled else { return }
                 guard (result["status"]?.int ?? 0) == 0 else { throw ZaloCallAudioError.unavailable }
+                zaloCallLogger.info("Zalo call 416 ok callID=\(self.callID, privacy: .public)")
                 phase = .ringing
                 scheduleTimeout()
             } catch {
@@ -278,6 +284,7 @@ final class ZaloCallController {
             selected = peer
         }
         if let selected, let chosenToken = tokens[address(selected)] {
+            zaloCallLogger.debug("Relay control token received for \(self.address(selected), privacy: .public)")
             audio.selectPeer(selected, token: chosenToken)
         }
         let ping = isGroup
@@ -301,10 +308,11 @@ final class ZaloCallController {
     private func handle(_ event: [String: ZaloCallValue]) {
         guard let act = event["act"]?.text else { return }
         let data = event["data"]?.object ?? [:]
-        let eventID = (data["callId"] ?? data["id"])?.text ?? ""
+        let media = ZaloCallValue.parse(data["params"]?.text).object
+        let eventID = (data["callId"] ?? data["id"] ?? data["call_id"] ?? media["callId"] ?? media["id"])?.text ?? ""
+        zaloCallLogger.debug("handle control act=\(act, privacy: .public) eventID=\(eventID, privacy: .public) callID=\(self.callID, privacy: .public)")
         if act == "request" || act == "group_request" {
             guard phase == .idle || isFailure, let api, !eventID.isEmpty else { return }
-            let media = ZaloCallValue.parse(data["params"]?.text).object
             guard data["uidTo"]?.text != nil || media["zrtc_config"] != nil,
                   let caller = (data["uidN"] ?? data["uidFrom"])?.text, UInt64(caller) != nil else { return }
             if let ts = data["ts"]?.int {
@@ -340,7 +348,10 @@ final class ZaloCallController {
             scheduleTimeout()
             return
         }
-        guard !callID.isEmpty, eventID == callID else { return }
+        guard !callID.isEmpty, eventID == callID || (act == "answer" && eventID.isEmpty && !incoming && (phase == .ringing || phase == .dialing)) else {
+            zaloCallLogger.debug("Ignoring control act=\(act, privacy: .public) eventID=\(eventID, privacy: .public) callID=\(self.callID, privacy: .public)")
+            return
+        }
         if isGroup && act == "group_answer" {
             let status = ZaloCallValue.parse(data["extraData"]?.text).object["status"]?.int ?? data["status"]?.int ?? 0
             if status == 0, let id = UInt64(data["fromId"]?.text ?? "") {
@@ -371,8 +382,9 @@ final class ZaloCallController {
             finish()
         } else if act == "answer" {
             if incoming && phase == .ringing { finish(); return }
-            guard !incoming, phase == .ringing else { return }
-            guard (data["status"]?.int ?? 0) == 0 else { finish(); return }
+            guard !incoming, phase == .ringing || phase == .dialing else { return }
+            let status = (data["status"] ?? media["status"])?.int ?? 0
+            guard status == 0 else { finish(); return }
             connectAudio()
         }
     }
@@ -422,6 +434,7 @@ final class ZaloCallController {
             do {
                 try await audio.start()
                 guard self.generation == generation, !Task.isCancelled else { audio.stop(); return }
+                zaloCallLogger.info("Zalo call audio started callID=\(self.callID, privacy: .public)")
                 connectedAt = Date()
                 phase = .connected
                 if cameraOn {
@@ -429,6 +442,7 @@ final class ZaloCallController {
                     catch { cameraOn = false }
                 }
                 if !incoming && !isGroup {
+                    zaloCallLogger.info("Sending Zalo 408 answerack callID=\(self.callID, privacy: .public)")
                     _ = try? await api.callSignal(408, payload: ["calleeId": .string(partner), "callId": idValue])
                 }
                 keepalive = Task {
@@ -445,6 +459,7 @@ final class ZaloCallController {
                 }
             } catch {
                 guard self.generation == generation else { return }
+                zaloCallLogger.error("connectAudio failed: \(error.localizedDescription, privacy: .public)")
                 await fail(error)
             }
         }

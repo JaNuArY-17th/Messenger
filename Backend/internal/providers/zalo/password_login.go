@@ -284,7 +284,9 @@ func (s *state) startPasswordLogin(w http.ResponseWriter, r *http.Request) {
 				s.qrState = "password_failed"
 				s.authFailure = "Không thể đăng nhập bằng mật khẩu. Hãy kiểm tra thông tin hoặc dùng QR."
 				var rejected passwordLoginError
-				if errors.As(loginErr, &rejected) {
+				if errors.Is(loginErr, errAccountMismatch) || errors.Is(loginErr, errAccountDuplicate) {
+					s.authFailure = loginErr.Error()
+				} else if errors.As(loginErr, &rejected) {
 					s.authFailure = fmt.Sprintf("Zalo từ chối đăng nhập (mã %d). Nếu cần CAPTCHA, hãy dùng QR.", rejected.code)
 				}
 			}

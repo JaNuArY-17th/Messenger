@@ -353,6 +353,15 @@ func (ln *listener) handleControls(ctx context.Context, body BaseWSMessage) {
 					ln.emitError(ctx, fmt.Errorf("sync event queue full"))
 				}
 			}
+		case "voip":
+			if len(content.RawData) > 0 {
+				select {
+				case ln.ch.VoIPEvent <- VoIPEvent{Action: content.Action, Data: content.RawData}:
+				case <-ctx.Done():
+				default:
+					ln.emitError(ctx, fmt.Errorf("voip event queue full"))
+				}
+			}
 		case "file_done":
 			ln.handleFileDone(ctx, content)
 		case "group":

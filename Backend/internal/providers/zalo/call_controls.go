@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"sort"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/amrakk/zcago/session"
+	"github.com/amrakk/zcago/listener"
 	"messenger-native/backend/internal/infrastructure/httpapi"
 )
 
@@ -106,8 +108,13 @@ func callControls(data map[string]json.RawMessage) []json.RawMessage {
 	_ = json.Unmarshal(data["controls"], &controls)
 	out := []json.RawMessage{}
 	for _, item := range controls {
+		rawContent := item.Content
+		var wrapped string
+		if json.Unmarshal(rawContent, &wrapped) == nil && json.Valid([]byte(wrapped)) {
+			rawContent = json.RawMessage(wrapped)
+		}
 		var content map[string]json.RawMessage
-		if json.Unmarshal(item.Content, &content) != nil {
+		if json.Unmarshal(rawContent, &content) != nil {
 			continue
 		}
 		var kind string
@@ -115,6 +122,9 @@ func callControls(data map[string]json.RawMessage) []json.RawMessage {
 		if kind != "voip" {
 			continue
 		}
+		var act string
+		_ = json.Unmarshal(content["act"], &act)
+		log.Printf("zalo call control: act=%s", act)
 		var raw string
 		if json.Unmarshal(content["data"], &raw) == nil && json.Valid([]byte(raw)) {
 			content["data"] = json.RawMessage(raw)
@@ -188,10 +198,62 @@ func pollCallControls(ctx context.Context, sc session.Context, cursor zaloContro
 	return data, nil
 }
 
+func (s *state) voipWakeChan() chan struct{} {
+	s.voipMu.Lock()
+	defer s.voipMu.Unlock()
+	if s.voipWake == nil {
+		s.voipWake = make(chan struct{}, 1)
+	}
+	return s.voipWake
+}
+
+func (s *state) enqueueVoIPControl(account string, event listener.VoIPEvent) {
+	payload := map[string]any{
+		"act_type": "voip",
+		"act":      event.Action,
+		"data":     json.RawMessage(event.Data),
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	log.Printf("zalo ws voip control: act=%s", event.Action)
+	s.voipMu.Lock()
+	if s.voipAccount != account {
+		s.voipAccount = account
+		s.voipQueue = nil
+	}
+	if len(s.voipQueue) >= 64 {
+		s.voipQueue = append([]json.RawMessage(nil), s.voipQueue[1:]...)
+	}
+	s.voipQueue = append(s.voipQueue, encoded)
+	if s.voipWake == nil {
+		s.voipWake = make(chan struct{}, 1)
+	}
+	wake := s.voipWake
+	s.voipMu.Unlock()
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *state) drainVoIPControls(account string) []json.RawMessage {
+	s.voipMu.Lock()
+	defer s.voipMu.Unlock()
+	if s.voipAccount != account || len(s.voipQueue) == 0 {
+		return nil
+	}
+	out := s.voipQueue
+	s.voipQueue = nil
+	return out
+}
+
 func (s *state) callControlPoll(w http.ResponseWriter, r *http.Request) {
 	account := httpapi.AccountID(r.Context())
 	s.mu.RLock()
 	client := s.client
+	hasListener := s.listener != nil
 	s.mu.RUnlock()
 	if client == nil || client.GetOwnID() != account {
 		http.Error(w, "Not signed in", 401)
@@ -225,6 +287,29 @@ func (s *state) callControlPoll(w http.ResponseWriter, r *http.Request) {
 			cursor.Queues[id] = q
 		}
 	}
+	if events := s.drainVoIPControls(account); len(events) > 0 {
+		httpapi.WriteJSON(w, map[string]any{"cursor": cursor, "events": events})
+		return
+	}
+	if hasListener {
+		wake := s.voipWakeChan()
+		timer := time.NewTimer(20 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-wake:
+			events := s.drainVoIPControls(account)
+			if events == nil {
+				events = []json.RawMessage{}
+			}
+			httpapi.WriteJSON(w, map[string]any{"cursor": cursor, "events": events})
+			return
+		case <-timer.C:
+			httpapi.WriteJSON(w, map[string]any{"cursor": cursor, "events": []json.RawMessage{}})
+			return
+		case <-r.Context().Done():
+			return
+		}
+	}
 	sc, err := client.GetContext()
 	if err != nil {
 		http.Error(w, "Not signed in", 401)
@@ -232,6 +317,7 @@ func (s *state) callControlPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := pollCallControls(r.Context(), sc, cursor)
 	if err != nil {
+		log.Printf("zalo call controls poll failed: %v", err)
 		http.Error(w, "Call controls unavailable", 502)
 		return
 	}

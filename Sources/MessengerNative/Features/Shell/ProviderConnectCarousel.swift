@@ -6,6 +6,7 @@ struct ProviderConnectCarousel: View {
     @Binding var movingForward: Bool
     var available: [MessagingProviderID]? = nil
     var modal = false
+    var onConnected: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var providers: [MessagingProviderID] {
@@ -15,7 +16,7 @@ struct ProviderConnectCarousel: View {
         Group {
             if modal {
                 GeometryReader { geometry in
-                    ScrollView {
+                    CustomScrollView {
                         form
                             .frame(minHeight: geometry.size.height)
                     }
@@ -41,18 +42,41 @@ struct ProviderConnectCarousel: View {
                 .padding(.horizontal, modal ? 16 : 28)
             }
         }
+        .task(id: selected) {
+            guard modal, selected == .zalo, let adapter = store.zaloAdapter,
+                  !adapter.connectedStores.isEmpty, adapter.pendingLoginSlotID == nil,
+                  !Task.isCancelled else { return }
+            await adapter.addAccount()
+        }
+    }
+
+    @ViewBuilder
+    private var selectedForm: some View {
+        if modal, selected == .zalo, let adapter = store.zaloAdapter,
+           let slot = adapter.pendingLoginSlotID, let accountStore = adapter.storesBySlot[slot] {
+            if accountStore.isStartingBackend {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 280)
+            } else {
+                ZaloConnectView(store: accountStore, onConnected: {
+                    adapter.closePendingLogin()
+                    onConnected?()
+                })
+            }
+        } else if modal, selected == .zalo, let adapter = store.zaloAdapter {
+            ZaloConnectView(store: adapter.store, onConnected: { onConnected?() })
+        } else if let form = store.authenticationView(for: selected) {
+            form
+        }
     }
 
     private var form: some View {
         ZStack {
-            if let form = store.authenticationView(for: selected) {
-                form.environment(\.connectFormUsesSharedBackground, true)
+            selectedForm.environment(\.connectFormUsesSharedBackground, true)
                     .environment(\.connectLanguage, store.appLanguage)
                     .id(selected)
                     .transition(reduceMotion ? .identity : .asymmetric(
                         insertion: .offset(x: movingForward ? 36 : -36).combined(with: .opacity),
                         removal: .offset(x: movingForward ? -36 : 36).combined(with: .opacity)))
-            }
         }
         .frame(maxWidth: .infinity)
         .animation(reduceMotion ? nil : .timingCurve(0.22, 0.75, 0.25, 1, duration: 0.26), value: selected)

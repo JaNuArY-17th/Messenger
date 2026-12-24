@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -42,14 +44,25 @@ func (s *state) routes(m *http.ServeMux) {
 	m.HandleFunc("GET /v1/login/status", func(w http.ResponseWriter, r *http.Request) { s.loginResult(w) })
 	m.HandleFunc("POST /v1/login/restore", s.restore)
 	m.HandleFunc("POST /v1/logout", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			WipeLocalData bool `json:"wipeLocalData"`
+		}
+		if r.Body != nil && r.ContentLength != 0 {
+			_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4*1024)).Decode(&in)
+		}
+		wipe := in.WipeLocalData || r.URL.Query().Get("wipe") == "1"
 		s.authMu.Lock()
 		defer s.authMu.Unlock()
 		s.mu.RLock()
-		account := ""
-		if s.client != nil {
+		account := s.account
+		if account == "" && s.client != nil {
 			account = s.client.GetOwnID()
 		}
 		s.mu.RUnlock()
+		if account == "" && wipe {
+			_ = s.db.QueryRowContext(r.Context(), "SELECT account FROM zalo_session WHERE id=1").Scan(&account)
+			account = strings.TrimSpace(account)
+		}
 		if account != "" {
 			if _, err := s.db.ExecContext(r.Context(), "UPDATE zalo_assistant_settings SET enabled=0 WHERE account=?", account); err != nil {
 				http.Error(w, "Could not disable assistant sharing", 500)
@@ -57,9 +70,25 @@ func (s *state) routes(m *http.ServeMux) {
 			}
 		}
 		s.disconnect()
-		if _, err := s.db.ExecContext(r.Context(), "DELETE FROM zalo_session"); err != nil {
-			http.Error(w, "Could not remove session", 500)
-			return
+		if account != "" || wipe {
+			if _, err := s.db.ExecContext(r.Context(), "DELETE FROM zalo_session"); err != nil {
+				http.Error(w, "Could not remove session", 500)
+				return
+			}
+		}
+		if wipe {
+			if account != "" {
+				if err := s.wipeLocalAccountData(r.Context(), account); err != nil {
+					http.Error(w, "Could not wipe local Zalo data", 500)
+					return
+				}
+			}
+			if root := strings.TrimSpace(s.importMediaRoot); root != "" && filepath.IsAbs(root) && filepath.Base(root) == "ImportedMedia" {
+				_ = os.RemoveAll(root)
+			}
+			s.mu.Lock()
+			s.expectedAccount = ""
+			s.mu.Unlock()
 		}
 		httpapi.WriteJSON(w, map[string]string{"state": "logged_out"})
 	})
@@ -138,7 +167,9 @@ func (s *state) routes(m *http.ServeMux) {
 	m.HandleFunc("GET /v1/zalo/blocklist", s.blockedDirectory)
 	m.HandleFunc("GET /v1/zalo/group-invitations", s.groupInvitations)
 	m.HandleFunc("POST /v1/zalo/group-invitations/{id}/join", s.joinGroupInvitation)
+	m.HandleFunc("DELETE /v1/zalo/group-invitations/{id}", s.rejectGroupInvitation)
 	m.HandleFunc("GET /v1/zalo/aliases", s.listAliases)
+	m.HandleFunc("GET /v1/zalo/groups", s.listGroups)
 	m.HandleFunc("POST /v1/zalo/groups", s.createGroup)
 	m.HandleFunc("POST /v1/zalo/groups/{id}/members", s.manageGroupMembers)
 	m.HandleFunc("PUT /v1/zalo/groups/{id}/name", s.renameGroup)
@@ -538,29 +569,60 @@ func (s *state) send(w http.ResponseWriter, r *http.Request) {
 	var quote *api.SendMessageQuote
 	var quoteName string
 	if in.ReplyTo != "" {
+		if len(in.ReplyTo) > 128 {
+			http.Error(w, "Reply target unavailable", 409)
+			return
+		}
 		var raw string
-		if len(in.ReplyTo) > 128 || s.db.QueryRowContext(r.Context(), "SELECT data FROM zalo_message_meta WHERE account=? AND thread=? AND message=?", account, key, in.ReplyTo).Scan(&raw) != nil {
-			http.Error(w, "Reply target unavailable", 409)
-			return
-		}
 		var d model.TMessage
-		if json.Unmarshal([]byte(raw), &d) != nil || d.MsgID == "" {
-			http.Error(w, "Reply target unavailable", 409)
-			return
-		}
-		msgType := d.MsgType
-		if msgType == "" {
-			msgType = "webchat"
-		}
-		content := d.Content
-		if content.String == nil && content.Attachment == nil {
-			fallback := "[Attachment]"
-			content.String = &fallback
-		}
-		quote = &api.SendMessageQuote{MsgID: d.MsgID, CliMsgID: d.CliMsgID, MsgType: msgType, UIDFrom: d.UIDFrom, Content: content, PropertyExt: d.PropertyExt, TS: d.TS, TTL: d.TTL}
-		quoteName = d.DName
-		if quoteName == "" {
-			quoteName = d.UIDFrom
+		metaOK := s.db.QueryRowContext(r.Context(), "SELECT data FROM zalo_message_meta WHERE account=? AND thread=? AND message=?", account, key, in.ReplyTo).Scan(&raw) == nil &&
+			json.Unmarshal([]byte(raw), &d) == nil && d.MsgID != ""
+		if metaOK {
+			msgType := d.MsgType
+			if msgType == "" {
+				msgType = "webchat"
+			}
+			content := d.Content
+			if content.String == nil && content.Attachment == nil {
+				fallback := "[Attachment]"
+				content.String = &fallback
+			}
+			quote = &api.SendMessageQuote{MsgID: d.MsgID, CliMsgID: d.CliMsgID, MsgType: msgType, UIDFrom: d.UIDFrom, Content: content, PropertyExt: d.PropertyExt, TS: d.TS, TTL: d.TTL}
+			quoteName = d.DName
+			if quoteName == "" {
+				quoteName = d.UIDFrom
+			}
+		} else {
+			// Synced/imported messages (e.g. phone sync v2, ZLZip, legacy import) may exist only in zalo_messages.
+			var sender, name, body string
+			var ts int64
+			var outgoing int
+			if s.db.QueryRowContext(r.Context(), "SELECT sender, name, body, ts, outgoing FROM zalo_messages WHERE account=? AND thread=? AND id=?", account, key, in.ReplyTo).Scan(&sender, &name, &body, &ts, &outgoing) != nil {
+				http.Error(w, "Reply target unavailable", 409)
+				return
+			}
+			if sender == "" {
+				if outgoing != 0 {
+					sender = account
+				} else {
+					sender = id
+				}
+			}
+			quoteBody := strings.TrimSpace(body)
+			if quoteBody == "" {
+				quoteBody = "[Attachment]"
+			}
+			quote = &api.SendMessageQuote{
+				MsgID:   in.ReplyTo,
+				MsgType: "webchat",
+				UIDFrom: sender,
+				Content: model.Content{String: &quoteBody},
+				TS:      strconv.FormatInt(ts, 10),
+			}
+			quoteName = name
+			if quoteName == "" {
+				quoteName = sender
+			}
 		}
 	}
 	// Include the quote target in the idempotency comparison without changing the displayed body.

@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -149,6 +152,36 @@ func TestTextReplyIsScopedAndIdempotent(t *testing.T) {
 		t.Fatalf("reply: %+v", r)
 	}
 }
+func TestSendReplyFallsBackToMessagesTableWhenMetaMissing(t *testing.T) {
+	s := testState(t)
+	c := &fakeClient{}
+	s.client = c
+	if _, err := s.db.Exec(
+		"INSERT INTO zalo_messages(account,thread,id,sender,name,body,ts,outgoing,recalled) VALUES('42','u-123','1408567775383461107','123','','',1700000000000,0,0)",
+	); err != nil {
+		t.Fatalf("insert synced message: %v", err)
+	}
+	mux := http.NewServeMux()
+	s.routes(mux)
+	handler := httpapi.AccountScope(mux, s.activeAccount, func(*http.Request) bool { return false })
+	req := httptest.NewRequest("POST", "/v1/zalo/send/u-123", strings.NewReader(`{"requestID":"reply-synced","body":"answer","replyTo":"1408567775383461107"}`))
+	req.Header.Set("X-Account-ID", "42")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if c.calls != 1 || c.last.Quote == nil || c.last.Quote.MsgID != "1408567775383461107" || c.last.Quote.UIDFrom != "123" || c.last.Quote.Content.String == nil || *c.last.Quote.Content.String != "[Attachment]" {
+		t.Fatalf("unexpected quote: calls=%d quote=%+v", c.calls, c.last.Quote)
+	}
+	missingReq := httptest.NewRequest("POST", "/v1/zalo/send/u-123", strings.NewReader(`{"requestID":"reply-missing","body":"answer","replyTo":"999999"}`))
+	missingReq.Header.Set("X-Account-ID", "42")
+	missingRec := httptest.NewRecorder()
+	handler.ServeHTTP(missingRec, missingReq)
+	if missingRec.Code != 409 {
+		t.Fatalf("expected 409 for missing target, got %d: %s", missingRec.Code, missingRec.Body.String())
+	}
+}
 func TestSendIsIdempotent(t *testing.T) {
 	s := testState(t)
 	c := &fakeClient{}
@@ -201,6 +234,159 @@ func TestLoginCancellationWorksBeforeSignIn(t *testing.T) {
 }
 
 type panickingQR struct{ zcago.Zalo }
+
+func TestZaloSocketRejectsCollisionAndRecoversStaleSocket(t *testing.T) {
+	dir, err := os.MkdirTemp("", "zsock-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "s")
+	listener, lock, err := listenZaloSocket(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = listenZaloSocket(path); err == nil {
+		t.Fatal("accepted duplicate socket")
+	}
+	conn, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatalf("original socket was removed: %v", err)
+	}
+	conn.Close()
+	listener.(*net.UnixListener).SetUnlinkOnClose(false)
+	listener.Close()
+	lock.Close()
+	listener, lock, err = listenZaloSocket(path)
+	if err != nil {
+		t.Fatalf("failed to recover stale socket: %v", err)
+	}
+	listener.Close()
+	lock.Close()
+}
+
+type identityTestClient struct {
+	zcago.API
+	id string
+}
+
+func (c identityTestClient) GetOwnID() string { return c.id }
+func (c identityTestClient) GetAccountInfo(context.Context) (*api.GetAccountInfoResponse, error) {
+	return &api.GetAccountInfoResponse{}, nil
+}
+
+func TestActivateRejectsDifferentAccountBeforeSavingCredentials(t *testing.T) {
+	s := testState(t)
+	s.expectedAccount = "42"
+	if _, err := s.db.Exec("INSERT INTO zalo_session(id, credentials, account) VALUES(1, ?, ?)", "original", "42"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.activate(context.Background(), identityTestClient{id: "99"}, []byte("replacement")); err != errAccountMismatch {
+		t.Fatalf("expected errAccountMismatch, got %v", err)
+	}
+	s.expectedAccount = ""
+	s.excludedAccounts = map[string]bool{"99": true}
+	if err := s.activate(context.Background(), identityTestClient{id: "99"}, []byte("replacement")); err != errAccountDuplicate {
+		t.Fatalf("expected errAccountDuplicate, got %v", err)
+	}
+	var saved string
+	if err := s.db.QueryRow("SELECT credentials FROM zalo_session WHERE id=1").Scan(&saved); err != nil || saved != "original" {
+		t.Fatalf("credentials changed: %q, %v", saved, err)
+	}
+}
+
+func TestRestoreRejectsMismatchedSavedAccountBeforeNetwork(t *testing.T) {
+	s := testState(t)
+	s.expectedAccount = "42"
+	if _, err := s.db.Exec("INSERT INTO zalo_session(id, credentials, account) VALUES(1, ?, ?)", "{}", "99"); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/login/restore", nil)
+	rec := httptest.NewRecorder()
+	s.restore(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict, got %d: %s", rec.Code, rec.Body.String())
+	}
+	s.expectedAccount = ""
+	s.excludedAccounts = map[string]bool{"99": true}
+	rec = httptest.NewRecorder()
+	s.restore(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for duplicate, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDisconnectClearsVoIPQueue(t *testing.T) {
+	s := testState(t)
+	s.voipAccount = "42"
+	s.voipQueue = []json.RawMessage{json.RawMessage(`{"act":"test"}`)}
+	s.voipWake = make(chan struct{}, 1)
+	s.disconnect()
+	if s.voipAccount != "" || len(s.voipQueue) != 0 || s.voipWake != nil {
+		t.Fatalf("expected voip state cleared, got account=%q queue=%d wake=%v", s.voipAccount, len(s.voipQueue), s.voipWake)
+	}
+}
+
+func TestLogoutWipeRemovesAccountDataAndPreservesOtherAccounts(t *testing.T) {
+	s := testState(t)
+	s.importMediaRoot = filepath.Join(t.TempDir(), "ImportedMedia")
+	if err := os.MkdirAll(s.importMediaRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.importMediaRoot, "a.jpg"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("INSERT INTO zalo_session(id, credentials, account) VALUES(1, 'cred', '42')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("INSERT INTO zalo_threads(account, id, title) VALUES('42', 'u-1', 'Old'), ('99', 'u-2', 'Keep')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("INSERT INTO zalo_messages(account, thread, id, sender, name, body, ts, outgoing) VALUES('42', 'u-1', 'm1', '1', 'A', 'hi', 1, 0), ('99', 'u-2', 'm2', '2', 'B', 'keep', 2, 0)"); err != nil {
+		t.Fatal(err)
+	}
+	s.expectedAccount = "42"
+	mux := http.NewServeMux()
+	s.routes(mux)
+	req := httptest.NewRequest(http.MethodPost, "/v1/logout", strings.NewReader(`{"wipeLocalData":true}`))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("logout wipe failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var count42, count99, sess int
+	_ = s.db.QueryRow("SELECT count(*) FROM zalo_messages WHERE account='42'").Scan(&count42)
+	_ = s.db.QueryRow("SELECT count(*) FROM zalo_messages WHERE account='99'").Scan(&count99)
+	_ = s.db.QueryRow("SELECT count(*) FROM zalo_session").Scan(&sess)
+	if count42 != 0 || sess != 0 || count99 != 1 || s.expectedAccount != "" {
+		t.Fatalf("unexpected state: count42=%d count99=%d sess=%d expected=%q", count42, count99, sess, s.expectedAccount)
+	}
+	if _, err := os.Stat(s.importMediaRoot); !os.IsNotExist(err) {
+		t.Fatalf("expected ImportedMedia removed, stat err=%v", err)
+	}
+}
+
+func TestLogoutWithoutWipePreservesSavedSessionWhenInactive(t *testing.T) {
+	s := testState(t)
+	s.account = ""
+	s.client = nil
+	if _, err := s.db.Exec("INSERT INTO zalo_session(id, credentials, account) VALUES(1, 'cred', '42')"); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	s.routes(mux)
+	req := httptest.NewRequest(http.MethodPost, "/v1/logout", strings.NewReader(`{"wipeLocalData":false}`))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("logout failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var sess int
+	_ = s.db.QueryRow("SELECT count(*) FROM zalo_session").Scan(&sess)
+	if sess != 1 {
+		t.Fatalf("expected inactive non-wipe logout to preserve session, got %d", sess)
+	}
+}
 
 func (panickingQR) LoginQR(context.Context, *zcago.LoginQROption, zcago.LoginQRCallback) (zcago.API, error) {
 	panic("upstream cleanup")

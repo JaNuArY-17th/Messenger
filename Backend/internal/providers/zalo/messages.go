@@ -145,6 +145,15 @@ func initSchema(db *sql.DB) error {
 	if err != nil {
 		return err
 	}
+	var hasSessionAccount int
+	if err = db.QueryRow("SELECT count(*) FROM pragma_table_info('zalo_session') WHERE name='account'").Scan(&hasSessionAccount); err != nil {
+		return err
+	}
+	if hasSessionAccount == 0 {
+		if _, err = db.Exec("ALTER TABLE zalo_session ADD COLUMN account TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
 	var hasReply int
 	if err = db.QueryRow("SELECT count(*) FROM pragma_table_info('zalo_sends') WHERE name='reply_to'").Scan(&hasReply); err != nil {
 		return err
@@ -801,6 +810,8 @@ func (s *state) listen(ctx context.Context, c zcago.API, account string) {
 				}
 			case event := <-ln.SyncEvents():
 				s.handlePhoneEvent(account, event)
+			case event := <-ln.VoIPEvents():
+				s.enqueueVoIPControl(account, event)
 			case batch := <-ln.OldMessages():
 				group := batch.ThreadType == model.ThreadTypeGroup
 				var oldest, oldestID string

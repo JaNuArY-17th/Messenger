@@ -144,6 +144,12 @@ struct PollCreationView: View {
                 }
             }
         }
+        .task(id: store.pollSendErrorMessage) {
+            guard let current = store.pollSendErrorMessage else { return }
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, store.pollSendErrorMessage == current else { return }
+            store.pollSendErrorMessage = nil
+        }
     }
 
     private func pollField(_ placeholder: String, text: Binding<String>, field: Field) -> some View {

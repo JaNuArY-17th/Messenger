@@ -4,6 +4,57 @@ import Testing
 @testable import MessengerNative
 
 struct ZaloIntegrationTests {
+    @Test @MainActor func signingOutOneAccountKeepsOtherSessions() async throws {
+        let suite = "zalo-signout-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let secondSlot = UUID().uuidString
+        let slots = [ZaloAccountSlot(id: "default", name: "First", accountID: "test-first"),
+                     ZaloAccountSlot(id: secondSlot, name: "Second", accountID: "test-second")]
+        defaults.set(try JSONEncoder().encode(slots), forKey: "zalo.accountSlots.v1")
+        defaults.set("default", forKey: "zalo.selectedAccountSlot.v1")
+        let coordinator = ZaloAccountCoordinator(userDefaults: defaults)
+        coordinator.storesBySlot["default"]?.account = "test-first"
+        coordinator.storesBySlot[secondSlot]?.account = "test-second"
+
+        enum LogoutFailure: Error { case unavailable }
+        do {
+            try await coordinator.signOut(slot: "default", performLogout: { _ in throw LogoutFailure.unavailable })
+            Issue.record("Expected logout to fail")
+        } catch LogoutFailure.unavailable {
+            #expect(coordinator.selectedSlotID == "default")
+            #expect(coordinator.connectedStores.count == 2)
+        }
+        try await coordinator.signOut(slot: "default", performLogout: { _ in })
+        #expect(coordinator.selectedSlotID == secondSlot)
+        #expect(coordinator.connectedStores.compactMap(\.account) == ["test-second"])
+
+        try await coordinator.signOut(slot: secondSlot, performLogout: { _ in })
+        #expect(coordinator.connectedStores.isEmpty)
+        #expect(coordinator.selectedSlotID == "default")
+        #expect(coordinator.storesBySlot[secondSlot] == nil)
+    }
+
+    @Test @MainActor func hiddenThreadsRequireUnlockAndStayOutOfChats() {
+        let store = ZaloStore()
+        let visible = Conversation(id: "u-visible", href: "", title: "Visible", snippet: "", timestampText: "")
+        let hidden = Conversation(id: "u-hidden", href: "", title: "Hidden", snippet: "", timestampText: "")
+        store.threads = [visible, hidden]
+        store.hiddenZaloThreads = [hidden]
+
+        #expect(store.filteredThreads.map(\.id) == [visible.id])
+        store.selectedFolder = .hidden
+        #expect(store.filteredThreads.isEmpty)
+        store.hiddenThreadsUnlocked = true
+        #expect(store.filteredThreads.map(\.id) == [hidden.id])
+        store.selectedFolder = .chats
+        #expect(store.filteredThreads.map(\.id) == [visible.id])
+        store.selectedFolder = .hidden
+        store.lockHiddenThreads()
+        #expect(store.selectedFolder == .chats)
+        #expect(store.filteredThreads.map(\.id) == [visible.id])
+    }
+
     @Test func decodesThreadCategoriesAndOptionalStrangerState() throws {
         let known = try JSONDecoder().decode(ZaloThread.self, from: Data(#"""
         {"id":"u-1","title":"A","avatarURL":"","snippet":"","updatedAt":1,"unread":false,"isGroup":false,"muted":false,"pinned":false,"categories":[{"id":"c1","name":"Work","color":"#1677FF","position":2}],"isStranger":true}
@@ -101,5 +152,45 @@ struct ZaloIntegrationTests {
         let messages = ZaloMessage.ordered(page.messages)
         #expect(messages.map(\.id) == ["1", "2"])
         #expect(messages.last?.isOutgoing == true)
+    }
+
+    @Test @MainActor func zaloContactsFolderAndCapabilities() {
+        #expect(MessagingCapabilities.zalo.contains(.contacts))
+        #expect(!MessagingCapabilities.messenger.contains(.contacts))
+        #expect(L10n(language: .vietnamese).folderTitle(.contacts) == "Danh bạ")
+        #expect(L10n(language: .english).folderTitle(.contacts) == "Contacts")
+
+        let store = ZaloStore()
+        #expect(store.selectedFolder == .chats)
+        store.switchFolder(.contacts)
+        #expect(store.selectedFolder == .contacts)
+        store.switchFolder(.archive)
+        #expect(store.selectedFolder == .contacts)
+    }
+
+    @Test func fileTypeBadgeResolvesDocumentTypes() {
+        #expect(ZaloFileTypeBadge.resolve(filename: "BaoGia.docx").label == "W")
+        #expect(ZaloFileTypeBadge.resolve(filename: "ThuyetTrinh.pdf").label == "PDF")
+        #expect(ZaloFileTypeBadge.resolve(filename: "Data.xlsx").label == "X")
+        #expect(ZaloFileTypeBadge.resolve(filename: "Slide.pptx").label == "P")
+        #expect(ZaloFileTypeBadge.resolve(filename: "Archive.zip").label == "ZIP")
+        #expect(ZaloFileTypeBadge.resolve(filename: "index.html").label == "</>")
+    }
+
+    @Test func zaloExportGuideImageLoadsFromBundle() {
+        let image = ZaloGuideImageLoader.loadGuideImage()
+        #expect(image != nil)
+        #expect((image?.size.width ?? 0) > 0)
+        #expect((image?.size.height ?? 0) > 0)
+    }
+
+    @Test @MainActor func postLoginImportPromptStateResetsOnSignOut() {
+        let store = ZaloStore()
+        #expect(store.needsPostLoginImportPrompt == false)
+        store.account = "12345"
+        store.needsPostLoginImportPrompt = true
+        store.signOut()
+        #expect(store.needsPostLoginImportPrompt == false)
+        #expect(store.account == nil)
     }
 }

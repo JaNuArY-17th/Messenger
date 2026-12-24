@@ -35,7 +35,15 @@ struct InboxFolderTitle: View {
 
     var body: some View {
         Button {
-            let actions = InboxFolder.allCases.filter { $0 != .marketplace && (store.capabilities.contains(.conversationManagement) || $0 == .chats || ($0 == .requests && store.capabilities.contains(.messageRequests))) }.map { folder in
+            let actions = InboxFolder.allCases.filter {
+                if $0 == .hidden { return store.activeProviderID == .zalo }
+                return $0 != .marketplace && (
+                    store.capabilities.contains(.conversationManagement) ||
+                    $0 == .chats ||
+                    ($0 == .contacts && store.capabilities.contains(.contacts)) ||
+                    ($0 == .requests && store.capabilities.contains(.messageRequests))
+                )
+            }.map { folder in
                 AppMenuAction(title: store.l10n.folderTitle(folder), icon: folder.icon,
                               isSelected: store.selectedFolder == folder) {
                     store.switchFolder(folder)

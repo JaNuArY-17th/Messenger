@@ -1,61 +1,84 @@
 import AppKit
+import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor
+@Observable
 final class ZaloAdapter: MessagingProvider {
     let id = MessagingProviderID.zalo
-    let store = ZaloStore()
+    let accounts: ZaloAccountCoordinator
+    init(userDefaults: UserDefaults = .standard) { accounts = ZaloAccountCoordinator(userDefaults: userDefaults) }
+    var storesBySlot: [String: ZaloStore] { accounts.storesBySlot }
+    var selectedSlotID: String { accounts.selectedSlotID }
+    var pendingLoginSlotID: String? { accounts.pendingLoginSlotID }
+    var store: ZaloStore { accounts.store }
+    var connectedStores: [ZaloStore] { accounts.connectedStores }
+    @discardableResult func selectAccount(_ accountID: String) -> Bool { accounts.selectAccount(accountID) }
+    func selectConnectedAccountIfNeeded() { accounts.selectConnectedAccountIfNeeded() }
+    func selectSlot(_ slot: String) async { await accounts.selectSlot(slot) }
+    func signOut(slot: String, wipeLocalData: Bool = false) async throws {
+        try await accounts.signOut(slot: slot, wipeLocalData: wipeLocalData)
+    }
+    func addAccount() async { await accounts.addAccount() }
+    func closePendingLogin() { accounts.closePendingLogin() }
     var session: any MessagingSession { store }
     var capabilities: MessagingCapabilities { .zalo }
     var accountID: MessagingAccountID? {
         store.account.map { MessagingAccountID(provider: id, value: $0) }
     }
-    func start() async { await store.start() }
-    func stop() { store.stop() }
+    func start() async { await accounts.start() }
+    func stop() { accounts.stop() }
     func authenticationView() -> AnyView { AnyView(ZaloConnectView(store: store)) }
     func restoreView() -> AnyView { AnyView(EmptyView()) }
     func settingsView(onRestore: @escaping @MainActor () -> Void) -> AnyView? {
-        AnyView(ZaloEngineSettingsView(store: store))
+        AnyView(ZaloEngineSettingsView(adapter: self))
     }
 }
 
 private struct ZaloEngineSettingsView: View {
-    @Bindable var store: ZaloStore
+    @Bindable var adapter: ZaloAdapter
+    private var store: ZaloStore { adapter.store }
     @AppStorage("zalo.accountBar.enabled") private var showAccountBar = false
     @AppStorage("zalo.floatingChat.enabled") private var showFloatingChat = false
-    @State private var backupStatus: String?
-    @State private var backupKey = ""
-    @State private var pendingBackupURL: URL?
-    @State private var showKeyPrompt = false
-    @State private var startingBackup = false
-    @State private var backupJobID: String?
-    @State private var backupSourceURL: URL?
-    @State private var cancelingBackup = false
-    private var isImportingBackup: Bool { startingBackup || backupJobID != nil }
+    @State private var confirmSignOut = false
+    @State private var signOutError: String?
+    private let showAlternativeSyncMethods = false
+    private var backupController: ZaloBackupImportController { store.backupImport }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             SettingsCard(title: "Zalo") {
                 DisclosureGroup("Tài khoản Zalo") {
-                    Toggle("Hiện thanh tài khoản trên danh sách hội thoại", isOn: $showAccountBar)
-                    Toggle("Bong bóng chat nổi Zalo", isOn: $showFloatingChat)
+                    SettingsRow(title: "Hiện thanh tài khoản trên danh sách hội thoại") {
+                        Toggle("Hiện thanh tài khoản trên danh sách hội thoại", isOn: $showAccountBar)
+                            .labelsHidden().toggleStyle(.switch)
+                    }
+                    SettingsRowDivider()
+                    SettingsRow(title: "Bong bóng chat nổi Zalo") {
+                        Toggle("Bong bóng chat nổi Zalo", isOn: $showFloatingChat)
+                            .labelsHidden().toggleStyle(.switch)
+                    }
+                    SettingsRowDivider()
                     DisclosureGroup("Thiết bị gọi Zalo") {
                         ZaloCallDeviceSettings().padding(.vertical, 8)
                     }
                     ForEach(store.accountSlots) { slot in
-                        HStack {
-                            Text(slot.name)
-                            Spacer()
+                        SettingsRowDivider()
+                        SettingsRow(title: slot.name, subtitle: slot.accountID) {
                             if slot.id == store.selectedAccountSlot {
-                                Text("Đang dùng").foregroundStyle(.secondary)
+                                SettingsMetricBadge(value: "Đang dùng")
                             } else {
-                                Button("Chuyển") { Task { await store.switchAccountSlot(slot.id) } }
+                                SettingsActionPill(title: "Chuyển") { Task { await adapter.selectSlot(slot.id) } }
                             }
                         }
                     }
-                    Button("Thêm tài khoản…") { Task { await store.switchAccountSlot() } }
+                    SettingsRowDivider()
+                    SettingsRow(title: "Thêm tài khoản Zalo") {
+                        SettingsActionPill(title: "Thêm tài khoản…", emphasized: true) { Task { await adapter.addAccount() } }
+                    }
                 }
+                .font(.googleSans(size: 13, weight: .medium))
                 SettingsRowDivider()
                 SettingsRow(
                     title: "Account",
@@ -64,9 +87,14 @@ private struct ZaloEngineSettingsView: View {
                     SettingsMetricBadge(value: store.threads.count > 0 ? "\(store.threads.count) chats" : "Active")
                 }
 
+                if showAlternativeSyncMethods {
+                    SettingsRowDivider()
+                    ZaloPhoneSyncControls(store: store)
+                }
+
                 SettingsRowDivider()
 
-                ZaloPhoneSyncControls(store: store)
+                ZaloManualSyncSettingsSection(store: store)
 
                 SettingsRowDivider()
 
@@ -111,84 +139,69 @@ private struct ZaloEngineSettingsView: View {
                 }
                 SettingsRowDivider()
 
-                SettingsRow(
-                    title: "Zalo PC Backup (.zl.zip)",
-                    subtitle: backupStatus ?? "Import exported history from Zalo PC."
-                ) {
-                    if let id = backupJobID {
-                        SettingsActionPill(title: cancelingBackup ? "Canceling…" : "Cancel import") {
-                            Task { await cancelBackup(id) }
+                if showAlternativeSyncMethods {
+                    SettingsRowDivider()
+                    SettingsRow(
+                        title: "Zalo PC Backup (.zl.zip)",
+                        subtitle: backupController.backupStatus ?? "Import exported history from Zalo PC."
+                    ) {
+                        if backupController.backupJobID != nil {
+                            SettingsActionPill(title: backupController.cancelingBackup ? "Canceling…" : "Cancel import") {
+                                Task { await backupController.cancelBackup(store: store) }
+                            }
+                            .disabled(backupController.cancelingBackup)
+                        } else {
+                            SettingsActionPill(title: backupController.startingBackup ? "Importing…" : "Import backup…") {
+                                backupController.pickBackupFile(store: store)
+                            }
+                            .disabled(backupController.startingBackup || store.api == nil)
                         }
-                        .disabled(cancelingBackup)
-                    } else {
-                        SettingsActionPill(title: startingBackup ? "Importing…" : "Import backup…") {
-                            pickBackupFile()
-                        }
-                        .disabled(startingBackup || store.api == nil)
                     }
-                }
 
-                SettingsRowDivider()
-                SettingsRow(title: "Nhập lịch sử Zalolite", subtitle: "SQLite, JSON, JSONL hoặc thư mục lịch sử") {
-                    SettingsActionPill(title: "Chọn nguồn…") { pickLegacyHistory() }
-                        .disabled(isImportingBackup || store.api == nil || store.account == nil)
-                }
-                SettingsRow(title: "Nhập thư mục Zalo PC", subtitle: "Cơ sở dữ liệu lịch sử Zalo PC") {
-                    SettingsActionPill(title: "Chọn thư mục…") { pickLegacyHistory(pc: true) }
-                        .disabled(isImportingBackup || store.api == nil || store.account == nil)
+                    SettingsRowDivider()
+                    SettingsRow(title: "Nhập lịch sử Zalolite", subtitle: "SQLite, JSON, JSONL hoặc thư mục lịch sử") {
+                        SettingsActionPill(title: "Chọn nguồn…") { pickLegacyHistory() }
+                            .disabled(backupController.isImporting || store.api == nil || store.account == nil)
+                    }
+                    SettingsRow(title: "Nhập thư mục Zalo PC", subtitle: "Cơ sở dữ liệu lịch sử Zalo PC") {
+                        SettingsActionPill(title: "Chọn thư mục…") { pickLegacyHistory(pc: true) }
+                            .disabled(backupController.isImporting || store.api == nil || store.account == nil)
+                    }
                 }
 
                 SettingsRowDivider()
 
                 SettingsRow(title: "Account Session") {
                     SettingsDestructivePill(title: "Sign out of Zalo") {
-                        store.signOut()
+                        confirmSignOut = true
                     }
                 }
             }
         }
         .buttonStyle(LiquidGlassCompactButtonStyle())
-        .alert("Backup decryption key", isPresented: $showKeyPrompt) {
-            TextField("Account UIN:dkey or export key", text: $backupKey)
-            Button("Cancel", role: .cancel) {
-                pendingBackupURL = nil
-                backupKey = ""
-            }
-            Button("Import") {
-                guard let url = pendingBackupURL else { return }
-                let key = backupKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                pendingBackupURL = nil
-                backupKey = ""
-                Task { await runBackupImport(url: url, key: key) }
+        .modifier(ZaloBackupKeyPromptModifier(controller: backupController, store: store))
+        .alert("Đăng xuất tài khoản Zalo?", isPresented: $confirmSignOut) {
+            Button("Hủy", role: .cancel) {}
+            Button("Đăng xuất", role: .destructive) {
+                let slot = store.fixedAccountSlot
+                Task {
+                    do { try await adapter.signOut(slot: slot, wipeLocalData: true) }
+                    catch { signOutError = error.localizedDescription }
+                }
             }
         } message: {
-            Text("Enter the export key for this Zalo PC backup file.")
+            Text("Đăng xuất sẽ xóa toàn bộ tin nhắn, media và dữ liệu đã lưu cục bộ của tài khoản này. Khi đăng nhập lại, bạn sẽ cần import lại dữ liệu.")
+        }
+        .alert("Không thể đăng xuất", isPresented: Binding(
+            get: { signOutError != nil }, set: { if !$0 { signOutError = nil } }
+        )) {
+            Button("Đóng") { signOutError = nil }
+        } message: {
+            Text(signOutError ?? "")
         }
         .task(id: store.account) {
-            backupJobID = nil
-            backupSourceURL = nil
-            cancelingBackup = false
-            guard let api = store.api, !isImportingBackup,
-                  let job = try? await api.backupImportStatus(),
-                  !Task.isCancelled, store.account == api.client.accountID, !isImportingBackup else { return }
-            cancelingBackup = job.state == "canceling"
-            backupJobID = job.id
+            await backupController.syncExistingJobIfNeeded(store: store)
         }
-        .task(id: backupJobID) {
-            guard let id = backupJobID, let api = store.api else { return }
-            await monitorBackup(id, api: api)
-        }
-    }
-
-    private func pickBackupFile() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [UTType(filenameExtension: "zip") ?? .archive]
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Select"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { await runBackupImport(url: url, key: "") }
     }
 
     private func pickLegacyHistory(pc: Bool = false) {
@@ -214,96 +227,52 @@ private struct ZaloEngineSettingsView: View {
         keyField.stringValue = ""
         Task {
             guard let api = store.api, store.account == account else { return }
-            startingBackup = true
-            defer { startingBackup = false }
+            backupController.startingBackup = true
+            defer { backupController.startingBackup = false }
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             do {
                 let job = try await api.importLegacyHistory(path: url.path, account: account, pc: pc, key: key)
-                backupStatus = pc ? "Đang nhập lịch sử Zalo PC…" : "Đang nhập lịch sử Zalolite…"
-                cancelingBackup = false
-                backupJobID = job.id
-            } catch { backupStatus = error.localizedDescription }
+                backupController.backupStatus = pc ? "Đang nhập lịch sử Zalo PC…" : "Đang nhập lịch sử Zalolite…"
+                backupController.cancelingBackup = false
+                backupController.backupJobID = job.id
+            } catch { backupController.backupStatus = error.localizedDescription }
         }
     }
+}
 
-    private func runBackupImport(url: URL, key: String) async {
-        guard let api = store.api else {
-            backupStatus = "Zalo backend unavailable."
-            return
-        }
-        startingBackup = true
-        backupStatus = key.isEmpty ? "Auto-detecting key & importing \(url.lastPathComponent)…" : "Importing \(url.lastPathComponent)…"
-        defer { startingBackup = false }
-        do {
-            let res = try await api.importBackup(path: url.path, key: key)
-            backupSourceURL = url
-            cancelingBackup = false
-            backupJobID = res.id
-        } catch {
-            backupStatus = "Import failed: \(error.localizedDescription)"
-        }
-    }
+private struct ZaloManualSyncSettingsSection: View {
+    @Bindable var store: ZaloStore
 
-    private func cancelBackup(_ id: String) async {
-        guard let api = store.api else { return }
-        do {
-            _ = try await api.cancelBackupImport(id)
-            cancelingBackup = true
-            backupStatus = "Canceling import…"
-        } catch {
-            backupStatus = "Could not cancel import: \(error.localizedDescription)"
-        }
-    }
-
-    private func monitorBackup(_ id: String, api: ZaloAPI) async {
-        while !Task.isCancelled, backupJobID == id, store.account == api.client.accountID {
-            do {
-                let job = try await api.backupImportStatus(id)
-                switch job.state {
-                case "completed":
-                    backupStatus = "Imported \(job.imported) messages (skipped \(job.skipped)), linked \(job.mediaLinked ?? 0) media files."
-                case "key_required":
-                    backupStatus = "Auto-detect failed. Please enter the backup key."
-                    if let url = backupSourceURL {
-                        pendingBackupURL = url
-                        showKeyPrompt = true
+    var body: some View {
+        let controller = store.backupImport
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsRow(
+                title: "Đồng bộ tin nhắn Zalo",
+                subtitle: controller.backupStatus ?? "Nhập thủ công lịch sử tin nhắn đã xuất từ Zalo PC (.zl.zip)."
+            ) {
+                if controller.backupJobID != nil {
+                    SettingsActionPill(
+                        title: controller.cancelingBackup ? "Đang hủy…" : "Hủy nhập",
+                        accent: .orange
+                    ) {
+                        Task { await controller.cancelBackup(store: store) }
                     }
-                case "failed":
-                    backupStatus = "Import failed after \(job.imported) messages: \(job.message ?? "Unknown error")"
-                case "canceled":
-                    backupStatus = "Import canceled. \(job.imported) messages imported before cancellation."
-                default:
-                    cancelingBackup = job.state == "canceling"
-                    if let bytes = job.bytes, let total = job.total, total > 0 {
-                        let percent = min(99, Int(Double(bytes) / Double(total) * 100))
-                        backupStatus = "Importing… \(percent)%"
+                    .disabled(controller.cancelingBackup)
+                } else {
+                    SettingsActionPill(
+                        title: controller.startingBackup ? "Đang nhập…" : "Nhập tệp sao lưu (.zl.zip)…",
+                        emphasized: store.api != nil && !controller.startingBackup
+                    ) {
+                        controller.pickBackupFile(store: store)
                     }
-                    try await Task.sleep(for: .milliseconds(700))
-                    continue
+                    .disabled(controller.startingBackup || store.api == nil)
                 }
-                backupJobID = nil
-                backupSourceURL = nil
-                cancelingBackup = false
-                await store.refreshInbox()
-                return
-            } catch BackendTransportError.httpFailure(let status, _) where status == 404 {
-                backupStatus = "Import service no longer has this job. Check the conversation before retrying."
-                backupJobID = nil
-                backupSourceURL = nil
-                cancelingBackup = false
-                await store.refreshInbox()
-                return
-            } catch {
-                if Task.isCancelled { return }
-                backupStatus = "Waiting for the import service…"
-                do { try await Task.sleep(for: .seconds(2)) } catch { return }
             }
-        }
-        if !Task.isCancelled {
-            backupJobID = nil
-            backupSourceURL = nil
-            cancelingBackup = false
+
+            ZaloExportGuideCard(layout: .horizontal, forceVietnamese: true)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
         }
     }
 }

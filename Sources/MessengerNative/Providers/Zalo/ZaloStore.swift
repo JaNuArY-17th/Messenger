@@ -1,16 +1,27 @@
 import Foundation
 import Observation
 
+enum ZaloContactsSection: String, CaseIterable, Identifiable, Sendable {
+    case friends
+    case groups
+    case friendRequests
+    case groupInvitations
+
+    var id: String { rawValue }
+}
+
 @MainActor @Observable
 final class ZaloStore: MessagingSession {
     let zaloCalls = ZaloCallController()
     @ObservationIgnored var process = BackendProcess(provider: .zalo)
+    let fixedAccountSlot: String
     var accountSlots: [ZaloAccountSlot] = []
     var selectedAccountSlot = "default"
     var inactiveUnreadCounts: [String: Int] = [:]
     @ObservationIgnored var accountMonitorTask: Task<Void, Never>?
     @ObservationIgnored var accountMonitorProcess: BackendProcess?
     @ObservationIgnored var switchingAccount = false
+    var isStartingBackend = false
     var hiddenThreadsUnlocked = false
     @ObservationIgnored var hiddenZaloThreads: [Conversation] = []
     var visibleZaloThreads: [Conversation] = []
@@ -21,10 +32,17 @@ final class ZaloStore: MessagingSession {
     var strangerFilterEnabled = false
     var strangerThreadIDs: Set<String> = []
     var showCategoryManagement = false
+    var selectedContactsSection: ZaloContactsSection = .friends
+    var contactsSearchQuery = ""
+    var showContactsAddFriendSheet = false
     var zaloThemePalette: ZaloThemePalette? = {
         guard let data = UserDefaults.standard.data(forKey: "zalo.themePalette") else { return nil }
         return try? ZaloThemePalette.read(data)
     }()
+
+    init(accountSlot: String = "default") {
+        self.fixedAccountSlot = accountSlot
+    }
 
     func setZaloThemePalette(_ palette: ZaloThemePalette?) {
         zaloThemePalette = palette
@@ -49,6 +67,8 @@ final class ZaloStore: MessagingSession {
     var account: String?
     var qrImage: String = ""
     var qrStatus: String = ""
+    var needsPostLoginImportPrompt = false
+    let backupImport = ZaloBackupImportController()
     var phoneSyncStatus: ZaloPhoneSyncStatus?
     var phoneSyncError: String?
     var phoneSyncBusy = false
@@ -157,11 +177,16 @@ final class ZaloStore: MessagingSession {
     var recoveryState: SessionConnectionState = .online
     var pinnedThreadIDs: [String] = []
     var unreadBadgeCount: Int? { unreadTotalCount }
+    func matchesCategoryFilter(threadID: String, categoryIDs: Set<String>, strangersOnly: Bool) -> Bool {
+        (categoryIDs.isEmpty || !(Set(threadCategories[threadID, default: []].map(\.id)).isDisjoint(with: categoryIDs))) &&
+        (!strangersOnly || strangerThreadIDs.contains(threadID))
+    }
     var filteredThreads: [Conversation] {
-        threads.filter {
+        let hiddenIDs = Set(hiddenZaloThreads.map(\.id))
+        return threads.filter {
+            (selectedFolder == .hidden ? hiddenThreadsUnlocked && hiddenIDs.contains($0.id) : !hiddenIDs.contains($0.id)) &&
             (!showUnreadOnly || $0.isUnread) &&
-            (selectedZaloCategoryIDs.isEmpty || !(Set(threadCategories[$0.id, default: []].map(\.id)).isDisjoint(with: selectedZaloCategoryIDs))) &&
-            (!strangerFilterEnabled || strangerThreadIDs.contains($0.id)) &&
+            matchesCategoryFilter(threadID: $0.id, categoryIDs: selectedZaloCategoryIDs, strangersOnly: strangerFilterEnabled) &&
             (searchQuery.isEmpty || $0.title.localizedCaseInsensitiveContains(searchQuery))
         }
     }

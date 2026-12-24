@@ -17,7 +17,7 @@ func TestSQLiteBackupScopesAccountAndMerges(t *testing.T) {
 	_, err := s.db.Exec(`INSERT INTO zalo_threads(account,id,title) VALUES('42','u-1','Alice'),('43','u-2','Private');
 	INSERT INTO zalo_messages(account,thread,id,sender,name,body,ts,outgoing,recalled) VALUES
 	('42','u-1','1','1','Alice','hello',100,0,0),('43','u-2','2','2','Private','secret',101,0,0);
-	INSERT INTO zalo_session VALUES(1,'credentials')`)
+	INSERT INTO zalo_session(id,credentials) VALUES(1,'credentials')`)
 	if err != nil {
 		t.Fatal(err)
 	}

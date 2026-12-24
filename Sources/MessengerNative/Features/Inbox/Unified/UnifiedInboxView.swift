@@ -65,6 +65,11 @@ struct UnifiedInboxView: View {
                         store.unifiedUnreadOnly = true
                     }
                     Spacer()
+                    if let zalo = store.zaloSession, let adapter = store.zaloAdapter,
+                       !adapter.connectedStores.isEmpty {
+                        ZaloCategoryFilterButton(store: zalo, accounts: adapter.connectedAccountOptions,
+                                                 accountSelection: $store.unifiedZaloAccountIDs)
+                    }
                 }
             }
             .padding(.horizontal, 14)
@@ -175,13 +180,14 @@ struct UnifiedInboxView: View {
             rows.append(.thread(InboxRowModel(
                 stableID: item.id.storageKey,
                 thread: item.conversation,
+                accountAvatar: store.zaloAccountAvatar(for: item.id.account),
                 isSelected: store.selectedConversationID == item.id,
                 accentColor: store.accentTheme.color,
                 selectionColor: provider.inboxThemeColor,
                 isCompact: isCompact,
                 tapToOpenText: store.l10n.tapToOpen,
                 youLabel: store.l10n.selfBadgeLabel,
-                draftPreview: item.id == store.selectedConversationID ? nil : store.savedDraftText(for: provider, threadID: item.conversation.id),
+                draftPreview: item.id == store.selectedConversationID ? nil : store.savedDraftText(for: item),
                 draftStatusText: store.l10n.unsentDraftLabel,
                 hasUncertainSend: false,
                 uncertainSendHelp: "",

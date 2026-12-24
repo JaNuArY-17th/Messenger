@@ -2,6 +2,8 @@ import Foundation
 
 public enum InboxFolder: String, CaseIterable, Identifiable, Codable, Sendable {
     case chats
+    case contacts
+    case hidden
     case marketplace
     case requests
     case archive
@@ -11,6 +13,8 @@ public enum InboxFolder: String, CaseIterable, Identifiable, Codable, Sendable {
     public var title: String {
         switch self {
         case .chats: return "Chats"
+        case .contacts: return "Contacts"
+        case .hidden: return "Hidden"
         case .marketplace: return "Marketplace"
         case .requests: return "Requests"
         case .archive: return "Archive"

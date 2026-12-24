@@ -31,6 +31,7 @@ type Listener interface {
 
 	// Channels
 	SyncEvents() <-chan SyncEvent
+	VoIPEvents() <-chan VoIPEvent
 	Connected() <-chan struct{}
 	Disconnected() <-chan websocketx.CloseInfo
 	Closed() <-chan websocketx.CloseInfo
@@ -370,6 +371,7 @@ func initializeChannels() channels {
 	buf := defaultBuffers()
 	return channels{
 		SyncEvent:         make(chan SyncEvent, 16),
+		VoIPEvent:         make(chan VoIPEvent, 32),
 		Connected:         make(chan struct{}, buf.Connected),
 		Disconnected:      make(chan websocketx.CloseInfo, buf.Disconnected),
 		Closed:            make(chan websocketx.CloseInfo, buf.Closed),

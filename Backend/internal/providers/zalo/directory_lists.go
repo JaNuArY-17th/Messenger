@@ -179,6 +179,29 @@ func (s *state) joinGroupInvitation(w http.ResponseWriter, r *http.Request) {
 	httpapi.WriteJSON(w, map[string]string{"state": "ok"})
 }
 
+func (s *state) rejectGroupInvitation(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !directoryID(id) {
+		http.Error(w, "Invalid group", 400)
+		return
+	}
+	account := httpapi.AccountID(r.Context())
+	s.mu.RLock()
+	c := s.client
+	s.mu.RUnlock()
+	if c == nil || c.GetOwnID() != account {
+		http.Error(w, "Not signed in", 401)
+		return
+	}
+	blockFuture := r.URL.Query().Get("block") == "1"
+	if _, err := c.RemoveGroupInviteBox(r.Context(), blockFuture, id); err != nil {
+		http.Error(w, "Could not reject invitation", 502)
+		return
+	}
+	s.revision.Add(1)
+	httpapi.WriteJSON(w, map[string]string{"state": "ok"})
+}
+
 func (s *state) blockedDirectory(w http.ResponseWriter, r *http.Request) {
 	sc, ok := s.directorySession(r)
 	if !ok {

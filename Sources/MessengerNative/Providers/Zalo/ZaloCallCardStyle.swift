@@ -47,8 +47,8 @@ struct ZaloFloatingCallLayer: View {
     @Environment(\.colorScheme) private var scheme
     @State private var mode: ZaloCallCardMode = .full
     @State private var cardSize: CGSize = .zero
-    @State private var customCenter: CGPoint?
-    @State private var dragStartCenter: CGPoint?
+    @State private var committedOffset: CGSize = .zero
+    @State private var dragTranslation: CGSize = .zero
     @State private var isDragging = false
 
     private var theme: ConversationTheme? {
@@ -73,42 +73,49 @@ struct ZaloFloatingCallLayer: View {
         return nil
     }
 
-    private func defaultCenter(in bounds: CGSize, card: CGSize) -> CGPoint {
-        let edgeGap: CGFloat = 16
+    private func defaultTopInset() -> CGFloat {
         let topGap: CGFloat = 12
-        if chatContentBounds.width > 0 && chatContentBounds.height > 0 {
-            let target = CGPoint(
-                x: chatContentBounds.maxX - edgeGap - card.width / 2,
-                y: chatContentBounds.minY + topGap + card.height / 2
-            )
-            return clamped(target, in: bounds, card: card)
+        if chatContentBounds.height > 0 {
+            return chatContentBounds.minY + topGap
         }
-        // Fallback when no chat container is currently visible (e.g. incoming call on empty view).
-        let fallbackTop: CGFloat = 28 + 54 + topGap
-        return clamped(
-            CGPoint(x: bounds.width - edgeGap - card.width / 2, y: fallbackTop + card.height / 2),
-            in: bounds,
-            card: card
-        )
+        return 28 + 54 + topGap
     }
 
-    private func clamped(_ center: CGPoint, in bounds: CGSize, card: CGSize) -> CGPoint {
+    private func defaultTrailingInset(in bounds: CGSize) -> CGFloat {
+        let edgeGap: CGFloat = 16
+        if chatContentBounds.width > 0 {
+            return max(edgeGap, bounds.width - chatContentBounds.maxX + edgeGap)
+        }
+        return edgeGap
+    }
+
+    private func clampedOffset(_ offset: CGSize, in bounds: CGSize, card: CGSize) -> CGSize {
+        guard card.width > 0, card.height > 0 else { return offset }
         let margin: CGFloat = 16
-        let minX = min(bounds.width / 2, margin + card.width / 2)
-        let maxX = max(bounds.width / 2, bounds.width - margin - card.width / 2)
-        let minY = min(bounds.height / 2, margin + card.height / 2)
-        let maxY = max(bounds.height / 2, bounds.height - margin - card.height / 2)
-        return CGPoint(
-            x: min(maxX, max(minX, center.x)),
-            y: min(maxY, max(minY, center.y))
+        let topInset = defaultTopInset()
+        let trailingInset = defaultTrailingInset(in: bounds)
+
+        let baseLeft = bounds.width - trailingInset - card.width
+        let minX = min(0, margin - baseLeft)
+        let maxX = max(0, trailingInset - margin)
+
+        let minY = min(0, margin - topInset)
+        let maxY = max(0, bounds.height - margin - topInset - card.height)
+
+        return CGSize(
+            width: min(maxX, max(minX, offset.width)),
+            height: min(maxY, max(minY, offset.height))
         )
     }
 
     var body: some View {
         GeometryReader { geometry in
             if calls.phase != .idle {
-                let activeCenter = customCenter.map { clamped($0, in: geometry.size, card: cardSize) }
-                    ?? defaultCenter(in: geometry.size, card: cardSize)
+                let rawOffset = CGSize(
+                    width: committedOffset.width + dragTranslation.width,
+                    height: committedOffset.height + dragTranslation.height
+                )
+                let activeOffset = clampedOffset(rawOffset, in: geometry.size, card: cardSize)
 
                 ZaloFloatingCallView(
                     calls: calls,
@@ -117,57 +124,50 @@ struct ZaloFloatingCallLayer: View {
                     memberCount: activeThreadMatch?.memberCount,
                     accent: accent,
                     mode: $mode,
-                    isDragging: isDragging
+                    isDragging: isDragging,
+                    onDragChanged: { translation in
+                        if !isDragging { isDragging = true }
+                        dragTranslation = translation
+                    },
+                    onDragEnded: { translation in
+                        let finalOffset = CGSize(
+                            width: committedOffset.width + translation.width,
+                            height: committedOffset.height + translation.height
+                        )
+                        committedOffset = clampedOffset(finalOffset, in: geometry.size, card: cardSize)
+                        dragTranslation = .zero
+                        isDragging = false
+                    }
                 )
                 .background {
                     GeometryReader { card in
                         Color.clear.preference(key: CallCardSizeKey.self, value: card.size)
                     }
                 }
-                .position(activeCenter)
-                .simultaneousGesture(
-                    LongPressGesture(minimumDuration: 0.15)
-                        .sequenced(before: DragGesture(coordinateSpace: .named(Self.coordinateSpaceName)))
-                        .onChanged { value in
-                            switch value {
-                            case .second(true, let drag):
-                                if !isDragging { isDragging = true }
-                                guard let drag else { return }
-                                if dragStartCenter == nil { dragStartCenter = activeCenter }
-                                let origin = dragStartCenter ?? activeCenter
-                                let next = CGPoint(
-                                    x: origin.x + drag.translation.width,
-                                    y: origin.y + drag.translation.height
-                                )
-                                customCenter = clamped(next, in: geometry.size, card: cardSize)
-                            default:
-                                break
-                            }
-                        }
-                        .onEnded { _ in
-                            isDragging = false
-                            dragStartCenter = nil
-                        }
-                )
+                .offset(activeOffset)
+                .transaction { txn in
+                    if isDragging {
+                        txn.animation = nil
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(.top, defaultTopInset())
+                .padding(.trailing, defaultTrailingInset(in: geometry.size))
                 .onPreferenceChange(CallCardSizeKey.self) { newSize in
                     guard newSize != .zero else { return }
                     cardSize = newSize
-                    if let current = customCenter {
-                        customCenter = clamped(current, in: geometry.size, card: newSize)
-                    }
+                    committedOffset = clampedOffset(committedOffset, in: geometry.size, card: newSize)
                 }
                 .onChange(of: geometry.size) { _, newSize in
-                    if let current = customCenter {
-                        customCenter = clamped(current, in: newSize, card: cardSize)
-                    }
+                    committedOffset = clampedOffset(committedOffset, in: newSize, card: cardSize)
                 }
             }
         }
         .onChange(of: calls.phase == .idle) { _, idle in
             if idle {
                 mode = .full
-                customCenter = nil
-                dragStartCenter = nil
+                committedOffset = .zero
+                dragTranslation = .zero
                 isDragging = false
                 cardSize = .zero
             }

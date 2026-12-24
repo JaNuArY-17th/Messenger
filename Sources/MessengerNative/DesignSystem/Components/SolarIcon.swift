@@ -34,6 +34,7 @@ enum SolarIconName: String {
     case like
     case link
     case lock
+    case logout
     case magnifier
     case menuDots = "menu-dots"
     case paintBrush = "paint-brush"
@@ -75,7 +76,7 @@ struct SolarIcon: View {
 
     var body: some View {
         Group {
-            if let symbol = [SolarIconName.pin: "pin", .trash: "trash", .checkCircle: "checkmark.circle", .settings: "gearshape"][name] {
+            if let symbol = [SolarIconName.pin: "pin", .trash: "trash", .checkCircle: "checkmark.circle", .settings: "gearshape", .logout: "rectangle.portrait.and.arrow.right"][name] {
                 Image(systemName: symbol)
                     .resizable()
                     .scaledToFit()

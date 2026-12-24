@@ -202,6 +202,14 @@ extension MessageBubbleView {
                 } else if file.kind == "zalo_call" {
                     ZaloCallCardView(attachment: file, isOutgoing: message.isOutgoing,
                                      chatBackground: themeChatBackground, accent: accentColor)
+                } else if file.kind == "file" && isZaloReactionStyle {
+                    ZaloFileCardView(
+                        attachment: file,
+                        isOutgoing: message.isOutgoing,
+                        timestampText: FastTextMessageCellView.shortTimeText(for: message),
+                        maxWidth: min(300, maxBubbleWidth),
+                        onOpen: { onOpenAttachment(file) }
+                    )
                 } else {
                 let pillLabel = HStack(spacing: 6) {
                     SolarIcon(name: file.kind == "video" ? .videoCamera : .fileSend, size: 13)

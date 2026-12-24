@@ -17,6 +17,36 @@ final class BackendProcessTests: XCTestCase {
         let path = BackendProcess.socketURL(for: root, provider: .zalo).path
         XCTAssertLessThan(path.utf8.count, MemoryLayout.size(ofValue: sockaddr_un().sun_path))
         XCTAssertTrue(path.hasSuffix(".sock"))
+        let unicode = root.appendingPathComponent(String(repeating: "Tài khoản 🔐", count: 40))
+        let unicodePath = BackendProcess.socketURL(for: unicode, provider: .zalo).path
+        XCTAssertLessThan(unicodePath.utf8.count, MemoryLayout.size(ofValue: sockaddr_un().sun_path))
+        XCTAssertNotEqual(path, unicodePath)
+        XCTAssertNotEqual(unicodePath, BackendProcess.socketURL(for: unicode, provider: .instagram).path)
+    }
+
+    func testTwoZaloAccountBackendsUseDistinctShortSockets() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MessengerZaloMultiAccount-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let helper = root.appendingPathComponent("fake-helper")
+        try Data("#!/bin/sh\ndd bs=1 count=32 of=/dev/null 2>/dev/null\ncat >/dev/null\n".utf8).write(to: helper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+
+        let first = BackendProcess(provider: .zalo, helperURL: helper,
+            supportDirectory: root.appendingPathComponent("Accounts/one"),
+            databaseKeyProvider: { Data(repeating: 1, count: 32) })
+        let second = BackendProcess(provider: .zalo, helperURL: helper,
+            supportDirectory: root.appendingPathComponent("Accounts/two"),
+            databaseKeyProvider: { Data(repeating: 2, count: 32) })
+        defer { first.stop(); second.stop() }
+        try await first.start()
+        try await second.start()
+        XCTAssertNotEqual(first.socketPath, second.socketPath)
+        XCTAssertLessThan(first.socketPath?.utf8.count ?? .max, MemoryLayout.size(ofValue: sockaddr_un().sun_path))
+        XCTAssertLessThan(second.socketPath?.utf8.count ?? .max, MemoryLayout.size(ofValue: sockaddr_un().sun_path))
+        XCTAssertTrue(first.isRunning)
+        XCTAssertTrue(second.isRunning)
     }
 
     func testRestartStopsPreviousHelperAndStartsReplacement() async throws {

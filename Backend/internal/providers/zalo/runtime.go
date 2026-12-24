@@ -3,7 +3,9 @@ package zalo
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -11,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -25,43 +28,79 @@ import (
 
 type Runtime struct{}
 
+func listenZaloSocket(path string) (net.Listener, *os.File, error) {
+	lock, err := database.AcquireLock(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("Zalo socket already in use: %w", err)
+	}
+	if conn, dialErr := net.DialTimeout("unix", path, 200*time.Millisecond); dialErr == nil {
+		conn.Close()
+		lock.Close()
+		return nil, nil, errors.New("Zalo socket already in use")
+	} else if !errors.Is(dialErr, syscall.ECONNREFUSED) && !errors.Is(dialErr, os.ErrNotExist) {
+		lock.Close()
+		return nil, nil, dialErr
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		lock.Close()
+		return nil, nil, err
+	}
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		lock.Close()
+		return nil, nil, err
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		listener.Close()
+		lock.Close()
+		return nil, nil, err
+	}
+	return listener, lock, nil
+}
+
 func (Runtime) ID() provider.ID                     { return provider.Zalo }
 func (Runtime) Capabilities() []provider.Capability { return nil }
 
 type state struct {
-	importMu        sync.Mutex
-	backupJobMu     sync.Mutex
-	backupJob       *backupImportJob
-	importMediaRoot string
-	monitorOnly     bool
-	connection      string
-	authMu          sync.Mutex
-	preloadWake     chan struct{}
-	cloudWake       chan struct{}
-	diagnostics     syncDiagnostics
-	attempt         int64
-	mu              sync.RWMutex
-	db              *sql.DB
-	ctx             context.Context
-	client          zcago.API
-	listener        listener.Listener
-	cancel          context.CancelFunc
-	qrCancel        context.CancelFunc
-	qrImage         string
-	qrState         string
-	authFailure     string
-	account         string
-	name            string
-	avatar          string
-	revision        atomic.Int64
-	listenerErrors  atomic.Int64
-	history         *historySync
-	phone           *phoneSync
-	phoneResult     phoneStatus
-	syncStatus      string
-	mobileTempKey   string
-	hydrated        sync.Map
-	typing          map[string]map[string]time.Time
+	importMu         sync.Mutex
+	backupJobMu      sync.Mutex
+	backupJob        *backupImportJob
+	importMediaRoot  string
+	monitorOnly      bool
+	connection       string
+	authMu           sync.Mutex
+	preloadWake      chan struct{}
+	cloudWake        chan struct{}
+	diagnostics      syncDiagnostics
+	attempt          int64
+	mu               sync.RWMutex
+	db               *sql.DB
+	ctx              context.Context
+	client           zcago.API
+	listener         listener.Listener
+	cancel           context.CancelFunc
+	qrCancel         context.CancelFunc
+	qrImage          string
+	qrState          string
+	authFailure      string
+	account          string
+	expectedAccount  string
+	excludedAccounts map[string]bool
+	name             string
+	avatar           string
+	revision         atomic.Int64
+	listenerErrors   atomic.Int64
+	history          *historySync
+	phone            *phoneSync
+	phoneResult      phoneStatus
+	syncStatus       string
+	mobileTempKey    string
+	hydrated         sync.Map
+	typing           map[string]map[string]time.Time
+	voipMu           sync.Mutex
+	voipAccount      string
+	voipQueue        []json.RawMessage
+	voipWake         chan struct{}
 }
 
 func (Runtime) Run(cfg provider.Config) {
@@ -105,20 +144,21 @@ func (Runtime) Run(cfg provider.Config) {
 	if err = os.MkdirAll(filepath.Dir(cfg.Socket), 0700); err != nil {
 		log.Fatal(err)
 	}
-	if err = os.Remove(cfg.Socket); err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Fatal(err)
-	}
-	ln, err := net.Listen("unix", cfg.Socket)
+	ln, socketLock, err := listenZaloSocket(cfg.Socket)
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer socketLock.Close()
 	defer os.Remove(cfg.Socket)
-	if err = os.Chmod(cfg.Socket, 0600); err != nil {
-		log.Fatal(err)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	s := &state{db: db, ctx: ctx, qrState: "idle", importMediaRoot: filepath.Join(dir, "ImportedMedia"), monitorOnly: os.Getenv("MESSENGER_ZALO_MONITOR") == "1"}
+	s := &state{db: db, ctx: ctx, qrState: "idle", importMediaRoot: filepath.Join(dir, "ImportedMedia"), monitorOnly: os.Getenv("MESSENGER_ZALO_MONITOR") == "1", expectedAccount: strings.TrimSpace(os.Getenv("MESSENGER_ZALO_EXPECTED_ACCOUNT"))}
+	s.excludedAccounts = make(map[string]bool)
+	for _, account := range strings.Split(os.Getenv("MESSENGER_ZALO_EXCLUDED_ACCOUNTS"), ",") {
+		if trimmed := strings.TrimSpace(account); trimmed != "" {
+			s.excludedAccounts[trimmed] = true
+		}
+	}
 	mux := http.NewServeMux()
 	s.routes(mux)
 	scoped := httpapi.AccountScope(mux, s.activeAccount, publicRequest)
@@ -166,6 +206,11 @@ func (s *state) disconnect() {
 	s.qrState = "idle"
 	s.authFailure = ""
 	s.mu.Unlock()
+	s.voipMu.Lock()
+	s.voipAccount = ""
+	s.voipQueue = nil
+	s.voipWake = nil
+	s.voipMu.Unlock()
 	if phone != nil {
 		phone.cancel()
 	}
@@ -176,6 +221,64 @@ func (s *state) disconnect() {
 		cancel()
 	}
 	s.revision.Add(1)
+}
+
+var zaloAccountScopedTables = []string{
+	"zalo_assistant_settings",
+	"zalo_assistant_threads",
+	"zalo_threads",
+	"zalo_flags",
+	"zalo_contacts",
+	"zalo_friend_ids",
+	"zalo_friend_sync",
+	"zalo_group_avatars",
+	"zalo_messages",
+	"zalo_message_meta",
+	"zalo_message_replies",
+	"zalo_message_media",
+	"zalo_message_reactions",
+	"zalo_read_receipts",
+	"zalo_thread_prefs",
+	"zalo_categories",
+	"zalo_thread_categories",
+	"zalo_category_bootstrap",
+	"zalo_message_flags",
+	"zalo_keyword_rules",
+	"zalo_quick_replies",
+	"zalo_keyword_settings",
+	"zalo_keyword_cooldowns",
+	"zalo_keyword_status",
+	"zalo_custom_sticker_packs",
+	"zalo_local_reminders",
+	"zalo_scheduled_messages",
+	"zalo_sends",
+	"zalo_recent_stickers",
+	"zalo_rich_source",
+	"zalo_messages_fts",
+}
+
+func (s *state) wipeLocalAccountData(ctx context.Context, account string) error {
+	if account == "" {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, table := range zaloAccountScopedTables {
+		var exists int
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE (type='table' OR type='view') AND name=?", table).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE account=?", account); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // Login cancellation must be available before an account exists.

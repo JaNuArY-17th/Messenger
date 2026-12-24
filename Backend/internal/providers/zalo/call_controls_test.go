@@ -3,6 +3,8 @@ package zalo
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/amrakk/zcago/listener"
 )
 
 func TestCallControlsFilterAndDecode(t *testing.T) {
@@ -40,5 +42,36 @@ func TestCallCursorAdvancesAndBoundsAcknowledgments(t *testing.T) {
 	cursor = updateCallCursor(cursor, map[string]json.RawMessage{"resetLastActionId": json.RawMessage(`"7"`)})
 	if cursor.LastAction != "7" || cursor.Queues["4"].LastID != "7" || len(cursor.Queues["4"].IDs) != 0 {
 		t.Fatalf("reset failed %+v", cursor)
+	}
+}
+
+func TestEnqueueAndDrainVoIPControls(t *testing.T) {
+	s := &state{}
+	s.enqueueVoIPControl("1001", listener.VoIPEvent{
+		Action: "answer",
+		Data:   json.RawMessage(`{"callId":"999","status":0}`),
+	})
+	if other := s.drainVoIPControls("2002"); len(other) != 0 {
+		t.Fatalf("expected no events for wrong account, got %d", len(other))
+	}
+	events := s.drainVoIPControls("1001")
+	if len(events) != 1 {
+		t.Fatalf("expected 1 voip event, got %d", len(events))
+	}
+	var parsed struct {
+		ActType string `json:"act_type"`
+		Act     string `json:"act"`
+		Data    struct {
+			CallID string `json:"callId"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(events[0], &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.ActType != "voip" || parsed.Act != "answer" || parsed.Data.CallID != "999" {
+		t.Fatalf("unexpected voip payload %+v", parsed)
+	}
+	if second := s.drainVoIPControls("1001"); len(second) != 0 {
+		t.Fatalf("expected queue to be drained, got %d", len(second))
 	}
 }

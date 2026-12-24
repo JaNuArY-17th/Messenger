@@ -121,8 +121,10 @@ struct ZaloAPI: Sendable {
     func restore() async throws -> ZaloLogin {
         try await client.request("POST", path: "/v1/login/restore", body: Data("{}".utf8))
     }
-    func logout() async {
-        let _: BackendMutationResult? = try? await client.request("POST", path: "/v1/logout", body: Data("{}".utf8))
+    func logout(wipeLocalData: Bool = false) async throws {
+        struct Request: Encodable { let wipeLocalData: Bool }
+        let _: BackendMutationResult = try await client.request("POST", path: "/v1/logout",
+            body: JSONEncoder().encode(Request(wipeLocalData: wipeLocalData)))
     }
     func inbox() async throws -> [ZaloThread] {
         let rows: [ZaloThread] = try await client.get("/v1/zalo/inbox")
@@ -365,8 +367,25 @@ struct ZaloAPI: Sendable {
         let _: BackendMutationResult = try await client.request("POST",
             path: "/v1/zalo/group-invitations/" + client.encodedPathSegment(id) + "/join", body: nil)
     }
-    func contacts() async throws -> [ZaloContactChoice] {
-        try await client.get("/v1/zalo/friends")
+    func rejectGroupInvitation(_ id: String, blockFuture: Bool = false) async throws {
+        let suffix = blockFuture ? "?block=1" : ""
+        let _: BackendMutationResult = try await client.request("DELETE",
+            path: "/v1/zalo/group-invitations/" + client.encodedPathSegment(id) + suffix, body: nil)
+    }
+    func contacts(refresh: Bool = false) async throws -> [ZaloContactChoice] {
+        let suffix = refresh ? "?refresh=1" : ""
+        return try await client.get("/v1/zalo/friends" + suffix)
+    }
+    func groups(refresh: Bool = false) async throws -> [ZaloGroupDirectoryItem] {
+        let suffix = refresh ? "?refresh=1" : ""
+        return try await client.get("/v1/zalo/groups" + suffix)
+    }
+    func leaveGroup(groupID: String) async throws {
+        let _: BackendMutationResult = try await client.request(
+            "POST",
+            path: "/v1/zalo/groups/" + client.encodedPathSegment(groupID) + "/leave",
+            body: Data("{}".utf8)
+        )
     }
     func sendContact(thread: String, contactID: String) async throws {
         struct Request: Encodable { let contactID: String }
@@ -438,6 +457,8 @@ struct ZaloFriendRequestUser: Decodable, Identifiable, Sendable {
     let displayName: String?
     let zaloName: String?
     let avatar: String?
+    let message: String?
+    let time: Int64?
     var id: String { userId ?? UUID().uuidString }
     var title: String {
         [displayName, zaloName, userId].compactMap { $0 }.first { !$0.isEmpty } ?? "Người dùng Zalo"
@@ -448,7 +469,20 @@ struct ZaloContactChoice: Decodable, Identifiable, Sendable {
     let title: String
     let avatarURL: String
     let phoneNumber: String?
+    let categories: [ZaloCategory]?
     var id: String { userID }
+}
+struct ZaloGroupDirectoryItem: Decodable, Identifiable, Sendable {
+    let groupID: String
+    let name: String
+    let avatarURL: String
+    let memberCount: Int
+    let updatedAt: Int64
+    let isAdminOrCreator: Bool?
+    let members: [ConversationAvatarMember]?
+    let categories: [ZaloCategory]?
+    var id: String { groupID }
+    var title: String { name.isEmpty ? groupID : name }
 }
 struct ZaloDirectoryItem: Decodable, Identifiable, Sendable {
     let id: String
@@ -463,6 +497,7 @@ struct ZaloDirectoryResponse: Decodable, Sendable {
 struct ZaloFriendRequestsResult: Decodable, Sendable {
     let sent: [ZaloFriendRequestUser]?
     let received: [ZaloFriendRequestUser]?
+    let recommendations: [ZaloFriendRequestUser]?
     let partial: Bool?
 }
 struct ZaloGroupLinkResult: Decodable, Sendable {

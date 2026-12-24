@@ -7,6 +7,8 @@ final class ZaloMediaLoader: @unchecked Sendable {
     private let lock = NSLock()
     private var registered: Set<String> = []
     private var localFiles: Set<String> = []
+    private var registeredBySocket: [String: Set<String>] = [:]
+    private var filesBySocket: [String: Set<String>] = [:]
     private var fallbacks: [String: String] = [:]
     private let session: URLSession
 
@@ -27,8 +29,10 @@ final class ZaloMediaLoader: @unchecked Sendable {
         let preview = fallback.flatMap { URL(string: $0) }.flatMap { Self.accepts($0) ? $0 : nil }
         lock.withLock {
             registered.insert(url.absoluteString)
+            registeredBySocket[client.socketPath, default: []].insert(url.absoluteString)
             if let preview, preview != url {
                 registered.insert(preview.absoluteString)
+                registeredBySocket[client.socketPath, default: []].insert(preview.absoluteString)
                 fallbacks[url.absoluteString] = preview.absoluteString
             }
         }
@@ -38,7 +42,8 @@ final class ZaloMediaLoader: @unchecked Sendable {
               let account = client.accountID, !account.isEmpty,
               !client.socketPath.isEmpty else { return }
         let digest = SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
-        let root = URL(fileURLWithPath: client.socketPath).deletingLastPathComponent()
+        guard let dataDirectory = client.dataDirectory else { return }
+        let root = dataDirectory
             .appendingPathComponent("ImportedMedia").appendingPathComponent(digest)
             .resolvingSymlinksInPath().standardizedFileURL
         let file = url.resolvingSymlinksInPath().standardizedFileURL
@@ -47,7 +52,10 @@ final class ZaloMediaLoader: @unchecked Sendable {
               url.standardizedFileURL.path == file.path,
               name.count == 64, name.allSatisfy({ $0.isHexDigit }),
               (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return }
-        _ = lock.withLock { localFiles.insert(url.absoluteString) }
+        lock.withLock {
+            localFiles.insert(url.absoluteString)
+            filesBySocket[client.socketPath, default: []].insert(url.absoluteString)
+        }
     }
     func isImportedFile(_ url: URL) -> Bool {
         url.isFileURL && lock.withLock { localFiles.contains(url.absoluteString) }
@@ -59,7 +67,21 @@ final class ZaloMediaLoader: @unchecked Sendable {
         return try Data(contentsOf: url)
     }
     func contains(_ url: URL) -> Bool { lock.withLock { registered.contains(url.absoluteString) } }
-    func clear() { lock.withLock { registered.removeAll(); fallbacks.removeAll(); localFiles.removeAll() } }
+    func clear(client: BackendAPIClient) {
+        lock.withLock {
+            registeredBySocket.removeValue(forKey: client.socketPath)
+            filesBySocket.removeValue(forKey: client.socketPath)
+            registered = registeredBySocket.values.reduce(into: Set<String>()) { $0.formUnion($1) }
+            localFiles = filesBySocket.values.reduce(into: Set<String>()) { $0.formUnion($1) }
+            fallbacks = fallbacks.filter { registered.contains($0.key) && registered.contains($0.value) }
+        }
+    }
+    func clear() {
+        lock.withLock {
+            registered.removeAll(); fallbacks.removeAll(); localFiles.removeAll()
+            registeredBySocket.removeAll(); filesBySocket.removeAll()
+        }
+    }
     func clearNetworkCache() {
         session.configuration.urlCache?.removeAllCachedResponses()
     }

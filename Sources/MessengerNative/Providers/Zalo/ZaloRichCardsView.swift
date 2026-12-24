@@ -495,3 +495,214 @@ struct ZaloBoardCardView: View {
         }
     }
 }
+
+struct ZaloFileTypeBadge: Equatable {
+    let label: String
+    let ext: String
+    let color: Color
+
+    static func resolve(filename: String?, mimeType: String? = nil) -> ZaloFileTypeBadge {
+        let rawExt = ((filename ?? "") as NSString).pathExtension.lowercased()
+        let ext = rawExt.isEmpty ? extensionFromMime(mimeType) : rawExt
+        switch ext {
+        case "doc", "docx", "rtf", "odt":
+            return ZaloFileTypeBadge(label: "W", ext: ext.uppercased(), color: Color(red: 0.17, green: 0.49, blue: 0.91))
+        case "pdf":
+            return ZaloFileTypeBadge(label: "PDF", ext: "PDF", color: Color(red: 0.90, green: 0.22, blue: 0.21))
+        case "xls", "xlsx", "xlsm", "csv", "ods":
+            return ZaloFileTypeBadge(label: "X", ext: ext.uppercased(), color: Color(red: 0.18, green: 0.49, blue: 0.20))
+        case "ppt", "pptx", "key", "odp":
+            return ZaloFileTypeBadge(label: "P", ext: ext.uppercased(), color: Color(red: 0.96, green: 0.49, blue: 0.00))
+        case "zip", "rar", "7z", "tar", "gz", "tgz", "bz2":
+            return ZaloFileTypeBadge(label: "ZIP", ext: ext.uppercased(), color: Color(red: 0.48, green: 0.12, blue: 0.64))
+        case "html", "htm", "css", "js", "ts", "tsx", "jsx", "json", "xml", "yml", "yaml", "swift", "go", "py", "rs", "sh", "sql":
+            return ZaloFileTypeBadge(label: "</>", ext: ext.uppercased(), color: Color(red: 0.33, green: 0.43, blue: 0.48))
+        case "txt", "md", "log":
+            return ZaloFileTypeBadge(label: "TXT", ext: ext.uppercased(), color: Color(red: 0.38, green: 0.47, blue: 0.54))
+        case "mp3", "wav", "m4a", "aac", "flac", "ogg":
+            return ZaloFileTypeBadge(label: "♪", ext: ext.uppercased(), color: Color(red: 0.00, green: 0.59, blue: 0.53))
+        case "dmg", "pkg", "app", "exe", "msi", "apk", "ipa":
+            return ZaloFileTypeBadge(label: "APP", ext: ext.uppercased(), color: Color(red: 0.27, green: 0.35, blue: 0.39))
+        default:
+            let short = ext.isEmpty ? "FILE" : String(ext.prefix(4)).uppercased()
+            return ZaloFileTypeBadge(label: short, ext: ext.isEmpty ? "FILE" : ext.uppercased(), color: Color(red: 0.42, green: 0.46, blue: 0.51))
+        }
+    }
+
+    private static func extensionFromMime(_ mime: String?) -> String {
+        guard let mime = mime?.lowercased() else { return "" }
+        if mime.contains("pdf") { return "pdf" }
+        if mime.contains("word") || mime.contains("msword") { return "docx" }
+        if mime.contains("excel") || mime.contains("spreadsheet") { return "xlsx" }
+        if mime.contains("powerpoint") || mime.contains("presentation") { return "pptx" }
+        if mime.contains("zip") { return "zip" }
+        if mime.contains("html") { return "html" }
+        return ""
+    }
+}
+
+/// Zalo-style file attachment card with type badge (W, PDF, X, P, ZIP),
+/// formatted file size, and open/download action.
+struct ZaloFileCardView: View {
+    let attachment: MessageAttachment
+    let isOutgoing: Bool
+    var timestampText: String = ""
+    var maxWidth: CGFloat = 300
+    var onOpen: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+
+    private var badge: ZaloFileTypeBadge {
+        ZaloFileTypeBadge.resolve(filename: attachment.title ?? URL(string: attachment.url)?.lastPathComponent, mimeType: attachment.mimeType)
+    }
+
+    private var displayTitle: String {
+        let t = (attachment.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty { return t }
+        let last = URL(string: attachment.url)?.lastPathComponent ?? ""
+        return last.isEmpty ? "Tệp đính kèm" : last
+    }
+
+    private var formattedSize: String? {
+        guard let bytes = attachment.fileSize, bytes > 0 else { return nil }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    private var subtitleText: String {
+        if let size = formattedSize {
+            return "\(size) · \(badge.ext)"
+        }
+        return badge.ext
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let preview = attachment.previewURL, !preview.isEmpty {
+                CachedPhotoView(urlString: preview, maxWidth: maxWidth, ratio: 16/9, cornerRadius: 0) {}
+                    .frame(width: maxWidth, height: 124)
+                    .clipped()
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(badge.color)
+                        .frame(width: 38, height: 38)
+                        .overlay {
+                            Text(badge.label)
+                                .font(.system(size: badge.label.count >= 3 ? 11 : 17, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(displayTitle)
+                            .font(.googleSans(size: 13, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                        Text(subtitleText)
+                            .font(.googleSans(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Button(action: openFile) {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Mở tệp")
+                }
+                if !timestampText.isEmpty {
+                    Text(timestampText)
+                        .font(.googleSans(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+        }
+        .frame(width: maxWidth, alignment: .leading)
+        .background { cardBackgroundView }
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            if liquidGlassEnabled {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(cardBorderStyle, lineWidth: 0.9)
+            }
+        }
+        .shadow(
+            color: liquidGlassEnabled ? Color.black.opacity(colorScheme == .dark ? 0.24 : 0.08) : .clear,
+            radius: liquidGlassEnabled ? 8 : 0,
+            y: liquidGlassEnabled ? 3 : 0
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .onTapGesture(perform: openFile)
+    }
+
+    @ViewBuilder
+    private var cardBackgroundView: some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        if liquidGlassEnabled {
+            ZStack {
+                shape.fill(colorScheme == .dark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.regularMaterial))
+                if isOutgoing {
+                    shape.fill(Color.accentColor.opacity(colorScheme == .dark ? 0.16 : 0.09))
+                } else {
+                    shape.fill(colorScheme == .dark ? Color.white.opacity(0.04) : Color.white.opacity(0.35))
+                }
+            }
+        } else {
+            shape.fill(solidCardBackground)
+        }
+    }
+
+    private var solidCardBackground: Color {
+        switch (isOutgoing, colorScheme) {
+        case (true, .dark):
+            return Color(.sRGB, red: 0.13, green: 0.21, blue: 0.34, opacity: 1)
+        case (true, _):
+            return Color(.sRGB, red: 0.89, green: 0.94, blue: 1.00, opacity: 1)
+        case (false, .dark):
+            return Color(.sRGB, white: 0.24, opacity: 1)
+        case (false, _):
+            return Color(.sRGB, white: 0.94, opacity: 1)
+        }
+    }
+
+    private var cardBorderStyle: AnyShapeStyle {
+        if liquidGlassEnabled {
+            let topOpacity: Double = colorScheme == .dark ? 0.26 : 0.65
+            let bottomOpacity: Double = colorScheme == .dark ? 0.06 : 0.10
+            let tint = isOutgoing ? Color.accentColor.opacity(colorScheme == .dark ? 0.45 : 0.32) : Color.white.opacity(topOpacity)
+            return AnyShapeStyle(LinearGradient(
+                colors: [tint, Color.primary.opacity(bottomOpacity)],
+                startPoint: .top,
+                endPoint: .bottom
+            ))
+        }
+        switch (isOutgoing, colorScheme) {
+        case (true, .dark):
+            return AnyShapeStyle(Color.accentColor.opacity(0.45))
+        case (true, _):
+            return AnyShapeStyle(Color.accentColor.opacity(0.30))
+        case (false, .dark):
+            return AnyShapeStyle(Color.white.opacity(0.10))
+        case (false, _):
+            return AnyShapeStyle(Color.black.opacity(0.08))
+        }
+    }
+
+    private func openFile() {
+        if attachment.url.hasPrefix("messengernative-media://") {
+            onOpen()
+        } else if let url = URL(string: attachment.url) {
+            NSWorkspace.shared.open(url)
+        } else {
+            onOpen()
+        }
+    }
+}
