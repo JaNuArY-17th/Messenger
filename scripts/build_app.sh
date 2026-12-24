@@ -35,8 +35,13 @@ if [[ "${1:-}" == "--injection" ]]; then
         'OTHER_LDFLAGS=$(inherited) -Xlinker -interposable' build
     BIN_PATH="$DERIVED_DATA/Build/Products/Debug"
 else
-    swift build -c release
-    BIN_PATH="$(swift build -c release --show-bin-path)"
+    if [[ "${MESSENGER_UNIVERSAL_BUILD:-0}" == 1 ]]; then
+        swift build -c release --arch arm64 --arch x86_64
+        BIN_PATH="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
+    else
+        swift build -c release
+        BIN_PATH="$(swift build -c release --show-bin-path)"
+    fi
 fi
 EXECUTABLE="$BIN_PATH/$APP_NAME"
 SWIFT_BUNDLE="$BIN_PATH/${APP_NAME}_${TARGET_NAME}.bundle"
@@ -52,6 +57,18 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$HELPERS_DIR"
 cp "$EXECUTABLE" "$MACOS_DIR/$APP_NAME"
 chmod +x "$MACOS_DIR/$APP_NAME"
 cp "$ROOT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
+DISPLAY_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$CONTENTS_DIR/Info.plist")"
+RELEASE_CHANNEL="$(/usr/libexec/PlistBuddy -c 'Print :MessengerReleaseChannel' "$CONTENTS_DIR/Info.plist" 2>/dev/null || true)"
+if [[ -n "$RELEASE_CHANNEL" ]]; then DISPLAY_VERSION="$DISPLAY_VERSION ($RELEASE_CHANNEL)"; fi
+plutil -replace CFBundleGetInfoString -string "$DISPLAY_VERSION" "$CONTENTS_DIR/Info.plist"
+mkdir -p "$CONTENTS_DIR/Frameworks"
+SPARKLE_FRAMEWORK="$ROOT_DIR/.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
+if [[ ! -d "$SPARKLE_FRAMEWORK" ]]; then swift package resolve; fi
+ditto "$SPARKLE_FRAMEWORK" "$CONTENTS_DIR/Frameworks/Sparkle.framework"
+if [[ -n "${MESSENGER_BUILD_NUMBER:-}" ]]; then
+    [[ "$MESSENGER_BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid build number' >&2; exit 1; }
+    plutil -replace CFBundleVersion -string "$MESSENGER_BUILD_NUMBER" "$CONTENTS_DIR/Info.plist"
+fi
 
 if [[ "${1:-}" == "--injection" ]]; then
     plutil -replace CFBundleIdentifier -string com.local.messengernative.dev "$CONTENTS_DIR/Info.plist"
@@ -62,9 +79,17 @@ fi
 
 echo "==> Building bundled local backend..."
 export GOEXPERIMENT="${GOEXPERIMENT:-jsonv2}"
-(cd "$ROOT_DIR/Backend" && go build -tags sqlite_fts5 -trimpath -ldflags="-s -w" -o "$HELPERS_DIR/MessengerBackend" .)
+if [[ "${MESSENGER_UNIVERSAL_BUILD:-0}" == 1 && "${1:-}" != "--injection" ]]; then
+    (cd "$ROOT_DIR/Backend" && CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 CC="clang -arch arm64" go build -tags sqlite_fts5 -trimpath -ldflags="-s -w" -o "$HELPERS_DIR/backend-arm64" .)
+    (cd "$ROOT_DIR/Backend" && CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 CC="clang -arch x86_64" go build -tags sqlite_fts5 -trimpath -ldflags="-s -w" -o "$HELPERS_DIR/backend-x86_64" .)
+    lipo -create "$HELPERS_DIR/backend-arm64" "$HELPERS_DIR/backend-x86_64" -output "$HELPERS_DIR/MessengerBackend"
+    rm "$HELPERS_DIR/backend-arm64" "$HELPERS_DIR/backend-x86_64"
+else
+    (cd "$ROOT_DIR/Backend" && go build -tags sqlite_fts5 -trimpath -ldflags="-s -w" -o "$HELPERS_DIR/MessengerBackend" .)
+fi
 chmod +x "$HELPERS_DIR/MessengerBackend"
 "$ROOT_DIR/scripts/copy-go-licenses.sh" "$RESOURCES_DIR/ThirdPartyLicenses"
+cp "$ROOT_DIR/.build/artifacts/sparkle/Sparkle/LICENSE" "$RESOURCES_DIR/ThirdPartyLicenses/Sparkle-LICENSE.txt"
 "$ROOT_DIR/scripts/package-corresponding-source.sh" "$RESOURCES_DIR"
 
 # Copy the SwiftPM resource bundle.
@@ -99,41 +124,12 @@ rm -rf "$ICONSET_DIR"
 "$ROOT_DIR/scripts/verify_native_bundle.sh" "$APP_BUNDLE"
 TMPDIR=/tmp "$ROOT_DIR/scripts/smoke_backend_bundle.sh" "$APP_BUNDLE"
 
-SIGNING_IDENTITY="${MESSENGER_NATIVE_SIGNING_IDENTITY:-}"
-NOTARY_PROFILE="${MESSENGER_NATIVE_NOTARY_PROFILE:-}"
-
-if [[ "${1:-}" == "--injection" ]]; then
-    # Local hot reload needs ad-hoc signing and must never be notarized.
-    SIGNING_IDENTITY=""
-    NOTARY_PROFILE=""
-fi
-
-if [[ -n "$SIGNING_IDENTITY" ]]; then
-    echo "==> Signing helper and app with hardened runtime..."
-    codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$HELPERS_DIR/MessengerBackend"
-    codesign --force --options runtime --timestamp --entitlements "$ROOT_DIR/scripts/call-media.entitlements" --sign "$SIGNING_IDENTITY" "$APP_BUNDLE"
-else
-    echo "==> Ad-hoc code signing $APP_BUNDLE..."
-    codesign --force --deep --sign - "$APP_BUNDLE"
-    codesign --force --sign - --entitlements "$ROOT_DIR/scripts/call-media.entitlements" "$APP_BUNDLE"
-fi
+echo "==> Ad-hoc code signing $APP_BUNDLE..."
+codesign --force --deep --sign - "$APP_BUNDLE"
+codesign --force --sign - --entitlements "$ROOT_DIR/scripts/call-media.entitlements" "$APP_BUNDLE"
 
 echo "==> Verifying bundle..."
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
-
-if [[ -n "$NOTARY_PROFILE" ]]; then
-    if [[ -z "$SIGNING_IDENTITY" ]]; then
-        echo "MESSENGER_NATIVE_NOTARY_PROFILE requires MESSENGER_NATIVE_SIGNING_IDENTITY." >&2
-        exit 1
-    fi
-    NOTARY_ARCHIVE="$BUILD_DIR/$APP_NAME-notarize.zip"
-    echo "==> Submitting $APP_BUNDLE for notarization..."
-    ditto -c -k --keepParent "$APP_BUNDLE" "$NOTARY_ARCHIVE"
-    xcrun notarytool submit "$NOTARY_ARCHIVE" --keychain-profile "$NOTARY_PROFILE" --wait
-    xcrun stapler staple "$APP_BUNDLE"
-    xcrun stapler validate "$APP_BUNDLE"
-    rm -f "$NOTARY_ARCHIVE"
-fi
 
 du -sh "$APP_BUNDLE"
 echo "Done! Single app bundle created at: $APP_BUNDLE"

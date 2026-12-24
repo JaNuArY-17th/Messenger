@@ -280,4 +280,51 @@ final class StoreAndLocalizationTests: XCTestCase {
         scroll.reset()
         XCTAssertTrue(scroll.following)
     }
+
+    func testPerPlatformNotificationPreferencesFilterCorrectly() {
+        let service = SettingsService()
+        let originalGlobal = service.notificationsEnabled
+        let originalDisabled = service.disabledNotificationProviders
+        defer {
+            service.notificationsEnabled = originalGlobal
+            service.disabledNotificationProviders = originalDisabled
+        }
+
+        service.notificationsEnabled = true
+        service.disabledNotificationProviders = []
+        XCTAssertTrue(service.isNotificationsEnabled(for: .messenger))
+        XCTAssertTrue(service.isNotificationsEnabled(for: .zalo))
+        XCTAssertTrue(NotificationManager.shared.isEnabled(for: .zalo))
+
+        service.setNotificationsEnabled(false, for: .zalo)
+        XCTAssertTrue(service.isNotificationsEnabled(for: .messenger))
+        XCTAssertFalse(service.isNotificationsEnabled(for: .zalo))
+        XCTAssertTrue(NotificationManager.shared.isEnabled(for: .messenger))
+        XCTAssertFalse(NotificationManager.shared.isEnabled(for: .zalo))
+
+        service.notificationsEnabled = false
+        XCTAssertFalse(service.isNotificationsEnabled(for: .messenger))
+        XCTAssertFalse(NotificationManager.shared.isEnabled(for: .messenger))
+    }
+
+    func testOverlayOcclusionRegistryBlocksInsideAndAllowsOutside() {
+        let registry = OverlayOcclusionRegistry()
+        XCTAssertFalse(registry.hasBlockingModal)
+
+        let panelRect = CGRect(x: 100, y: 100, width: 200, height: 120)
+        XCTAssertTrue(OverlayOcclusionRegistry.isPoint(CGPoint(x: 150, y: 150), occludedBy: [panelRect], hasModal: false))
+        XCTAssertFalse(OverlayOcclusionRegistry.isPoint(CGPoint(x: 50, y: 50), occludedBy: [panelRect], hasModal: false))
+        XCTAssertTrue(OverlayOcclusionRegistry.isPoint(CGPoint(x: 50, y: 50), occludedBy: [panelRect], hasModal: true))
+
+        registry.setModalBlocked(true, id: "settings")
+        XCTAssertTrue(registry.hasBlockingModal)
+        registry.setModalBlocked(false, id: "settings")
+        XCTAssertFalse(registry.hasBlockingModal)
+
+        registry.setPanelFrame(panelRect, id: "appActionMenu.root")
+        registry.setPanelFrame(CGRect(x: 310, y: 100, width: 150, height: 80), id: "appActionMenu.child")
+        XCTAssertEqual(registry.floatingPanelFrames.count, 2)
+        registry.removeAllPanels(withPrefix: "appActionMenu.")
+        XCTAssertTrue(registry.floatingPanelFrames.isEmpty)
+    }
 }

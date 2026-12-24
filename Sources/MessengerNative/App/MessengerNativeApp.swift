@@ -6,6 +6,7 @@ struct MessengerApp: App {
     @State private var store = WorkspaceStore()
     @State private var calls = CallCoordinator()
     @State private var backendProcess = BackendProcess.shared
+    @State private var updates = AppUpdateController()
     @State private var zaloFloatingChat = ZaloFloatingChatController()
     @AppStorage("zalo.floatingChat.enabled") private var zaloFloatingChatEnabled = false
     @AppStorage("messenger.appearance.colorScheme") private var appearanceColorScheme = AppearanceColorScheme.system.rawValue
@@ -33,6 +34,7 @@ struct MessengerApp: App {
             )
                 .frame(minWidth: 1060, minHeight: 580)
                 .environment(calls)
+                .environment(updates)
                 .tint(store.accentTheme.color)
                 .environment(\.font, .googleSans(size: 13))
                 .environment(\.liquidGlassEnabled, liquidGlassEnabled)
@@ -60,6 +62,7 @@ struct MessengerApp: App {
                     backendProcess.stop()
                 }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+                    updates.probe()
                     // Resume the Messenger connection promptly after macOS wakes.
                     store.syncConnectedProviders()
                     calls.reconcile(accounts: store.callAccounts)
@@ -69,6 +72,16 @@ struct MessengerApp: App {
         .windowToolbarStyle(.unifiedCompact)
         .defaultSize(width: 1260, height: 760)
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About Messenger") {
+                    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+                    let channel = Bundle.main.object(forInfoDictionaryKey: "MessengerReleaseChannel") as? String
+                    var options: [NSApplication.AboutPanelOptionKey: Any] = [.applicationVersion: version]
+                    if let channel { options[.applicationVersion] = "\(version) (\(channel))" }
+                    NSApp.orderFrontStandardAboutPanel(options: options)
+                }
+                Button("Check for Updates…") { updates.checkForUpdates() }
+            }
             CommandMenu("Calls") {
                 ForEach(store.callAccounts, id: \.self) { account in
                     Button("\(account.provider.title) call session…") {

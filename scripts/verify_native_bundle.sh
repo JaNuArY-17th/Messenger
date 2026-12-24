@@ -40,6 +40,14 @@ fi
 
 # SwiftPM's Bundle.module uses the package and target names.
 RESOURCE_BUNDLE="$APP_BUNDLE/Contents/Resources/Messenger_MessengerNative.bundle"
+if [[ ! -f "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle" ]]; then
+    echo "Embedded Sparkle framework missing." >&2
+    exit 1
+fi
+if ! otool -l "$APP_BUNDLE/Contents/MacOS/Messenger" | grep -F '@executable_path/../Frameworks' >/dev/null; then
+    echo "Sparkle framework search path missing." >&2
+    exit 1
+fi
 ICON_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$APP_BUNDLE/Contents/Info.plist")"
 ICON_PATH="$APP_BUNDLE/Contents/Resources/${ICON_NAME%.icns}.icns"
 if [[ -z "$ICON_NAME" || ! -s "$ICON_PATH" ]] || [[ "$(xxd -p -l 4 "$ICON_PATH")" != "69636e73" ]]; then

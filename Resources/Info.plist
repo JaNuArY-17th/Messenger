@@ -24,8 +24,20 @@
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
     <string>1.0.0</string>
+    <key>CFBundleGetInfoString</key>
+    <string>1.0.0 (beta)</string>
+    <key>MessengerReleaseChannel</key>
+    <string>beta</string>
     <key>CFBundleVersion</key>
     <string>1</string>
+    <key>SUFeedURL</key>
+    <string>https://github.com/JaNuArY-17th/Messenger/releases/download/update-feed/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string>0gQG0AcvznTlziM1GoQoVtnoOvHGiz37tTE9DKcIHBw=</string>
+    <key>SUEnableAutomaticChecks</key>
+    <false/>
+    <key>SUAllowsAutomaticUpdates</key>
+    <false/>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.social-networking</string>
     <key>LSMinimumSystemVersion</key>

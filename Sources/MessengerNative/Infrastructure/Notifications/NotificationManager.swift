@@ -11,6 +11,12 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
     public var isEnabled: Bool = true {
         didSet { if !isEnabled { removeZaloReminders() } }
     }
+    var disabledProviders: Set<MessagingProviderID> = [] {
+        didSet { if disabledProviders.contains(.zalo) { removeZaloReminders() } }
+    }
+    func isEnabled(for provider: MessagingProviderID) -> Bool {
+        isEnabled && !disabledProviders.contains(provider)
+    }
     public var onOpenThread: (@MainActor (String, String?) -> Void)?
     var onOpenProviderThread: (@MainActor (MessagingProviderID, String, String?) -> Void)?
     var onOpenCall: (@MainActor (MessagingAccountID) -> Void)?
@@ -46,7 +52,7 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
     }
 
     func notifyIncomingCall(account: MessagingAccountID) {
-        guard isBundledApp, isEnabled else { return }
+        guard isBundledApp, isEnabled(for: account.provider) else { return }
         let content = UNMutableNotificationContent()
         content.title = "Incoming \(account.provider.title) call"
         content.body = "Open the call window to answer."
@@ -58,7 +64,7 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
     }
 
     public func notifyIncomingMessage(threadTitle: String, body: String, threadId: String, accountID: String? = nil) {
-        guard isBundledApp, isEnabled else { return }
+        guard isBundledApp, isEnabled(for: .messenger) else { return }
         guard !NSApp.isActive else { return }
 
         let content = UNMutableNotificationContent()
@@ -79,7 +85,7 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
     }
 
     func notifyZaloMessage(_ thread: Conversation, account: String, accountName: String) {
-        guard isBundledApp, isEnabled, !NSApp.isActive else { return }
+        guard isBundledApp, isEnabled(for: .zalo), !NSApp.isActive else { return }
         let content = UNMutableNotificationContent()
         content.title = "\(thread.title) · \(accountName)"
         content.body = thread.snippet.isEmpty ? "Tin nhắn Zalo mới" : thread.snippet
@@ -96,9 +102,9 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [identifier])
         let delay = Double(reminder.remindAt) / 1000 - Date().timeIntervalSince1970
-        guard isEnabled, !reminder.completed, delay > 0 else { return false }
+        guard isEnabled(for: .zalo), !reminder.completed, delay > 0 else { return false }
         let settings = await center.notificationSettings()
-        guard isEnabled, settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return false }
+        guard isEnabled(for: .zalo), settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return false }
         let content = UNMutableNotificationContent()
         content.title = "Nhắc hẹn Zalo"
         content.body = reminder.title

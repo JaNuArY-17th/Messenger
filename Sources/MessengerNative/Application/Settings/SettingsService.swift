@@ -11,6 +11,7 @@ final class SettingsService {
         static let bubbleCornerRadius = "messenger.pref.bubbleCornerRadius"
         static let appLanguage = "messenger.pref.appLanguage"
         static let notificationsEnabled = "messenger.pref.notificationsEnabled"
+        static let disabledNotificationProviders = "messenger.pref.disabledNotificationProviders"
     }
 
     var accentTheme: AccentTheme {
@@ -34,6 +35,25 @@ final class SettingsService {
             NotificationManager.shared.isEnabled = notificationsEnabled
         }
     }
+    var disabledNotificationProviders: Set<MessagingProviderID> {
+        didSet {
+            let raw = disabledNotificationProviders.map(\.rawValue).sorted()
+            UserDefaults.standard.set(raw, forKey: PrefKey.disabledNotificationProviders)
+            NotificationManager.shared.disabledProviders = disabledNotificationProviders
+        }
+    }
+
+    func isNotificationsEnabled(for provider: MessagingProviderID) -> Bool {
+        notificationsEnabled && !disabledNotificationProviders.contains(provider)
+    }
+
+    func setNotificationsEnabled(_ enabled: Bool, for provider: MessagingProviderID) {
+        if enabled {
+            disabledNotificationProviders.remove(provider)
+        } else {
+            disabledNotificationProviders.insert(provider)
+        }
+    }
 
     init() {
         let defaults = UserDefaults.standard
@@ -45,6 +65,10 @@ final class SettingsService {
         self.bubbleCornerRadius = savedRadius > 0 ? savedRadius : 18.0
         self.appLanguage = defaults.string(forKey: PrefKey.appLanguage).flatMap(AppLanguage.init(rawValue:)) ?? .system
         self.notificationsEnabled = defaults.object(forKey: PrefKey.notificationsEnabled) as? Bool ?? true
+        let disabledRaw = defaults.stringArray(forKey: PrefKey.disabledNotificationProviders) ?? []
+        let disabledSet = Set(disabledRaw.compactMap(MessagingProviderID.init(rawValue:)))
+        self.disabledNotificationProviders = disabledSet
+        NotificationManager.shared.disabledProviders = disabledSet
 
     }
 }

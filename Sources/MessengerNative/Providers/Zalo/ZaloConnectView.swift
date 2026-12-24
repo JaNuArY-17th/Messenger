@@ -155,8 +155,8 @@ struct ZaloConnectView: View {
                     .foregroundStyle(Self.tint)
                     .padding(.top, 1)
                 Text(tr(
-                    "Nếu bỏ qua, bạn có thể mở lại giao diện đồng bộ bất cứ lúc nào tại: Cài đặt → Hệ thống & Thông báo → Zalo → Đồng bộ tin nhắn Zalo.",
-                    "If you skip, you can reopen sync anytime at: Settings → Engine & Notifications → Zalo → Zalo Message Sync."
+                    "Nếu bỏ qua, bạn có thể mở lại giao diện đồng bộ bất cứ lúc nào tại: Cài đặt → Nền tảng → Zalo → Đồng bộ tin nhắn Zalo.",
+                    "If you skip, you can reopen sync anytime at: Settings → Platform → Zalo → Zalo Message Sync."
                 ))
                 .font(.googleSans(size: 11.5))
                 .foregroundStyle(.secondary)

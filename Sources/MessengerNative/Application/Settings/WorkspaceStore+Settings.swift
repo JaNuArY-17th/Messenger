@@ -26,9 +26,21 @@ extension WorkspaceStore {
         get { settingsService.notificationsEnabled }
         set {
             settingsService.notificationsEnabled = newValue
-            if newValue, let zalo = zaloSession {
+            if newValue, settingsService.isNotificationsEnabled(for: .zalo), let zalo = zaloSession {
                 Task { await zalo.rescheduleLocalReminders() }
             }
+        }
+    }
+    func isNotificationsEnabled(for provider: MessagingProviderID) -> Bool {
+        settingsService.isNotificationsEnabled(for: provider)
+    }
+    func isPlatformNotificationToggleOn(for provider: MessagingProviderID) -> Bool {
+        !settingsService.disabledNotificationProviders.contains(provider)
+    }
+    func setNotificationsEnabled(_ enabled: Bool, for provider: MessagingProviderID) {
+        settingsService.setNotificationsEnabled(enabled, for: provider)
+        if enabled, provider == .zalo, settingsService.notificationsEnabled, let zalo = zaloSession {
+            Task { await zalo.rescheduleLocalReminders() }
         }
     }
 }

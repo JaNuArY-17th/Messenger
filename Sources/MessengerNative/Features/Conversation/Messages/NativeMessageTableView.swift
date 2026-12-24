@@ -131,6 +131,10 @@ final class ChatTableView: NSTableView {
     }
 
     override func mouseMoved(with event: NSEvent) {
+        if let window, OverlayOcclusionRegistry.shared.isOccluded(locationInWindow: event.locationInWindow, window: window) {
+            onHoveredRowChanged?(nil, nil)
+            return
+        }
         super.mouseMoved(with: event)
         let point = convert(event.locationInWindow, from: nil)
         let row = self.row(at: point)
@@ -274,6 +278,7 @@ struct NativeMessageTableView: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        let isModalBlocked = OverlayOcclusionRegistry.shared.hasBlockingModal
         context.coordinator.update(
             store: store,
             rows: rows,
@@ -283,6 +288,9 @@ struct NativeMessageTableView: NSViewRepresentable {
             actionMenu: actionMenu,
             reactionPicker: reactionPicker
         )
+        if isModalBlocked, let tableView = scrollView.documentView as? ChatTableView {
+            tableView.onHoveredRowChanged?(nil, nil)
+        }
     }
 
     static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {

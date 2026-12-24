@@ -116,17 +116,26 @@ struct AppActionMenuLayer: View {
                     .allowsHitTesting(false)
 
                     menuPanel(actions: presentation.actions, width: width, height: height, submenuActionID: presentation.submenuActionID, title: presentation.title)
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { menuGlobalFrames["root"] = $0 }
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                            menuGlobalFrames["root"] = $0
+                            OverlayOcclusionRegistry.shared.setPanelFrame($0, id: "appActionMenu.root")
+                        }
                         .offset(x: x, y: y)
 
                     if let submenu {
                         menuPanel(actions: submenu, width: childWidth, height: childHeight, submenuActionID: nil)
-                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { menuGlobalFrames["child"] = $0 }
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                                menuGlobalFrames["child"] = $0
+                                OverlayOcclusionRegistry.shared.setPanelFrame($0, id: "appActionMenu.child")
+                            }
                             .offset(x: childX, y: childY)
                     }
                 }
                 .onAppear { installMonitor() }
-                .onDisappear { removeMonitor() }
+                .onDisappear {
+                    removeMonitor()
+                    OverlayOcclusionRegistry.shared.removeAllPanels(withPrefix: "appActionMenu.")
+                }
             }
         }
     }

@@ -41,8 +41,10 @@ struct SettingsView: View {
                             generalContent
                         case .appearance:
                             appearanceContent
-                        case .engine:
-                            engineContent
+                        case .notifications:
+                            notificationContent
+                        case .platform:
+                            platformContent
                         }
                     }
                     .padding(22)
@@ -64,32 +66,10 @@ struct SettingsView: View {
                 .padding(.bottom, 10)
 
             ForEach(SettingsSection.allCases) { section in
-                let isSelected = selectedSection == section
-                Button {
-                    withAnimation(.easeOut(duration: 0.14)) {
-                        selectedSection = section
-                    }
-                } label: {
-                    HStack(spacing: 10) {
-                        SolarIcon(name: section.icon, size: 15)
-                            .frame(width: 20)
-                        Text(section.title(store.l10n))
-                            .font(.googleSans(size: 13, weight: isSelected ? .semibold : .medium))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(isSelected ? accent : Color.primary.opacity(0.78))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background {
-                        if isSelected {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(accent.opacity(colorScheme == .dark ? 0.18 : 0.12))
-                        }
-                    }
-                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                sidebarSectionButton(section)
+                if section == .platform, !store.connectedProviders.isEmpty {
+                    platformSubitems
                 }
-                .buttonStyle(.plain)
             }
 
             Spacer(minLength: 0)
@@ -101,9 +81,15 @@ struct SettingsView: View {
     }
 
     private var headerBar: some View {
-        HStack {
+        let headerTitle: String = {
+            if selectedSection == .platform, !store.connectedProviders.isEmpty {
+                return "\(store.l10n.platformLabel) · \(activeSettingsProvider.title)"
+            }
+            return selectedSection.title(store.l10n)
+        }()
+        return HStack {
             VStack(alignment: .leading, spacing: 3) {
-                Text(selectedSection.title(store.l10n))
+                Text(headerTitle)
                     .font(.googleSans(size: 18, weight: .bold))
                 Text(selectedSection.subtitle(store.l10n))
                     .font(.googleSans(size: 11.5))
@@ -177,15 +163,6 @@ struct SettingsView: View {
 
     private var appearanceContent: some View {
         VStack(alignment: .leading, spacing: 18) {
-            settingsCard(title: store.l10n.notificationsSection) {
-                settingsRow(title: store.l10n.enableNotificationsLabel, subtitle: store.l10n.notificationsHint) {
-                    Toggle("", isOn: $store.notificationsEnabled)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .tint(accent)
-                }
-            }
-
             settingsCard(title: store.l10n.appearanceTitle) {
                 settingsRow(title: store.l10n.languageLabel) {
                     segmentedPills(
@@ -300,44 +277,138 @@ struct SettingsView: View {
         }
     }
 
-    private var engineContent: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            if store.connectedProviders.count > 1 {
-                let selectedProviderBinding = Binding<MessagingProviderID>(
-                    get: {
-                        if let settingsProvider, store.connectedProviders.contains(settingsProvider) {
-                            return settingsProvider
-                        }
-                        if store.connectedProviders.contains(store.activeProviderID) {
-                            return store.activeProviderID
-                        }
-                        return store.connectedProviders[0]
-                    },
-                    set: { settingsProvider = $0 }
-                )
-                settingsCard(title: store.l10n.platformLabel) {
-                    settingsRow(title: store.l10n.platformLabel) {
-                        segmentedPills(
-                            items: store.connectedProviders,
-                            selection: selectedProviderBinding,
-                            label: { $0.title }
-                        )
-                    }
+    private func sidebarSectionButton(_ section: SettingsSection) -> some View {
+        let isSelected = selectedSection == section
+        let highlight = isSelected && section != .platform
+        return Button {
+            withAnimation(.easeOut(duration: 0.14)) {
+                selectedSection = section
+                if section == .platform, settingsProvider == nil {
+                    settingsProvider = activeSettingsProvider
                 }
             }
-            let activeSettingsProvider: MessagingProviderID = {
-                if let settingsProvider, store.connectedProviders.contains(settingsProvider) {
-                    return settingsProvider
+        } label: {
+            HStack(spacing: 10) {
+                SolarIcon(name: section.icon, size: 15)
+                    .frame(width: 20)
+                Text(section.title(store.l10n))
+                    .font(.googleSans(size: 13, weight: isSelected ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isSelected ? accent : Color.primary.opacity(0.78))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background {
+                if highlight {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(accent.opacity(colorScheme == .dark ? 0.18 : 0.12))
                 }
-                if store.connectedProviders.contains(store.activeProviderID) {
-                    return store.activeProviderID
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var platformSubitems: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(store.connectedProviders) { provider in
+                let isProviderSelected = selectedSection == .platform && activeSettingsProvider == provider
+                Button {
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        selectedSection = .platform
+                        settingsProvider = provider
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        ProviderMark(provider: provider, size: 15)
+                            .frame(width: 18, height: 18)
+                        Text(provider.title)
+                            .font(.googleSans(size: 12.5, weight: isProviderSelected ? .semibold : .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(isProviderSelected ? accent : Color.primary.opacity(0.75))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background {
+                        if isProviderSelected {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(accent.opacity(colorScheme == .dark ? 0.18 : 0.12))
+                        }
+                    }
+                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
-                return store.connectedProviders.first ?? store.activeProviderID
-            }()
-            if let view = store.providerSettingsView(for: activeSettingsProvider) {
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.leading, 18)
+        .padding(.top, 2)
+    }
+
+    private var activeSettingsProvider: MessagingProviderID {
+        if let settingsProvider, store.connectedProviders.contains(settingsProvider) {
+            return settingsProvider
+        }
+        if store.connectedProviders.contains(store.activeProviderID) {
+            return store.activeProviderID
+        }
+        return store.connectedProviders.first ?? store.activeProviderID
+    }
+
+    private var notificationContent: some View {
+        let providers = store.connectedProviders.isEmpty ? store.availableProviders : store.connectedProviders
+        return VStack(alignment: .leading, spacing: 18) {
+            settingsCard(title: store.l10n.notificationsSection) {
+                settingsRow(title: store.l10n.enableNotificationsLabel, subtitle: store.l10n.notificationsHint) {
+                    Toggle("", isOn: $store.notificationsEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(accent)
+                }
+            }
+
+            settingsCard(title: store.l10n.perPlatformNotificationsSection) {
+                ForEach(Array(providers.enumerated()), id: \.element.id) { index, provider in
+                    if index > 0 {
+                        rowDivider
+                    }
+                    HStack(spacing: 12) {
+                        ProviderMark(provider: provider, size: 18)
+                            .frame(width: 22, height: 22)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(provider.title)
+                                .font(.googleSans(size: 13, weight: .medium))
+                                .foregroundStyle(.primary)
+                            Text(store.l10n.perPlatformNotificationsHint)
+                                .font(.googleSans(size: 11.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 12)
+                        Toggle("", isOn: Binding(
+                            get: { store.isPlatformNotificationToggleOn(for: provider) },
+                            set: { store.setNotificationsEnabled($0, for: provider) }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(accent)
+                        .disabled(!store.notificationsEnabled)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .opacity(store.notificationsEnabled ? 1 : 0.55)
+                }
+            }
+        }
+    }
+
+    private var platformContent: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if !store.connectedProviders.isEmpty,
+               let view = store.providerSettingsView(for: activeSettingsProvider) {
                 view
             } else {
-                settingsCard(title: store.l10n.engineTitle) {
+                settingsCard(title: store.l10n.platformLabel) {
                     settingsRow(title: "No provider settings available") {
                         EmptyView()
                     }
@@ -511,28 +582,32 @@ struct SettingsView: View {
 private enum SettingsSection: String, CaseIterable, Identifiable {
     case general
     case appearance
-    case engine
+    case notifications
+    case platform
 
     var id: String { rawValue }
     func title(_ l10n: L10n) -> String {
         switch self {
         case .general: l10n.generalTitle
         case .appearance: l10n.appearanceTitle
-        case .engine: l10n.engineTitle
+        case .notifications: l10n.notificationsTitle
+        case .platform: l10n.platformLabel
         }
     }
     func subtitle(_ l10n: L10n) -> String {
         switch self {
         case .general: l10n.generalSubtitle
         case .appearance: l10n.appearanceSubtitle
-        case .engine: l10n.engineSubtitle
+        case .notifications: l10n.notificationsSubtitle
+        case .platform: l10n.platformSubtitle
         }
     }
     var icon: SolarIconName {
         switch self {
         case .general: .settings
         case .appearance: .paintBrush
-        case .engine: .cpu
+        case .notifications: .bell
+        case .platform: .layersMinimalistic
         }
     }
 }

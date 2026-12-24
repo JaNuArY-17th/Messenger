@@ -9,16 +9,21 @@ let package = Package(
     products: [
         .executable(name: "Messenger", targets: ["MessengerNative"])
     ],
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.1")
+    ],
     targets: [
         .executableTarget(
             name: "MessengerNative",
+            dependencies: [.product(name: "Sparkle", package: "Sparkle")],
             resources: [
                 .copy("Resources/Fonts"),
                 .copy("Resources/Icons"),
                 .copy("Resources/Images"),
                 .copy("Resources/Emoji"),
                 .copy("Resources/emoji-test.txt")
-            ]
+            ],
+            linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
         .testTarget(
             name: "MessengerNativeTests",

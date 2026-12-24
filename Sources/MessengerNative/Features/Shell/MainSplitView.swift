@@ -30,6 +30,17 @@ struct MainSplitView: View {
     @State private var actionMenu = AppActionMenuController()
     @State private var reactionPicker = ReactionPickerController()
 
+    private var isRootModalPresented: Bool {
+        showConnectModal ||
+        isSettingsPresented ||
+        store.inspectingReactionsForMessage != nil ||
+        store.showQuickSwitcher ||
+        store.showNewChatSheet ||
+        store.showRestoreSheet ||
+        store.forwardingMessage != nil ||
+        store.pendingUnsendMessage != nil
+    }
+
     var body: some View {
         ZStack {
             if !store.hasConnectedAccount {
@@ -178,6 +189,7 @@ struct MainSplitView: View {
                                     ChatEmojiPickerOverlay(store: store, threadID: threadID) {
                                         emojiPickerThreadID = nil
                                     }
+                                    .registerOverlayOcclusionFrame(id: "detail.emojiPicker")
                                     .zIndex(10)
                                 }
 
@@ -186,6 +198,7 @@ struct MainSplitView: View {
                                     ChatNicknameEditorOverlay(store: store, threadID: threadID, target: nicknameMember) {
                                         nicknameEditorThreadID = nil
                                     }
+                                    .registerOverlayOcclusionFrame(id: "detail.nicknameEditor")
                                     .zIndex(11)
                                 }
 
@@ -193,6 +206,7 @@ struct MainSplitView: View {
                                    (store.selectedThreadID != nil || store.activeHeader != nil),
                                    store.previewImageURL != nil {
                                     PhotoViewerOverlay(store: store)
+                                        .registerOverlayOcclusionFrame(id: "detail.photoViewer")
                                         .transition(.opacity)
                                         .zIndex(5)
                                 }
@@ -284,10 +298,13 @@ struct MainSplitView: View {
             }
         }
         .ignoresSafeArea(.container, edges: .top)
-        .environment(\.conversationInteractionEnabled, !showConnectModal)
-        .allowsHitTesting(!showConnectModal)
-        .disabled(showConnectModal)
-        .accessibilityHidden(showConnectModal)
+        .environment(\.conversationInteractionEnabled, !isRootModalPresented)
+        .allowsHitTesting(!isRootModalPresented)
+        .disabled(isRootModalPresented)
+        .accessibilityHidden(isRootModalPresented)
+        .onChange(of: isRootModalPresented, initial: true) { _, blocked in
+            OverlayOcclusionRegistry.shared.setModalBlocked(blocked, id: "mainSplitView.modal")
+        }
         .background {
             ZStack {
                 if !liquidGlassEnabled {
@@ -564,6 +581,7 @@ private struct HorizontalResizeCursorRegion: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        let _ = OverlayOcclusionRegistry.shared.hasBlockingModal
         nsView.window?.invalidateCursorRects(for: nsView)
     }
 }
@@ -571,6 +589,7 @@ private struct HorizontalResizeCursorRegion: NSViewRepresentable {
 private final class HorizontalResizeCursorView: NSView {
     override func resetCursorRects() {
         super.resetCursorRects()
+        guard !OverlayOcclusionRegistry.shared.hasBlockingModal else { return }
         addCursorRect(bounds, cursor: .resizeLeftRight)
     }
 }

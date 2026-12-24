@@ -14,7 +14,7 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$SOURCE_DIR" "$DEST_DIR"
-for path in Package.swift LICENSE Resources Sources Tests Backend scripts docs .github; do
+for path in Package.swift Package.resolved LICENSE RELEASING.md Resources Sources Tests Backend scripts docs .github; do
     if [[ -e "$ROOT_DIR/$path" ]]; then
         cp -R "$ROOT_DIR/$path" "$SOURCE_DIR/"
     fi

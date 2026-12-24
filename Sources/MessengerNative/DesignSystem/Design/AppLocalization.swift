@@ -212,8 +212,13 @@ public struct L10n: Sendable {
     public var startAtLoginRequiresApproval: String { text("Cần cho phép trong Cài đặt hệ thống → Mục đăng nhập.", "Allow in System Settings → Login Items.") }
     public var startAtLoginUnavailable: String { text("Chỉ khả dụng khi chạy từ gói ứng dụng (.app).", "Available when running from the packaged app (.app).") }
     public var platformLabel: String { text("Nền tảng", "Platform") }
+    public var platformSubtitle: String { text("Cài đặt kết nối và đồng bộ cho từng nền tảng", "Connection and sync settings for each platform") }
     public var appearanceTitle: String { text("Giao diện", "Appearance") }
     public var appearanceSubtitle: String { text("Chế độ màu, hiệu ứng kính và kiểu chữ", "Color scheme, glass and chat styling") }
+    public var notificationsTitle: String { text("Thông báo", "Notification") }
+    public var notificationsSubtitle: String { text("Bật tắt thông báo toàn ứng dụng và từng nền tảng", "Manage app-wide and per-platform notifications") }
+    public var perPlatformNotificationsSection: String { text("Thông báo theo nền tảng", "Per-Platform Notifications") }
+    public var perPlatformNotificationsHint: String { text("Bật hoặc tắt thông báo macOS cho từng nền tảng riêng lẻ.", "Enable or disable macOS notifications for each platform.") }
     public var engineTitle: String { text("Hệ thống & Thông báo", "Engine & Notifications") }
     public var engineSubtitle: String { text("Kết nối, đồng bộ và thông báo macOS", "Connection, sync and macOS notifications") }
     public var languageLabel: String { text("Ngôn ngữ", "Language") }

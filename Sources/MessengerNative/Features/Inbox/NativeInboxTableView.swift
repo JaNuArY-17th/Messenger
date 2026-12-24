@@ -861,6 +861,10 @@ final class InboxTableView: NSTableView {
     }
 
     override func mouseMoved(with event: NSEvent) {
+        if let window, OverlayOcclusionRegistry.shared.isOccluded(locationInWindow: event.locationInWindow, window: window) {
+            onHoveredRowChanged?(nil)
+            return
+        }
         super.mouseMoved(with: event)
         let point = convert(event.locationInWindow, from: nil)
         let row = self.row(at: point)
@@ -943,7 +947,11 @@ struct NativeInboxTableView: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        let isModalBlocked = OverlayOcclusionRegistry.shared.hasBlockingModal
         context.coordinator.update(rows: rows, config: config, restoredOffset: restoredOffset, actions: actions)
+        if isModalBlocked, let tableView = scrollView.documentView as? InboxTableView {
+            tableView.onHoveredRowChanged?(nil)
+        }
     }
 
     static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {

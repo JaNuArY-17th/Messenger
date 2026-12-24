@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct NavigationRailView: View {
+    @Environment(AppUpdateController.self) private var updates
     @Bindable var store: WorkspaceStore
     @Binding var isExpanded: Bool
     let onToggleExpand: () -> Void
@@ -75,6 +76,19 @@ struct NavigationRailView: View {
             }
             Spacer(minLength: 12)
 
+            if let version = updates.availableVersion {
+                Button {
+                    updates.installUpdate()
+                } label: {
+                    SolarIcon(name: .refresh, size: 20)
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(Color(red: 0, green: 0.52, blue: 1), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Cập nhật Messenger \(version)")
+                .accessibilityLabel("Cập nhật Messenger \(version)")
+            }
             footer
         }
         .padding(.horizontal, isExpanded ? 4 : 2)

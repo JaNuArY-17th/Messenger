@@ -82,7 +82,10 @@ struct ReactionPickerLayer: View {
 
                     reactionPickerBar(for: presentation)
                         .onGeometryChange(for: CGSize.self) { $0.size } action: { pickerSize = $0 }
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { pickerGlobalFrame = $0 }
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                            pickerGlobalFrame = $0
+                            OverlayOcclusionRegistry.shared.setPanelFrame($0, id: "reactionPicker")
+                        }
                         .offset(x: x, y: y)
                         .transition(.scale(scale: 0.9, anchor: .bottom).combined(with: .opacity))
                 }
@@ -91,6 +94,7 @@ struct ReactionPickerLayer: View {
                     removeMonitor()
                     hoveredEmoji = nil
                     pickerGlobalFrame = .zero
+                    OverlayOcclusionRegistry.shared.setPanelFrame(nil, id: "reactionPicker")
                 }
             }
         }

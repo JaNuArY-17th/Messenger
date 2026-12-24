@@ -1,4 +1,4 @@
-name: macOS app bundle
+name: macOS DMG
 
 on:
   push:
@@ -16,40 +16,124 @@ env:
 jobs:
   build:
     runs-on: macos-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.version.outputs.build }}
+      tag: ${{ steps.version.outputs.tag }}
+      channel: ${{ steps.version.outputs.channel }}
     steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
         with:
           go-version-file: Backend/go.mod
           cache-dependency-path: Backend/go.sum
+
+      - name: Read release version
+        id: version
+        run: |
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)
+          channel=$(/usr/libexec/PlistBuddy -c 'Print :MessengerReleaseChannel' Resources/Info.plist 2>/dev/null || true)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid version'; exit 1; }
+          build=$((GITHUB_RUN_NUMBER + 1))
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "tag=v${version}-build.${build}" >> "$GITHUB_OUTPUT"
 
       - name: Check Go backend
         working-directory: Backend
         run: |
           go test -tags sqlite_fts5 -race -count=1 ./...
           go vet -tags sqlite_fts5 ./...
-
       - name: Check Swift app
         run: swift test
 
-      - name: Build and verify the single app bundle
+      - name: Build ad hoc signed DMG
+        env:
+          MESSENGER_BUILD_NUMBER: ${{ steps.version.outputs.build }}
+          MESSENGER_UNIVERSAL_BUILD: '1'
         run: |
           ./scripts/build_app.sh
-          test -x build/Messenger.app/Contents/MacOS/Messenger
-          test -x build/Messenger.app/Contents/Helpers/MessengerBackend
-          test -s build/Messenger.app/Contents/Resources/CorrespondingSource.zip
-          unzip -t build/Messenger.app/Contents/Resources/CorrespondingSource.zip
-          ./scripts/verify_native_bundle.sh build/Messenger.app
-          codesign --verify --deep --strict --verbose=2 build/Messenger.app
-          ditto -c -k --keepParent build/Messenger.app build/Messenger-macos.zip
+          for binary in build/Messenger.app/Contents/MacOS/Messenger build/Messenger.app/Contents/Helpers/MessengerBackend; do
+            for arch in arm64 x86_64; do
+              lipo -archs "$binary" | tr ' ' '\n' | grep -Fx "$arch"
+            done
+          done
+          ./scripts/package_dmg.sh build/Messenger.app build/Messenger-macos.dmg
 
-      - name: Upload app bundle
-        uses: actions/upload-artifact@v4
+      - name: Sign DMG for Sparkle
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_BUILD: ${{ steps.version.outputs.build }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set +x
+          : "${SPARKLE_PRIVATE_KEY:?Missing SPARKLE_PRIVATE_KEY}"
+          umask 077
+          key="$RUNNER_TEMP/sparkle.key"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$SPARKLE_PRIVATE_KEY" > "$key"
+          signature=$(.build/artifacts/sparkle/Sparkle/bin/sign_update --ed-key-file "$key" -p build/Messenger-macos.dmg)
+          python3 scripts/create_appcast.py --version "$RELEASE_VERSION" --build "$RELEASE_BUILD" \
+            --url "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/Messenger-macos.dmg" \
+            --signature "$signature" --archive build/Messenger-macos.dmg --output build/appcast.xml
+
+      - uses: actions/upload-artifact@v4
         with:
-          name: Messenger-macos-${{ runner.arch }}
-          path: build/Messenger-macos.zip
+          name: Messenger-macOS-DMG
+          path: |
+            build/Messenger-macos.dmg
+            build/appcast.xml
           if-no-files-found: error
           retention-days: 14
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: messenger-release-feed
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Messenger-macOS-DMG
+          path: release
+      - name: Publish DMG
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+          RELEASE_BUILD: ${{ needs.build.outputs.build }}
+          RELEASE_TAG: ${{ needs.build.outputs.tag }}
+          RELEASE_CHANNEL: ${{ needs.build.outputs.channel }}
+        run: |
+          set -euo pipefail
+          title="Messenger $RELEASE_VERSION"
+          prerelease=false
+          if [[ "$RELEASE_CHANNEL" == beta ]]; then
+            title="$title (beta)"
+            prerelease=true
+          fi
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" release/Messenger-macos.dmg --target "$GITHUB_SHA" \
+              --title "$title · build $RELEASE_BUILD" --notes "Build $RELEASE_BUILD from $GITHUB_SHA" --prerelease="$prerelease"
+          else
+            gh release download "$RELEASE_TAG" --pattern Messenger-macos.dmg --dir "$RUNNER_TEMP"
+            cmp release/Messenger-macos.dmg "$RUNNER_TEMP/Messenger-macos.dmg" || {
+              echo 'Existing release differs. Push a new commit.'; exit 1;
+            }
+          fi
+          if ! gh release view update-feed >/dev/null 2>&1; then
+            gh release create update-feed --target "$GITHUB_SHA" --prerelease --title 'Messenger update feed' --notes 'Sparkle appcast feed.'
+          fi
+          mkdir -p "$RUNNER_TEMP/old-feed"
+          if gh release download update-feed --pattern appcast.xml --dir "$RUNNER_TEMP/old-feed" 2>/dev/null; then
+            old_build=$(python3 -c 'import sys,xml.etree.ElementTree as E; print(E.parse(sys.argv[1]).findtext(".//{http://www.andymatuschak.org/xml-namespaces/sparkle}version"))' "$RUNNER_TEMP/old-feed/appcast.xml")
+            if (( old_build >= RELEASE_BUILD )); then exit 0; fi
+          fi
+          gh release upload update-feed release/appcast.xml --clobber
