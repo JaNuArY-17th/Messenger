@@ -156,12 +156,10 @@ struct ChatView: View {
         if isDropTargeted {
             ZStack {
                 Rectangle()
-                    .fill(.ultraThinMaterial)
+                    .fill(.regularMaterial)
                     .opacity(0.65)
                 Rectangle()
                     .fill((colorScheme == .dark ? Color.black : Color.white).opacity(0.22))
-                Rectangle()
-                    .fill(accent.opacity(0.08))
                 if liquidGlassEnabled {
                     Rectangle()
                         .strokeBorder(accent.opacity(0.75), style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
@@ -175,32 +173,16 @@ struct ChatView: View {
                 }
                 .padding(.horizontal, 24)
                 .padding(.vertical, 18)
-                .liquidGlassSurface(cornerRadius: 14, tint: accent, shadowRadius: 16, shadowY: 8)
+                .liquidGlassSurface(cornerRadius: 14, shadowRadius: 16, shadowY: 8)
             }
             .transition(.opacity)
         }
     }
 
-    // Chat backgrounds follow the app's system appearance for every conversation.
-    // Note: MainSplitView already applies .frostedSquircleSurface() on the outer container,
-    // so avoid stacking a second .ultraThinMaterial layer here during panel animations.
+    // Chat backgrounds follow the enclosing container's surface in both modes.
     @ViewBuilder
     private var chatBackdrop: some View {
-        if liquidGlassEnabled {
-            ZStack {
-                Rectangle().fill(Color.primary.opacity(colorScheme == .dark ? 0.04 : 0.02))
-                LinearGradient(
-                    colors: [
-                        Color.white.opacity(colorScheme == .dark ? 0.06 : 0.22),
-                        Color.clear
-                    ],
-                    startPoint: .top,
-                    endPoint: .center
-                )
-            }
-        } else {
-            Color(nsColor: .controlBackgroundColor)
-        }
+        Color.clear
     }
 
     // MARK: - Web-Matched Liquid Glass Chat Header
@@ -213,17 +195,7 @@ struct ChatView: View {
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(theme?.color(theme?.title) ?? .primary)
                         .frame(width: 34, height: 34)
-                        .background(
-                            Color.primary.opacity(colorScheme == .dark ? 0.13 : 0.08),
-                            in: Circle()
-                        )
-                        .overlay {
-                            if liquidGlassEnabled {
-                                Circle()
-                                    .fill(.ultraThinMaterial)
-                                    .opacity(0.28)
-                            }
-                        }
+                        .nativeGlass(in: Circle())
                 }
                 .buttonStyle(.plain)
                 .help("Show chat list")
@@ -300,14 +272,6 @@ struct ChatView: View {
         .padding(.vertical, 10)
         .background {
             if let color = theme?.color(theme?.header) { color }
-            else if liquidGlassEnabled { Rectangle().fill(.ultraThinMaterial) }
-        }
-        .overlay(alignment: .bottom) {
-            if liquidGlassEnabled {
-                Rectangle()
-                    .fill(Color.white.opacity(0.08))
-                    .frame(height: 0.5)
-            }
         }
     }
 

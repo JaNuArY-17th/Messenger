@@ -9,6 +9,7 @@ struct ContinuousWindowBackground: NSViewRepresentable {
         view.isSolid = isSolid
         return view
     }
+
     func updateNSView(_ nsView: NSView, context: Context) {
         guard let view = nsView as? WindowView else { return }
         view.isSolid = isSolid
@@ -17,6 +18,26 @@ struct ContinuousWindowBackground: NSViewRepresentable {
 
     private final class WindowView: NSView {
         var isSolid = false
+        private static let windowRadius: CGFloat = 26
+        private var isObservingWindow = false
+
+        @discardableResult
+        private static func applyCornerRadius(_ radius: CGFloat, to window: NSWindow) -> Bool {
+            let selector = NSSelectorFromString("_setCornerRadius:")
+            typealias Setter = @convention(c) (AnyObject, Selector, CGFloat) -> Void
+            var applied = false
+            for target in [window as NSObject, window.contentView?.superview as NSObject?].compactMap({ $0 })
+            where target.responds(to: selector) {
+                guard let method = class_getInstanceMethod(type(of: target), selector) else { continue }
+                unsafeBitCast(method_getImplementation(method), to: Setter.self)(target, selector, radius)
+                applied = true
+            }
+            if applied {
+                window.contentView?.superview?.needsDisplay = true
+                window.invalidateShadow()
+            }
+            return applied
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -24,13 +45,51 @@ struct ContinuousWindowBackground: NSViewRepresentable {
             window.styleMask.insert(.fullSizeContentView)
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
-            window.toolbar?.showsBaselineSeparator = false
+            window.toolbarStyle = .unifiedCompact
+            if window.toolbar == nil {
+                let toolbar = NSToolbar(identifier: "MessengerMainWindowToolbar")
+                toolbar.showsBaselineSeparator = false
+                window.toolbar = toolbar
+            } else {
+                window.toolbar?.showsBaselineSeparator = false
+            }
+            window.contentView?.layer?.cornerRadius = 0
+            window.contentView?.layer?.masksToBounds = false
             updateWindowBackground()
+
+            DispatchQueue.main.async { [weak window] in
+                guard let window else { return }
+                _ = Self.applyCornerRadius(Self.windowRadius, to: window)
+            }
+
+            if !isObservingWindow {
+                isObservingWindow = true
+                for name in [
+                    NSWindow.didExitFullScreenNotification,
+                    NSWindow.didEndLiveResizeNotification,
+                    NSWindow.didBecomeKeyNotification
+                ] {
+                    NotificationCenter.default.addObserver(
+                        forName: name,
+                        object: window,
+                        queue: .main
+                    ) { [weak window] _ in
+                        MainActor.assumeIsolated {
+                            if let window {
+                                _ = Self.applyCornerRadius(Self.windowRadius, to: window)
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         func updateWindowBackground() {
             guard let window else { return }
-            let color: NSColor = isSolid ? .windowBackgroundColor : .clear
+            let isDark = window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let color: NSColor = isSolid
+                ? NSColor(white: isDark ? 0.105 : 0.92, alpha: 1.0)
+                : .clear
             if window.backgroundColor != color { window.backgroundColor = color }
             if window.isOpaque != isSolid { window.isOpaque = isSolid }
         }

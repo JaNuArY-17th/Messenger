@@ -29,7 +29,9 @@ struct ConnectInputRow<Content: View>: View {
 
 struct ConnectHelpPanel: View {
     let lines: [String]
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -40,11 +42,11 @@ struct ConnectHelpPanel: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 13)
         .padding(.vertical, 11)
-        .background(liquidGlassEnabled ? AnyShapeStyle(.thinMaterial) : AnyShapeStyle(Color(nsColor: .controlBackgroundColor)), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .nativeGlass(13)
         .overlay {
-            if liquidGlassEnabled {
+            if liquidGlassEnabled && !reduceTransparency {
                 RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.8)
+                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08), lineWidth: 0.75)
             }
         }
     }

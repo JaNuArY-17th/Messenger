@@ -19,6 +19,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waConsumerApplication"
 	"go.mau.fi/whatsmeow/proto/waMediaTransport"
+	"go.mau.fi/whatsmeow/proto/waMsgApplication"
 	waTypes "go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
@@ -96,7 +97,13 @@ func waMediaTypeFromString(mediaType string) whatsmeow.MediaType {
 	}
 }
 
-func sendE2EEMediaMessage(ctx context.Context, db *sql.DB, notifier *eventstore.Notifier, waClient *whatsmeow.Client, selfUserID int64, threadID string, isGroup bool, filename, mimeType, attKind string, payload []byte, imgW, imgH int64) (string, string, error) {
+type mediaReply struct {
+	id     string
+	sender int64
+	body   string
+}
+
+func sendE2EEMediaMessage(ctx context.Context, db *sql.DB, notifier *eventstore.Notifier, waClient *whatsmeow.Client, selfUserID int64, threadID string, isGroup bool, filename, mimeType, attKind string, payload []byte, imgW, imgH int64, replies ...*mediaReply) (string, string, error) {
 	if waClient == nil || !waClient.IsConnected() || !waClient.IsLoggedIn() {
 		return "", "", errors.New("encrypted Messenger is not connected")
 	}
@@ -197,7 +204,16 @@ func sendE2EEMediaMessage(ctx context.Context, db *sql.DB, notifier *eventstore.
 	}
 	targetJID := waTypes.NewJID(threadID, server)
 	id := strconv.FormatInt(methods.GenerateEpochID()&^(0x1f<<17), 10)
-	resp, err := waClient.SendFBMessage(ctx, targetJID, consumerApp, nil, whatsmeow.SendRequestExtra{ID: id})
+	var metadata *waMsgApplication.MessageApplication_Metadata
+	var reply *mediaReply
+	if len(replies) > 0 {
+		reply = replies[0]
+	}
+	if reply != nil {
+		participant := waTypes.NewJID(strconv.FormatInt(reply.sender, 10), waTypes.MessengerServer).String()
+		metadata = &waMsgApplication.MessageApplication_Metadata{QuotedMessage: &waMsgApplication.MessageApplication_Metadata_QuotedMessage{StanzaID: &reply.id, Participant: &participant}}
+	}
+	resp, err := waClient.SendFBMessage(ctx, targetJID, consumerApp, metadata, whatsmeow.SendRequestExtra{ID: id})
 	ack := encryptedAck(id, resp, err)
 	if ack.state != "sent" {
 		return "", "", errors.New("encrypted attachment send " + ack.state)
@@ -216,6 +232,11 @@ func sendE2EEMediaMessage(ctx context.Context, db *sql.DB, notifier *eventstore.
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, `INSERT INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, send_status) VALUES (?, ?, ?, '', ?, 1, 2) ON CONFLICT(id) DO UPDATE SET outgoing=1, send_status=2`, msgID, threadID, senderID, ts); err != nil {
 		return "", "", fmt.Errorf("attachment acknowledged; local message unavailable: %w", err)
+	}
+	if reply != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE messages SET reply_to_id=?,reply_to_sender_id=?,reply_to_snippet=? WHERE id=?`, reply.id, strconv.FormatInt(reply.sender, 10), reply.body, msgID); err != nil {
+			return "", "", fmt.Errorf("attachment acknowledged; local reply unavailable: %w", err)
+		}
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO message_attachments (attachment_id, message_id, filename, mime_type, attachment_kind, playable_url, preview_width, preview_height, file_size, media_key, file_sha256, file_enc_sha256, direct_path, media_type, object_id, server_media_type, is_encrypted, local_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT(attachment_id) DO UPDATE SET message_id=excluded.message_id, local_data=excluded.local_data`,
 		attID, msgID, filename, mimeType, attKind, uploaded.URL, imgW, imgH, int64(len(payload)), uploaded.MediaKey, uploaded.FileSHA256, uploaded.FileEncSHA256, uploaded.DirectPath, string(waMediaType), uploaded.ObjectID, attKind, payload); err != nil {

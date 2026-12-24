@@ -18,6 +18,7 @@ enum SolarIconName: String {
     case closeCircle = "close-circle"
     case cpu
     case dangerTriangle = "danger-triangle"
+    case downloadMinimalistic = "download-minimalistic"
     case eye
     case eyeOff = "eye-off"
     case fileSend = "file-send"

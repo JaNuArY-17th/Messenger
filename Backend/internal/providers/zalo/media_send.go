@@ -75,6 +75,7 @@ func (s *state) sendSticker(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("id")
 	threadID, typ, ok := parseThread(key)
 	var in struct {
+		ReplyTo         string `json:"replyTo"`
 		ID              int    `json:"id"`
 		CateID          int    `json:"cateID"`
 		Type            int    `json:"type"`
@@ -84,6 +85,10 @@ func (s *state) sendSticker(w http.ResponseWriter, r *http.Request) {
 		FrameDurationMs int    `json:"frameDurationMs"`
 	}
 	if !decode(w, r, &in) {
+		return
+	}
+	if in.ReplyTo != "" {
+		http.Error(w, "Zalo does not support sending stickers with a reply through the current protocol", http.StatusUnprocessableEntity)
 		return
 	}
 	if !ok || in.ID <= 0 {

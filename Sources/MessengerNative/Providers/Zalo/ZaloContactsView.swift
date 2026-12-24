@@ -836,13 +836,10 @@ struct ZaloContactsDetailView: View {
     private func cardSurface(cornerRadius: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         if liquidGlassEnabled {
-            shape
-                .fill(.ultraThinMaterial)
+            Color.clear
+                .nativeGlass(in: shape)
                 .overlay {
-                    shape.fill(Color.white.opacity(colorScheme == .dark ? 0.07 : 0.48))
-                }
-                .overlay {
-                    shape.strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.14 : 0.55), lineWidth: 0.75)
+                    shape.strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08), lineWidth: 0.75)
                 }
                 .shadow(color: .black.opacity(colorScheme == .dark ? 0.22 : 0.06), radius: 6, y: 2)
         } else {

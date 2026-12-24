@@ -267,11 +267,7 @@ struct ZaloCategoryManagementView: View {
             }
         }
         .padding(18)
-        .background {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(liquidGlassEnabled ? Color.clear : Color(nsColor: .windowBackgroundColor))
-                .background { if liquidGlassEnabled { RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.ultraThinMaterial) } }
-        }
+        .nativeGlass(18)
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10), lineWidth: 1))
         .task { await store.refreshCategories() }
         .confirmationDialog("Xóa thẻ ‘\(deleting?.name ?? "")’?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {

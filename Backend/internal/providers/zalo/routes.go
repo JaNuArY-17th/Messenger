@@ -423,6 +423,10 @@ func (s *state) messages(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Err(); err != nil {
 			return nil, false, err
 		}
+		rows.Close()
+		if err := s.hydrateReplyAttachments(r.Context(), account, key, out); err != nil {
+			return nil, false, err
+		}
 		if rxMap := s.loadMessageReactions(r.Context(), account, key, msgIDs); len(rxMap) > 0 {
 			for i := range out {
 				if agg, ok := rxMap[out[i].ID]; ok {

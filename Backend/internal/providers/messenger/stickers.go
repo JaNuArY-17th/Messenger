@@ -73,9 +73,10 @@ func registerStickerRoutes(mux *http.ServeMux, state *messengerRuntime) {
 
 	mux.HandleFunc("POST /v1/threads/{threadID}/stickers", func(w http.ResponseWriter, r *http.Request) {
 		var command struct {
-			ClientRequestID string `json:"clientRequestID"`
-			StickerID       string `json:"stickerID"`
-			PackID          string `json:"packID"`
+			ClientRequestID  string `json:"clientRequestID"`
+			StickerID        string `json:"stickerID"`
+			PackID           string `json:"packID"`
+			ReplyToMessageID string `json:"replyToMessageID"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
 		if err := json.NewDecoder(r.Body).Decode(&command); err != nil || command.ClientRequestID == "" || command.StickerID == "" {
@@ -130,10 +131,19 @@ func registerStickerRoutes(mux *http.ServeMux, state *messengerRuntime) {
 			http.Error(w, "thread unavailable", http.StatusBadRequest)
 			return
 		}
+		var reply *mediaReply
+		if command.ReplyToMessageID != "" {
+			reply = &mediaReply{id: command.ReplyToMessageID}
+			if err := db.QueryRowContext(r.Context(), `SELECT sender_id,body FROM messages WHERE id=? AND thread_id=?`, reply.id, r.PathValue("threadID")).Scan(&reply.sender, &reply.body); err != nil || reply.sender <= 0 {
+				http.Error(w, "Reply target unavailable", http.StatusConflict)
+				return
+			}
+		}
 		payloadHash, err := outboxstore.FingerprintPayload(outboxstore.PayloadFingerprint{
-			Kind:     "sticker",
-			ThreadID: r.PathValue("threadID"),
-			Body:     "sticker:" + command.StickerID,
+			Kind:             "sticker",
+			ThreadID:         r.PathValue("threadID"),
+			Body:             "sticker:" + command.StickerID,
+			ReplyToMessageID: command.ReplyToMessageID,
 		})
 		if err != nil {
 			http.Error(w, "could not fingerprint send request", http.StatusInternalServerError)
@@ -180,7 +190,7 @@ func registerStickerRoutes(mux *http.ServeMux, state *messengerRuntime) {
 			if resolvedMIME == "" {
 				resolvedMIME = firstNonEmpty(mimeType, "image/webp")
 			}
-			_, _, sendErr := sendE2EEMediaMessage(sendCtx, db, state.events, waClient, self, r.PathValue("threadID"), group, "sticker.webp", resolvedMIME, "sticker", payload, width, height)
+			_, _, sendErr := sendE2EEMediaMessage(sendCtx, db, state.events, waClient, self, r.PathValue("threadID"), group, "sticker.webp", resolvedMIME, "sticker", payload, width, height, reply)
 			if sendErr != nil {
 				_, _ = db.ExecContext(context.Background(), `UPDATE outbox SET state='uncertain' WHERE request_id=?`, command.ClientRequestID)
 				http.Error(w, "encrypted sticker send failed: "+sendErr.Error(), http.StatusBadGateway)
@@ -209,7 +219,7 @@ func registerStickerRoutes(mux *http.ServeMux, state *messengerRuntime) {
 			return
 		}
 		otid := methods.GenerateEpochID()
-		response, err := client.ExecuteTasks(sendCtx, &socket.SendMessageTask{
+		task := &socket.SendMessageTask{
 			ThreadId:         threadID,
 			Otid:             otid,
 			Source:           table.MESSENGER_INBOX_IN_THREAD,
@@ -217,7 +227,11 @@ func registerStickerRoutes(mux *http.ServeMux, state *messengerRuntime) {
 			StickerId:        stickerID,
 			SyncGroup:        1,
 			InitiatingSource: table.FACEBOOK_INBOX,
-		})
+		}
+		if reply != nil {
+			task.ReplyMetaData = &socket.ReplyMetaData{ReplyMessageId: reply.id, ReplySourceType: 1, ReplySender: reply.sender}
+		}
+		response, err := client.ExecuteTasks(sendCtx, task)
 		if err != nil {
 			_, _ = db.ExecContext(context.Background(), `UPDATE outbox SET state='uncertain' WHERE request_id=?`, command.ClientRequestID)
 			http.Error(w, "sticker send result is uncertain; check the conversation before retrying", http.StatusBadGateway)
@@ -228,6 +242,9 @@ func registerStickerRoutes(mux *http.ServeMux, state *messengerRuntime) {
 			if err := persistTable(sendCtx, db, response, state.events); err != nil {
 				log.Print("sticker send: sync table persistence failed")
 			}
+		}
+		if ack.state == "sent" && ack.id != "" && reply != nil {
+			_, _ = db.ExecContext(context.Background(), `UPDATE messages SET reply_to_id=?,reply_to_sender_id=?,reply_to_snippet=? WHERE id=? AND thread_id=?`, reply.id, strconv.FormatInt(reply.sender, 10), reply.body, ack.id, r.PathValue("threadID"))
 		}
 		if ack.state == "sent" && ack.id != "" {
 			// Keep the sent sticker in the local catalog even if the echo batch

@@ -210,13 +210,18 @@ struct ComposerView: View {
                             .fill(accent)
                             .frame(width: 3, height: 28)
 
+                        if let attachment = ReplyPreview(message: reply).attachment, !attachment.url.isEmpty {
+                            ReplyMediaThumbnail(attachment: attachment, size: CGSize(width: 36, height: 36), animate: false)
+                        }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(store.l10n.replyingTo(reply.isOutgoing ? store.l10n.yourself : (reply.senderName.isEmpty ? store.l10n.messageWord : reply.senderName)))
                                 .font(.googleSans(size: 12, weight: .semibold))
-                            Text(reply.text.isEmpty ? store.l10n.attachmentLabel : reply.text)
-                                .font(.googleSans(size: 12))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                            if ReplyPreview(message: reply).attachment == nil {
+                                Text(ReplyPreview(message: reply).snippet)
+                                    .font(.googleSans(size: 12))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
                             if let failure = store.replyFailureMessage {
                                 Text(failure)
                                     .font(.googleSans(size: 11, weight: .medium))
@@ -273,7 +278,7 @@ struct ComposerView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .liquidGlassSurface(cornerRadius: 14, tint: accent, shadowRadius: 8, shadowY: 3)
+                .liquidGlassSurface(cornerRadius: 14, shadowRadius: 8, shadowY: 3)
                 .padding(.horizontal, 10)
             }
 
@@ -617,14 +622,6 @@ struct ComposerView: View {
             .padding(.vertical, 9)
             .background {
                 if let color = theme?.color(theme?.composer) { color }
-                else if liquidGlassEnabled { Rectangle().fill(.ultraThinMaterial) }
-            }
-            .overlay(alignment: .top) {
-                if liquidGlassEnabled {
-                    Rectangle()
-                        .fill(Color.white.opacity(0.08))
-                        .frame(height: 0.5)
-                }
             }
         }
         .task(id: zaloSuggestionQuery) {

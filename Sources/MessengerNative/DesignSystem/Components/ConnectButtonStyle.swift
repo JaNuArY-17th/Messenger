@@ -5,7 +5,9 @@ struct ConnectButtonStyle: ButtonStyle {
     var fillsWidth = true
     var isSecondary = false
     var solidSecondaryFill = Color(nsColor: .controlBackgroundColor)
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -16,41 +18,27 @@ struct ConnectButtonStyle: ButtonStyle {
             .frame(maxWidth: fillsWidth ? .infinity : nil)
             .background {
                 if isSecondary {
-                    if liquidGlassEnabled {
-                        Capsule().fill(.thinMaterial)
+                    if liquidGlassEnabled && !reduceTransparency {
+                        Color.clear.modifier(NativeGlass(shape: Capsule()))
                     } else {
                         Capsule().fill(solidSecondaryFill)
                     }
-                } else if liquidGlassEnabled {
-                    Capsule()
-                        .fill(.ultraThinMaterial)
-                        .overlay {
-                            Capsule().fill(
-                                LinearGradient(
-                                    colors: [tint.opacity(0.88), tint.opacity(0.68)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                        }
                 } else {
                     Capsule().fill(tint)
                 }
             }
             .overlay {
-                if liquidGlassEnabled {
+                if liquidGlassEnabled && !reduceTransparency {
                     Capsule()
                         .strokeBorder(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.62), Color.white.opacity(0.13)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 0.9
+                            isSecondary
+                                ? Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10)
+                                : Color.white.opacity(0.24),
+                            lineWidth: 0.75
                         )
                 }
             }
-            .shadow(color: liquidGlassEnabled && !isSecondary ? tint.opacity(configuration.isPressed ? 0.20 : 0.34) : .clear, radius: configuration.isPressed ? 5 : 12, y: configuration.isPressed ? 2 : 6)
+            .opacity(configuration.isPressed ? 0.88 : 1)
             .scaleEffect(configuration.isPressed ? 0.985 : 1)
             .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
     }

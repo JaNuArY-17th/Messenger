@@ -8,34 +8,39 @@ extension MessageBubbleView {
                 onNavigateToReply?(targetID, reply.snippet == "[Message unsent]")
             }
         } label: {
-        VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                SolarIcon(name: .reply, size: 13)
-                Text(reply.senderName == "You" ? l10n.yourself : (reply.senderName.isEmpty ? l10n.messageWord : reply.senderName))
-                    .font(.googleSans(size: 12, weight: .regular))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(.primary)
-
-            Text(replyPreviewText(reply.snippet))
-                .font(.googleSans(size: 13, weight: .regular))
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background {
-                    UnevenRoundedRectangle(
-                        topLeadingRadius: 18,
-                        bottomLeadingRadius: message.isOutgoing ? 16 : 0,
-                        bottomTrailingRadius: message.isOutgoing ? 0 : 16,
-                        topTrailingRadius: 18,
-                        style: .continuous
-                    )
-                    .fill(Color(.sRGB, white: colorScheme == .dark ? 0.22 : 0.93, opacity: 1))
-                    .padding(.bottom, -replyOverlap)
+            VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 4) {
+                HStack(spacing: 4) {
+                    SolarIcon(name: .reply, size: 13)
+                    Text(reply.senderName == "You" ? l10n.yourself : (reply.senderName.isEmpty ? l10n.messageWord : reply.senderName))
+                        .font(.googleSans(size: 12, weight: .regular))
+                        .lineLimit(1)
                 }
-        }
+                .foregroundStyle(.primary)
+
+                if let attachment = reply.attachment, let size = reply.mediaSize(maxWidth: 112) {
+                    ReplyMediaThumbnail(attachment: attachment, size: size)
+                } else {
+                    Text(replyPreviewText(reply.snippet))
+                        .font(.googleSans(size: 13, weight: .regular))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background {
+                            UnevenRoundedRectangle(
+                                topLeadingRadius: 18,
+                                bottomLeadingRadius: message.isOutgoing ? 16 : 0,
+                                bottomTrailingRadius: message.isOutgoing ? 0 : 16,
+                                topTrailingRadius: 18,
+                                style: .continuous
+                            )
+                            .fill(Color(.sRGB, white: colorScheme == .dark ? 0.22 : 0.93, opacity: 1))
+                            .padding(.bottom, -replyOverlap)
+                        }
+                }
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(reply.targetID?.isEmpty != false)
@@ -115,9 +120,7 @@ extension MessageBubbleView {
         .padding(10)
         .frame(maxWidth: min(300, maxBubbleWidth), alignment: .leading)
         .background(
-            liquidGlassEnabled
-                ? Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.06)
-                : Color(nsColor: .controlBackgroundColor),
+            Color(nsColor: .controlBackgroundColor),
             in: RoundedRectangle(cornerRadius: 14, style: .continuous)
         )
         .opacity(message.isOptimistic ? 0.7 : 1.0)
@@ -177,7 +180,7 @@ extension MessageBubbleView {
                 pollCard(poll)
             }
 
-            if !message.text.isEmpty && message.poll == nil && !(grouped.links.isEmpty == false && ["...", "…"].contains(message.text.trimmingCharacters(in: .whitespacesAndNewlines))) {
+            if message.poll == nil, LinkPreviewTextPresentation.visibleText(message.text, attachments: message.attachments, hideMatchingURL: hideMatchingLinkText) != nil {
                 if message.isStandaloneBigEmoji {
                     let chars = Array(message.text.trimmingCharacters(in: .whitespacesAndNewlines)).map(String.init)
                     HStack(spacing: 2) {
@@ -220,17 +223,9 @@ extension MessageBubbleView {
                 .padding(.horizontal, 11)
                 .padding(.vertical, 7)
                 .background(
-                    liquidGlassEnabled
-                        ? Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.06)
-                        : Color(nsColor: .controlBackgroundColor),
+                    Color(nsColor: .controlBackgroundColor),
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                 )
-                .overlay {
-                    if liquidGlassEnabled {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.42), lineWidth: 0.75)
-                    }
-                }
 
                 if file.url.hasPrefix("messengernative-media://") {
                     Button { onOpenAttachment(file) } label: {
@@ -320,36 +315,45 @@ extension MessageBubbleView {
                     bubbleShape.fill(message.isOutgoing ? accentColor : incomingBubbleColor)
                 }
             }
-            .overlay {
-                if liquidGlassEnabled && message.isOutgoing {
-                    bubbleShape.strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.45), Color.white.opacity(0.06)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.8
-                    )
-                } else if liquidGlassEnabled {
-                    bubbleShape.strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(colorScheme == .dark ? 0.24 : 0.60),
-                                Color.white.opacity(colorScheme == .dark ? 0.06 : 0.18)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 0.8
-                    )
-                }
+    }
+}
+
+
+/// The enclosing reply button owns clicks on the thumbnail.
+struct ReplyMediaThumbnail: View {
+    let attachment: MessageAttachment
+    let size: CGSize
+    var animate = true
+    @State private var loaded = false
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if loaded && attachment.kind == "sticker" && animate {
+                AnimatedStickerView(urlString: attachment.url, maxWidth: size.width,
+                                    ratio: attachment.aspectRatio.map { CGFloat($0) }, cornerRadius: 0,
+                                    spriteURL: attachment.playableURL, totalFrames: attachment.totalFrames,
+                                    onTap: {})
+            } else if loaded {
+                CachedPhotoView(urlString: attachment.url, maxWidth: size.width, cornerRadius: attachment.kind == "sticker" ? 0 : 8,
+                                fixedFrame: size, onTap: {})
+            } else if failed {
+                Image(systemName: attachment.kind == "sticker" ? "face.smiling" : "photo")
+                    .foregroundStyle(.secondary)
+            } else {
+                Color.clear
             }
-            .shadow(
-                color: liquidGlassEnabled && message.isOutgoing
-                    ? accentColor.opacity(colorScheme == .dark ? 0.24 : 0.18)
-                    : (liquidGlassEnabled ? Color.black.opacity(colorScheme == .dark ? 0.16 : 0.05) : .clear),
-                radius: message.isOutgoing ? 8 : 5,
-                y: 2
-            )
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+        .allowsHitTesting(false)
+        .task(id: attachment.url) {
+            loaded = false
+            failed = false
+            let image = await NativeMediaCache.shared.loadImage(from: attachment.url, maxPixelSize: max(size.width, size.height) * 2)
+            guard !Task.isCancelled else { return }
+            loaded = image != nil
+            failed = image == nil
+        }
     }
 }

@@ -68,11 +68,12 @@ func (s *runtimeState) sendSticker(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		RequestID string `json:"requestID"`
 		StickerID string `json:"stickerID"`
+		ReplyTo   string `json:"replyTo"`
 	}
 	if !decode(w, r, &input) {
 		return
 	}
-	if !validID(id) || !validID(input.StickerID) || input.RequestID == "" || len(input.RequestID) > 128 {
+	if !validID(id) || !validID(input.StickerID) || input.RequestID == "" || len(input.RequestID) > 128 || (input.ReplyTo != "" && !validID(input.ReplyTo)) {
 		http.Error(w, "Invalid sticker request", 400)
 		return
 	}
@@ -81,7 +82,7 @@ func (s *runtimeState) sendSticker(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Not signed in", 401)
 		return
 	}
-	fingerprint := "sticker:" + input.StickerID
+	fingerprint := "sticker:" + input.StickerID + ":reply:" + input.ReplyTo
 	result, err := s.db.ExecContext(r.Context(), "INSERT OR IGNORE INTO instagram_sends(account,request_id,thread_id,body,state,created_at) VALUES(?,?,?,?, 'pending',?)", account, input.RequestID, id, fingerprint, time.Now().UnixMilli())
 	if err != nil {
 		fail(w)
@@ -99,9 +100,13 @@ func (s *runtimeState) sendSticker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state, messageID := "uncertain", ""
+	var reply *string
+	if input.ReplyTo != "" {
+		reply = &input.ReplyTo
+	}
 	resp, err := client.SendStoreSticker(r.Context(), &slidetypes.SendStoreStickerRequest{
 		Data:     slidetypes.StoreStickerData{StickerID: input.StickerID},
-		SendData: slidetypes.StickerSendData{ThreadID: id, OfflineThreadingID: strconv.FormatInt(methods.GenerateEpochID(), 10)},
+		SendData: slidetypes.StickerSendData{ThreadID: id, ReplyToMessageID: reply, OfflineThreadingID: strconv.FormatInt(methods.GenerateEpochID(), 10)},
 	})
 	if err == nil && resp != nil && resp.Message.MessageID != "" {
 		state, messageID = "sent", resp.Message.MessageID

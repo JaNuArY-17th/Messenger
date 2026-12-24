@@ -36,23 +36,10 @@ struct E2EEPinInputView: View {
                     let isActive = isFocused && !isDisabled && index == min(code.count, 5)
 
                     ZStack {
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(
-                                liquidGlassEnabled
-                                    ? AnyShapeStyle(.thinMaterial)
-                                    : AnyShapeStyle(MessengerSolidPalette.input(for: colorScheme))
-                            )
-                            .overlay {
-                                if liquidGlassEnabled {
-                                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                                        .strokeBorder(
-                                            isActive || isFilled
-                                                ? accent.opacity(0.75)
-                                                : Color.primary.opacity(0.12),
-                                            lineWidth: isActive ? 1.4 : 0.9
-                                        )
-                                }
-                            }
+                        let boxShape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        Color.clear
+                            .readableGlassSurface(cornerRadius: cornerRadius, isFocused: isActive || isFilled, accent: accent)
+                            .clipShape(boxShape)
 
                         if isFilled {
                             Text("•")

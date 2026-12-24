@@ -303,10 +303,9 @@ private struct UnifiedNewChatButton: View {
             }
         } label: {
             SolarIcon(name: .penNewSquare, size: 15)
-                .foregroundStyle(.white)
+                .foregroundStyle(.primary.opacity(0.85))
                 .frame(width: 34, height: 34)
-                .background(Color(nsColor: .systemGray), in: Circle())
-                .overlay(Circle().fill(.ultraThinMaterial).opacity(liquidGlassEnabled ? 0.28 : 0))
+                .nativeGlass(in: Circle())
         }
         .buttonStyle(.plain)
         .help(store.l10n.newChat)

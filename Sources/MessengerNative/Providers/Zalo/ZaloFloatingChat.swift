@@ -91,8 +91,7 @@ private struct ZaloFloatingChatView: View {
                         .background(store.accentTheme.color, in: Circle())
                         .overlay {
                             if liquidGlassEnabled {
-                                Circle().fill(.ultraThinMaterial).opacity(0.22)
-                                Circle().strokeBorder(.white.opacity(colorScheme == .dark ? 0.18 : 0.46), lineWidth: 0.8)
+                                Circle().strokeBorder(.white.opacity(colorScheme == .dark ? 0.18 : 0.32), lineWidth: 0.75)
                             }
                         }
                         .overlay(alignment: .topTrailing) {

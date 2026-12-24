@@ -6,6 +6,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
     let groupPosition: BubbleGroupPosition
     var isThreadFinal: Bool = false
     var isZaloReactionStyle: Bool = false
+    var hideMatchingLinkText: Bool = false
     let showSenderLabel: Bool
     var topSpacing: CGFloat = 2
     var maxBubbleWidth: CGFloat = 420
@@ -51,6 +52,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
         lhs.groupPosition == rhs.groupPosition &&
         lhs.isThreadFinal == rhs.isThreadFinal &&
         lhs.isZaloReactionStyle == rhs.isZaloReactionStyle &&
+        lhs.hideMatchingLinkText == rhs.hideMatchingLinkText &&
         lhs.showSenderLabel == rhs.showSenderLabel &&
         lhs.topSpacing == rhs.topSpacing &&
         lhs.maxBubbleWidth == rhs.maxBubbleWidth &&

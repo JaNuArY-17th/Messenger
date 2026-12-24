@@ -575,6 +575,7 @@ extension ZaloStore {
         isSendingPickerMedia = true
         fileSendErrorMessage = nil
         let current = generation
+        let reply = replyingToMessage
         Task {
             defer { if generation == current { isSendingPickerMedia = false } }
             do {
@@ -586,9 +587,11 @@ extension ZaloStore {
                     url: item.url,
                     spriteURL: item.spriteURL,
                     totalFrames: item.totalFrames,
-                    frameDurationMs: item.frameDurationMs
+                    frameDurationMs: item.frameDurationMs,
+                    replyTo: reply?.id
                 )
                 guard generation == current else { return }
+                if selectedThreadID == threadID, replyingToMessage?.id == reply?.id { replyingToMessage = nil }
                 loadStickerCatalog(force: true)
                 await loadMessages(threadID, refresh: true)
                 await refreshInbox()
@@ -608,6 +611,7 @@ extension ZaloStore {
         isSendingPickerMedia = true
         fileSendErrorMessage = nil
         let current = generation
+        let reply = replyingToMessage
         Task {
             defer { if generation == current { isSendingPickerMedia = false } }
             do {
@@ -619,9 +623,11 @@ extension ZaloStore {
                     url: item.url,
                     spriteURL: item.spriteURL,
                     totalFrames: item.totalFrames,
-                    frameDurationMs: item.frameDurationMs
+                    frameDurationMs: item.frameDurationMs,
+                    replyTo: reply?.id
                 )
                 guard generation == current else { return }
+                if selectedThreadID == threadID, replyingToMessage?.id == reply?.id { replyingToMessage = nil }
                 loadStickerCatalog(force: true)
                 await loadMessages(threadID, refresh: true)
                 await refreshInbox()

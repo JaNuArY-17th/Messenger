@@ -457,18 +457,7 @@ private struct ZaloFloatingCallSurfaceModifier<S: InsettableShape>: ViewModifier
         content
             .background {
                 if liquidGlassEnabled {
-                    shape
-                        .fill(.regularMaterial)
-                        .overlay {
-                            shape.fill(
-                                colorScheme == .dark
-                                    ? Color(red: 0.11, green: 0.12, blue: 0.16).opacity(0.78)
-                                    : Color.white.opacity(0.84)
-                            )
-                        }
-                        .overlay {
-                            shape.fill(accent.opacity(colorScheme == .dark ? 0.08 : 0.05))
-                        }
+                    Color.clear.nativeGlass(in: shape)
                 } else {
                     shape.fill(
                         colorScheme == .dark
@@ -547,10 +536,12 @@ private struct ZaloCallCircleButton: View {
         } else if let tint {
             Circle().fill(tint.opacity(isHovering ? 0.24 : 0.16))
         } else if liquidGlassEnabled {
-            Circle()
-                .fill(.thinMaterial)
+            Color.clear
+                .nativeGlass(in: Circle())
                 .overlay {
-                    Circle().fill(Color.primary.opacity(isHovering ? (colorScheme == .dark ? 0.12 : 0.08) : 0.03))
+                    if isHovering {
+                        Circle().fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08))
+                    }
                 }
         } else {
             Circle().fill(Color.primary.opacity(isHovering ? 0.15 : 0.09))

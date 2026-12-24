@@ -23,7 +23,12 @@ let package = Package(
                 .copy("Resources/Emoji"),
                 .copy("Resources/emoji-test.txt")
             ],
-            linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
+            linkerSettings: [
+                .unsafeFlags([
+                    "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
+                    "-Xlinker", "-platform_version", "-Xlinker", "macos", "-Xlinker", "14.0", "-Xlinker", "26.0"
+                ])
+            ]
         ),
         .testTarget(
             name: "MessengerNativeTests",

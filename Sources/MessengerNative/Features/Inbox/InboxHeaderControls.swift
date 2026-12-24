@@ -173,12 +173,7 @@ struct InboxSyncButton: View {
                     value: rotating
                 )
                 .frame(width: 34, height: 34)
-                .background(backgroundColor, in: Circle())
-                .overlay {
-                    if liquidGlassEnabled {
-                        Circle().fill(.ultraThinMaterial).opacity(0.28)
-                    }
-                }
+                .nativeGlass(in: Circle())
                 .overlay(alignment: .topTrailing) {
                     if isWarning {
                         Circle()
@@ -211,12 +206,7 @@ struct InboxCollapseButton: View {
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(.primary.opacity(0.85))
                 .frame(width: 34, height: 34)
-                .background(Color.primary.opacity(colorScheme == .dark ? 0.13 : 0.08), in: Circle())
-                .overlay {
-                    if liquidGlassEnabled {
-                        Circle().fill(.ultraThinMaterial).opacity(0.28)
-                    }
-                }
+                .nativeGlass(in: Circle())
         }
         .buttonStyle(.plain)
         .help("Hide chat list")

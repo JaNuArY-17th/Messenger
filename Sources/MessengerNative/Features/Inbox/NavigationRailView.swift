@@ -76,19 +76,7 @@ struct NavigationRailView: View {
             }
             Spacer(minLength: 12)
 
-            if let version = updates.availableVersion {
-                Button {
-                    updates.installUpdate()
-                } label: {
-                    SolarIcon(name: .refresh, size: 20)
-                        .foregroundStyle(.white)
-                        .frame(width: 36, height: 36)
-                        .background(Color(red: 0, green: 0.52, blue: 1), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .help("Cập nhật Messenger \(version)")
-                .accessibilityLabel("Cập nhật Messenger \(version)")
-            }
+            if !isExpanded { updateButton }
             footer
         }
         .padding(.horizontal, isExpanded ? 4 : 2)
@@ -353,15 +341,24 @@ struct NavigationRailView: View {
 
     private var inactiveItemBackground: some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        return Group {
-            if liquidGlassEnabled {
-                shape.fill(.thinMaterial)
-                    .overlay { shape.fill(Color.primary.opacity(0.045)) }
-            } else {
-                shape.fill(colorScheme == .dark
-                    ? Color(red: 0.24, green: 0.25, blue: 0.27)
-                    : Color(red: 0.89, green: 0.91, blue: 0.94))
+        return Color.clear.nativeGlass(in: shape)
+    }
+
+    @ViewBuilder
+    private var updateButton: some View {
+        if let version = updates.availableVersion {
+            Button {
+                updates.installUpdate()
+            } label: {
+                SolarIcon(name: .downloadMinimalistic, size: 14)
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(selectionBlue, in: Circle())
+                    .contentShape(Circle())
             }
+            .buttonStyle(.plain)
+            .help("Cập nhật Messenger \(version)")
+            .accessibilityLabel("Cập nhật Messenger \(version)")
         }
     }
 
@@ -372,10 +369,11 @@ struct NavigationRailView: View {
                     HStack(spacing: 10) {
                         SkeletonCircle(size: 34)
                         VStack(alignment: .leading, spacing: 5) {
-                            SkeletonBone(width: 82, height: 11, cornerRadius: 4)
-                            SkeletonBone(width: 58, height: 9, cornerRadius: 4)
+                            SkeletonBone(width: updates.availableVersion == nil ? 82 : 38, height: 11, cornerRadius: 4)
+                            SkeletonBone(width: updates.availableVersion == nil ? 58 : 28, height: 9, cornerRadius: 4)
                         }
                         Spacer(minLength: 0)
+                        updateButton
                         collapseButton
                     }
                     .padding(.horizontal, 4)
@@ -400,6 +398,7 @@ struct NavigationRailView: View {
                         }
                     }
                     Spacer(minLength: 0)
+                    updateButton
                     collapseButton
                 }
                 .padding(.horizontal, 4)

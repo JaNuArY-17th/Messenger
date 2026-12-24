@@ -534,7 +534,7 @@ extension MessengerStore {
         guard let threadID = selectedThreadID ?? activeHeader?.threadId else { return }
         let header = activeHeader?.threadId == threadID ? activeHeader : nil
         let replyPreview = replyingToMessage.map {
-            ReplyPreview(senderName: $0.isOutgoing ? "You" : $0.senderName, snippet: $0.replyQuoteSnippet, targetID: $0.id)
+            ReplyPreview(message: $0)
         }
         if replyPreview != nil {
             replyingToMessage = nil

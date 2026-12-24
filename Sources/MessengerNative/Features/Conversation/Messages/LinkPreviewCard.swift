@@ -60,6 +60,37 @@ struct LinkPreviewLayout {
     }
 }
 
+/// Keep the bubble and row measurement in agreement about redundant link text.
+@MainActor
+enum LinkPreviewTextPresentation {
+    static func visibleText(_ text: String, attachments: [MessageAttachment], hideMatchingURL: Bool) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let links = attachments.filter {
+            $0.kind == "link" && urlKey($0.url) != nil
+        }
+        guard !links.isEmpty else { return text.isEmpty ? nil : text }
+        if trimmed.isEmpty || trimmed == "..." || trimmed == "…" { return nil }
+        if hideMatchingURL, let key = urlKey(trimmed),
+           links.contains(where: { urlKey($0.url) == key }) {
+            return nil
+        }
+        return text
+    }
+
+    private static func urlKey(_ value: String) -> String? {
+        let raw = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.contains(where: { $0.isWhitespace }),
+              var parts = URLComponents(string: raw),
+              let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = parts.host?.lowercased(), !host.isEmpty, parts.user == nil else { return nil }
+        parts.scheme = scheme
+        parts.host = host
+        if (scheme == "https" && parts.port == 443) || (scheme == "http" && parts.port == 80) { parts.port = nil }
+        if parts.percentEncodedPath == "/" { parts.percentEncodedPath = "" }
+        return parts.string
+    }
+}
+
 struct LinkPreviewCard: View {
     let attachment: MessageAttachment
     let maxWidth: CGFloat

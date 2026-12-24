@@ -59,15 +59,12 @@ struct InboxHoverActionsOverlay: View {
     @ViewBuilder
     private var menuButtonSurface: some View {
         if liquidGlassEnabled {
-            Circle()
-                .fill(.regularMaterial)
+            Color.clear
+                .nativeGlass(in: Circle())
                 .overlay {
-                    Circle().fill(colorScheme == .dark ? Color.white.opacity(0.65) : Color.black.opacity(0.38))
+                    Circle().strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.12), lineWidth: 0.75)
                 }
-                .overlay {
-                    Circle().strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.5 : 0.35), lineWidth: 0.75)
-                }
-                .shadow(color: .black.opacity(0.22), radius: 3, y: 1)
+                .shadow(color: .black.opacity(0.16), radius: 3, y: 1)
         } else {
             Circle()
                 .fill(Color(white: colorScheme == .dark ? 0.72 : 0.58))

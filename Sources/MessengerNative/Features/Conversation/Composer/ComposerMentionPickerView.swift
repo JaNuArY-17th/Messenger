@@ -45,20 +45,7 @@ struct ComposerMentionPickerView: View {
             }
         }
         .frame(width: 300, height: panelHeight)
-        .background {
-            if liquidGlassEnabled {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(.ultraThinMaterial)
-            } else {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(colorScheme == .dark ? Color(red: 0.16, green: 0.17, blue: 0.18) : Color(nsColor: .windowBackgroundColor))
-            }
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08), lineWidth: 1)
-        }
-        .shadow(color: .black.opacity(colorScheme == .dark ? 0.42 : 0.16), radius: 14, y: 6)
+        .liquidGlassSurface(cornerRadius: 12, shadowRadius: 14, shadowY: 6)
     }
 
     private var activeIndex: Int {

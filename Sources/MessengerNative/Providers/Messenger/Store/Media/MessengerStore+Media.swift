@@ -115,7 +115,11 @@ extension MessengerStore {
     }
 
     public func sendSticker(_ item: StickerItem) {
-        guard let threadID = selectedThreadID ?? activeHeader?.threadId else {
+        sendSticker(item, retryReply: nil, retryThreadID: nil)
+    }
+
+    func sendSticker(_ item: StickerItem, retryReply: Message?, retryThreadID: String?) {
+        guard let threadID = retryThreadID ?? selectedThreadID ?? activeHeader?.threadId else {
             fileSendErrorMessage = "Open a conversation before sending a sticker."
             return
         }
@@ -127,18 +131,24 @@ extension MessengerStore {
             title: "Sticker",
             mimeType: item.mimeType ?? "image/webp"
         )
+        let reply = retryThreadID != nil ? retryReply : replyingToMessage
         sendPickerMedia(
             threadID: threadID,
             optimisticAttachment: attachment,
+            reply: reply,
             reloadCatalogAfterSend: true,
-            failedPayload: .sticker(item: item, threadID: threadID)
+            failedPayload: .sticker(item: item, threadID: threadID, reply: reply)
         ) { api, requestID in
-            try await api.sendSticker(threadID: threadID, clientRequestID: requestID, stickerID: item.stickerID)
+            try await api.sendSticker(threadID: threadID, clientRequestID: requestID, stickerID: item.stickerID, replyTo: reply?.id)
         }
     }
 
     func sendPackSticker(_ item: PackSticker) {
-        guard let threadID = selectedThreadID ?? activeHeader?.threadId else {
+        sendPackSticker(item, retryReply: nil, retryThreadID: nil)
+    }
+
+    func sendPackSticker(_ item: PackSticker, retryReply: Message?, retryThreadID: String?) {
+        guard let threadID = retryThreadID ?? selectedThreadID ?? activeHeader?.threadId else {
             fileSendErrorMessage = "Open a conversation before sending a sticker."
             return
         }
@@ -150,13 +160,15 @@ extension MessengerStore {
             title: item.label,
             mimeType: "image/webp"
         )
+        let reply = retryThreadID != nil ? retryReply : replyingToMessage
         sendPickerMedia(
             threadID: threadID,
             optimisticAttachment: attachment,
+            reply: reply,
             reloadCatalogAfterSend: true,
-            failedPayload: .packSticker(item: item, threadID: threadID)
+            failedPayload: .packSticker(item: item, threadID: threadID, reply: reply)
         ) { api, requestID in
-            try await api.sendSticker(threadID: threadID, clientRequestID: requestID, stickerID: item.stickerID, packID: item.packID)
+            try await api.sendSticker(threadID: threadID, clientRequestID: requestID, stickerID: item.stickerID, packID: item.packID, replyTo: reply?.id)
         }
     }
 
@@ -209,6 +221,7 @@ extension MessengerStore {
     func sendPickerMedia(
         threadID: String,
         optimisticAttachment: MessageAttachment,
+        reply: Message? = nil,
         reloadCatalogAfterSend: Bool,
         failedPayload: FailedMediaSendPayload,
         perform: @escaping (BackendAPIClient, String) async throws -> BackendSendResult
@@ -237,12 +250,14 @@ extension MessengerStore {
             text: "",
             timestampMs: Int64(Date().timeIntervalSince1970 * 1000),
             attachments: [optimisticAttachment],
+            replyTo: reply.map { ReplyPreview(message: $0) },
             deliveryStatus: "sending",
             isOptimistic: true,
             optimisticCreatedAt: Date(),
             optimisticBaselineCount: baselineCount
         ))
         setMessages(current, for: threadID)
+        if let reply, selectedThreadID == threadID, replyingToMessage?.id == reply.id { replyingToMessage = nil }
         recordOutgoingSend(in: threadID)
         latestRevision &+= 1
         Task { [weak self] in
@@ -254,10 +269,21 @@ extension MessengerStore {
             }
             do {
                 let result = try await perform(BackendAPIClient(socketPath: socketPath), requestID)
-                guard result.state == "sent" else { throw BackendAPIError.fileSendUncertain }
                 guard let self else { return }
+                if reply != nil, result.state != "sent" {
+                    if result.state == "failed" {
+                        self.markMessageAsFailed(id: optimisticID, in: threadID)
+                        self.failedMediaPayloadsByMessageID["failed_\(optimisticID)"] = failedPayload
+                        if self.selectedThreadID == threadID, self.replyingToMessage == nil { self.replyingToMessage = reply }
+                    } else {
+                        self.markMessageAsUncertain(id: optimisticID, in: threadID)
+                        await self.reloadUncertainSends(socketPath: socketPath)
+                    }
+                    return
+                }
+                guard result.state == "sent" else { throw BackendAPIError.fileSendUncertain }
                 self.markOptimisticAsSent(id: optimisticID, in: threadID)
-                try await self.loadNativeMessages(threadID: threadID, socketPath: socketPath)
+                try? await self.loadNativeMessages(threadID: threadID, socketPath: socketPath)
                 if let serverID = result.messageID, !serverID.isEmpty,
                    var messages = self.messagesByThread[threadID],
                    messages.contains(where: { $0.id == serverID }) {
@@ -270,6 +296,16 @@ extension MessengerStore {
                 self.fileSendErrorMessage = nil
             } catch {
                 guard let self else { return }
+                if reply != nil {
+                    if case BackendTransportError.httpFailure(let status, _) = error, (400..<500).contains(status) {
+                        if self.selectedThreadID == threadID, self.replyingToMessage == nil { self.replyingToMessage = reply }
+                    } else {
+                        self.markMessageAsUncertain(id: optimisticID, in: threadID)
+                        self.fileSendErrorMessage = error.localizedDescription
+                        await self.reloadUncertainSends(socketPath: socketPath)
+                        return
+                    }
+                }
                 self.markMessageAsFailed(id: optimisticID, in: threadID)
                 self.failedMediaPayloadsByMessageID["failed_\(optimisticID)"] = failedPayload
                 self.fileSendErrorMessage = error.localizedDescription

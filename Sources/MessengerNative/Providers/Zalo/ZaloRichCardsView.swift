@@ -647,14 +647,13 @@ struct ZaloFileCardView: View {
     private var cardBackgroundView: some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         if liquidGlassEnabled {
-            ZStack {
-                shape.fill(colorScheme == .dark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.regularMaterial))
-                if isOutgoing {
-                    shape.fill(Color.accentColor.opacity(colorScheme == .dark ? 0.16 : 0.09))
-                } else {
-                    shape.fill(colorScheme == .dark ? Color.white.opacity(0.04) : Color.white.opacity(0.35))
+            Color.clear
+                .nativeGlass(in: shape)
+                .overlay {
+                    if isOutgoing {
+                        shape.fill(Color.accentColor.opacity(colorScheme == .dark ? 0.12 : 0.06))
+                    }
                 }
-            }
         } else {
             shape.fill(solidCardBackground)
         }

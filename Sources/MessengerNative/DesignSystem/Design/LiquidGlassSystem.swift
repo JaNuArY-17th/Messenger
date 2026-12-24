@@ -36,6 +36,77 @@ enum MessengerSolidPalette {
     }
 }
 
+// MARK: - Minimalist macOS 26/27 Neutral Glass Primitives (zalolite-aligned)
+
+struct NativeGlass<S: Shape>: ViewModifier {
+    let shape: S
+    var clear: Bool = false
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if !liquidGlassEnabled || reduceTransparency {
+            content.background(Color(nsColor: .controlBackgroundColor), in: shape)
+        } else if #available(macOS 26.0, *) {
+            content.glassEffect(clear ? .clear : .regular, in: shape)
+        } else {
+            content.background {
+                shape.fill(clear ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.regularMaterial))
+                    .overlay {
+                        shape.fill(
+                            (colorScheme == .dark ? Color.black : Color.white)
+                                .opacity(colorScheme == .dark ? 0.18 : 0.42)
+                        )
+                    }
+            }
+        }
+    }
+}
+
+struct ReadableGlassSurface<S: InsettableShape>: ViewModifier {
+    let shape: S
+    var isFocused: Bool = false
+    var accent: Color = .accentColor
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        let borderColor: Color = isFocused
+            ? accent.opacity(0.60)
+            : Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10)
+
+        Group {
+            if !liquidGlassEnabled || reduceTransparency {
+                content
+                    .background(MessengerSolidPalette.input(for: colorScheme), in: shape)
+                    .overlay {
+                        if isFocused {
+                            shape.strokeBorder(borderColor, lineWidth: 1.15)
+                                .allowsHitTesting(false)
+                        }
+                    }
+            } else {
+                content
+                    .modifier(NativeGlass(shape: shape))
+                    .background(
+                        Color(nsColor: .textBackgroundColor)
+                            .opacity(colorScheme == .dark ? 0.58 : 0.62),
+                        in: shape
+                    )
+                    .overlay {
+                        shape.strokeBorder(borderColor, lineWidth: isFocused ? 1.15 : 0.75)
+                            .allowsHitTesting(false)
+                    }
+            }
+        }
+    }
+}
+
 struct CloseCircleButton: View {
     var size: CGFloat = 28
     var iconSize: CGFloat = 12
@@ -45,6 +116,7 @@ struct CloseCircleButton: View {
     @State private var isHovering = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     #if DEBUG && INJECTION
     @ObservedObject var injection = InjectionObserver.shared
@@ -55,11 +127,16 @@ struct CloseCircleButton: View {
             SolarIcon(name: .close, size: iconSize)
                 .foregroundStyle(.primary.opacity(isHovering ? 0.95 : 0.72))
                 .frame(width: size, height: size)
-                .background(backgroundFill, in: Circle())
+                .modifier(NativeGlass(shape: Circle()))
                 .overlay {
-                    if liquidGlassEnabled {
+                    if isHovering {
+                        Circle().fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.07))
+                    }
+                }
+                .overlay {
+                    if liquidGlassEnabled && !reduceTransparency {
                         Circle()
-                            .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.40), lineWidth: 0.75)
+                            .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08), lineWidth: 0.75)
                     }
                 }
                 .contentShape(Circle())
@@ -69,20 +146,15 @@ struct CloseCircleButton: View {
         .help(accessibilityLabelText)
         .accessibilityLabel(accessibilityLabelText)
     }
-
-    private var backgroundFill: Color {
-        let baseOpacity: Double = colorScheme == .dark ? 0.13 : 0.08
-        let hoverOpacity: Double = colorScheme == .dark ? 0.21 : 0.14
-        return Color.primary.opacity(isHovering ? hoverOpacity : baseOpacity)
-    }
 }
 
-// MARK: - Ambient Liquid Glass Backdrop
+// MARK: - Minimalist Neutral Backdrop
 
 struct LiquidGlassBackground: View {
     var accent: Color = Color(red: 0.00, green: 0.52, blue: 1.00)
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     #if DEBUG && INJECTION
     @ObservedObject var injection = InjectionObserver.shared
@@ -90,100 +162,22 @@ struct LiquidGlassBackground: View {
 
     var body: some View {
         Group {
-            if liquidGlassEnabled {
-                glassBackground
+            if liquidGlassEnabled && !reduceTransparency {
+                ZStack {
+                    Rectangle().fill(.ultraThinMaterial)
+                    (colorScheme == .dark ? Color(white: 0.10) : Color(white: 0.95))
+                        .opacity(0.10)
+                }
             } else {
-                Color(nsColor: .windowBackgroundColor)
+                colorScheme == .dark ? Color(white: 0.105) : Color(white: 0.92)
             }
         }
         .ignoresSafeArea()
-    }
-
-    private var glassBackground: some View {
-        ZStack {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-
-            if colorScheme == .dark {
-                Color(red: 0.05, green: 0.06, blue: 0.09).opacity(0.62)
-            } else {
-                Color(red: 0.94, green: 0.96, blue: 0.99).opacity(0.58)
-            }
-
-            GeometryReader { geo in
-                ZStack {
-                    RadialGradient(
-                        colors: [
-                            accent.opacity(colorScheme == .dark ? 0.22 : 0.14),
-                            accent.opacity(0.0)
-                        ],
-                        center: .topLeading,
-                        startRadius: 20,
-                        endRadius: max(geo.size.width, geo.size.height) * 0.72
-                    )
-
-                    RadialGradient(
-                        colors: [
-                            Color.indigo.opacity(colorScheme == .dark ? 0.18 : 0.10),
-                            Color.purple.opacity(colorScheme == .dark ? 0.08 : 0.04),
-                            Color.clear
-                        ],
-                        center: .bottomTrailing,
-                        startRadius: 20,
-                        endRadius: max(geo.size.width, geo.size.height) * 0.68
-                    )
-
-                    RadialGradient(
-                        colors: [
-                            Color.cyan.opacity(colorScheme == .dark ? 0.10 : 0.08),
-                            Color.clear
-                        ],
-                        center: UnitPoint(x: 0.52, y: 0.14),
-                        startRadius: 10,
-                        endRadius: max(geo.size.width, geo.size.height) * 0.50
-                    )
-                }
-            }
-            .allowsHitTesting(false)
-        }
+        .allowsHitTesting(false)
     }
 }
 
-// MARK: - Squircle Surface Styling Helpers
-
-private struct SquircleSurfaceStyle {
-    let cornerRadius: CGFloat
-    let colorScheme: ColorScheme
-
-    var shape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-    }
-
-    var rimGradient: LinearGradient {
-        LinearGradient(
-            colors: [
-                Color.white.opacity(colorScheme == .dark ? 0.34 : 0.70),
-                Color.white.opacity(colorScheme == .dark ? 0.07 : 0.16),
-                Color.white.opacity(colorScheme == .dark ? 0.18 : 0.38)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
-
-    var innerSheen: LinearGradient {
-        LinearGradient(
-            colors: [
-                Color.white.opacity(colorScheme == .dark ? 0.08 : 0.30),
-                Color.clear
-            ],
-            startPoint: .top,
-            endPoint: .center
-        )
-    }
-}
-
-// MARK: - Frosted Squircle Surface (No Edge Refraction)
+// MARK: - Frosted Squircle Surface (Neutral White / Dark Glass)
 
 struct FrostedSquircleModifier: ViewModifier {
     let cornerRadius: CGFloat
@@ -193,43 +187,48 @@ struct FrostedSquircleModifier: ViewModifier {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
-        let style = SquircleSurfaceStyle(cornerRadius: cornerRadius, colorScheme: colorScheme)
-        let shape = style.shape
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
         Group {
-            if liquidGlassEnabled {
-                glassContent(content, style: style, shape: shape)
+            if liquidGlassEnabled && !reduceTransparency {
+                content
+                    .modifier(NativeGlass(shape: shape))
+                    .clipShape(shape)
+                    .overlay {
+                        shape.strokeBorder(
+                            Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08),
+                            lineWidth: 0.75
+                        )
+                        .allowsHitTesting(false)
+                    }
+                    .shadow(
+                        color: Color.black.opacity(colorScheme == .dark ? 0.24 : 0.08),
+                        radius: shadowRadius,
+                        y: shadowY
+                    )
             } else {
                 content
-                    .background(shape.fill(Color(nsColor: .controlBackgroundColor)))
+                    .background(
+                        shape.fill(colorScheme == .dark ? Color(white: 0.155) : Color.white)
+                    )
                     .clipShape(shape)
+                    .overlay {
+                        shape.strokeBorder(
+                            Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08),
+                            lineWidth: 0.75
+                        )
+                        .allowsHitTesting(false)
+                    }
+                    .shadow(
+                        color: Color.black.opacity(colorScheme == .dark ? 0.24 : 0.06),
+                        radius: shadowRadius,
+                        y: shadowY
+                    )
             }
         }
-    }
-
-    private func glassContent(_ content: Content, style: SquircleSurfaceStyle, shape: RoundedRectangle) -> some View {
-        content
-            .background {
-                ZStack {
-                    shape.fill(.ultraThinMaterial)
-                    if let tint {
-                        shape.fill(tint.opacity(colorScheme == .dark ? 0.14 : 0.10))
-                    }
-                    shape.fill(style.innerSheen)
-                }
-            }
-            .clipShape(shape)
-            .overlay {
-                shape.strokeBorder(style.rimGradient, lineWidth: 0.85)
-                    .allowsHitTesting(false)
-            }
-            .shadow(
-                color: Color.black.opacity(colorScheme == .dark ? 0.30 : 0.12),
-                radius: shadowRadius,
-                y: shadowY
-            )
     }
 }
 
@@ -247,7 +246,7 @@ struct SquircleGlassModifier: ViewModifier {
             .modifier(
                 FrostedSquircleModifier(
                     cornerRadius: cornerRadius,
-                    tint: tint,
+                    tint: nil,
                     shadowRadius: shadowRadius,
                     shadowY: shadowY
                 )
@@ -263,41 +262,43 @@ struct LiquidGlassPillModifier: ViewModifier {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
+        let shape = Capsule()
         let strokeColor: Color = selected
-            ? accent.opacity(colorScheme == .dark ? 0.55 : 0.40)
-            : Color.white.opacity(colorScheme == .dark ? 0.18 : 0.45)
+            ? Color.primary.opacity(colorScheme == .dark ? 0.28 : 0.18)
+            : Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.09)
 
         Group {
-            if liquidGlassEnabled {
-                glassPillContent(content, strokeColor: strokeColor)
+            if liquidGlassEnabled && !reduceTransparency {
+                content
+                    .modifier(NativeGlass(shape: shape))
+                    .overlay {
+                        if selected {
+                            shape.fill(
+                                (colorScheme == .dark ? Color.white : Color.white)
+                                    .opacity(colorScheme == .dark ? 0.12 : 0.55)
+                            )
+                            .allowsHitTesting(false)
+                        }
+                    }
+                    .clipShape(shape)
+                    .overlay {
+                        shape.strokeBorder(strokeColor, lineWidth: 0.75)
+                            .allowsHitTesting(false)
+                    }
             } else {
                 content
-                    .background(Color(nsColor: .controlBackgroundColor))
-                    .clipShape(Capsule())
+                    .background(
+                        selected
+                            ? Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.08)
+                            : Color(nsColor: .controlBackgroundColor),
+                        in: shape
+                    )
+                    .clipShape(shape)
             }
         }
-    }
-
-    private func glassPillContent(_ content: Content, strokeColor: Color) -> some View {
-        content
-            .background {
-                ZStack {
-                    Capsule().fill(.ultraThinMaterial)
-                    if selected {
-                        Capsule().fill(accent.opacity(colorScheme == .dark ? 0.24 : 0.16))
-                    } else {
-                        Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.03))
-                    }
-                }
-            }
-            .clipShape(Capsule())
-            .overlay {
-                Capsule()
-                    .strokeBorder(strokeColor, lineWidth: 0.75)
-                    .allowsHitTesting(false)
-            }
     }
 }
 
@@ -309,47 +310,17 @@ struct LiquidGlassInputContainerModifier: ViewModifier {
     let isFocused: Bool
     let accent: Color
 
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
-
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: cornerStyle)
-        let borderColor: Color = isFocused
-            ? accent.opacity(0.65)
-            : Color.white.opacity(colorScheme == .dark ? 0.16 : 0.48)
-
-        Group {
-            if liquidGlassEnabled {
-                glassInputContent(content, shape: shape, borderColor: borderColor)
-            } else {
-                content
-                    .background(shape.fill(MessengerSolidPalette.input(for: colorScheme)))
-                    .clipShape(shape)
-            }
-        }
-    }
-
-    private func glassInputContent(_ content: Content, shape: RoundedRectangle, borderColor: Color) -> some View {
         content
-            .background {
-                ZStack {
-                    shape.fill(.thinMaterial)
-                    shape.fill(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.03))
-                }
-            }
+            .modifier(ReadableGlassSurface(shape: shape, isFocused: isFocused, accent: accent))
             .clipShape(shape)
-            .overlay {
-                shape.strokeBorder(borderColor, lineWidth: isFocused ? 1.25 : 0.8)
-                    .allowsHitTesting(false)
-            }
     }
 }
 
 struct LiquidGlassTextFieldStyle: TextFieldStyle {
     var cornerRadius: CGFloat = 14
     var accent: Color = .accentColor
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
 
     func _body(configuration: TextField<Self._Label>) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -358,19 +329,7 @@ struct LiquidGlassTextFieldStyle: TextFieldStyle {
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
             .frame(height: cornerRadius * 2)
-            .background {
-                if liquidGlassEnabled {
-                    shape.fill(.thinMaterial)
-                } else {
-                    shape.fill(MessengerSolidPalette.input(for: colorScheme))
-                }
-            }
-            .overlay {
-                if liquidGlassEnabled {
-                    shape.strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8)
-                        .allowsHitTesting(false)
-                }
-            }
+            .modifier(ReadableGlassSurface(shape: shape, isFocused: false, accent: accent))
     }
 }
 
@@ -389,30 +348,13 @@ struct LiquidGlassPrimaryButtonStyle: ButtonStyle {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 11)
             .padding(.horizontal, 16)
-            .background {
-                if liquidGlassEnabled {
-                    LinearGradient(
-                        colors: [accent.opacity(0.95), accent],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ).clipShape(shape)
-                } else {
-                    accent.clipShape(shape)
-                }
-            }
+            .background(accent, in: shape)
             .overlay {
                 if liquidGlassEnabled {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.45), Color.white.opacity(0.08)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.8
-                    )
+                    shape.strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
                 }
             }
-            .shadow(color: liquidGlassEnabled ? accent.opacity(configuration.isPressed ? 0.15 : 0.30) : .clear, radius: configuration.isPressed ? 4 : 10, y: configuration.isPressed ? 2 : 5)
+            .opacity(configuration.isPressed ? 0.88 : 1.0)
             .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
             .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
     }
@@ -422,6 +364,7 @@ struct LiquidGlassSecondaryButtonStyle: ButtonStyle {
     var cornerRadius: CGFloat = 14
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -431,12 +374,12 @@ struct LiquidGlassSecondaryButtonStyle: ButtonStyle {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
             .padding(.horizontal, 14)
-            .background(liquidGlassEnabled ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color(nsColor: .controlBackgroundColor)), in: shape)
+            .modifier(NativeGlass(shape: shape))
             .overlay {
-                if liquidGlassEnabled {
+                if liquidGlassEnabled && !reduceTransparency {
                     shape.strokeBorder(
-                        Color.white.opacity(colorScheme == .dark ? 0.20 : 0.50),
-                        lineWidth: 0.8
+                        Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10),
+                        lineWidth: 0.75
                     )
                 }
             }
@@ -449,6 +392,7 @@ struct LiquidGlassCompactButtonStyle: ButtonStyle {
     var accent: Color? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
@@ -459,19 +403,18 @@ struct LiquidGlassCompactButtonStyle: ButtonStyle {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background {
-                if liquidGlassEnabled {
-                    ZStack {
-                        shape.fill(.thinMaterial)
-                        if let accent { shape.fill(accent.opacity(colorScheme == .dark ? 0.72 : 0.84)) }
-                    }
+                if let accent {
+                    shape.fill(accent)
                 } else {
-                    shape.fill(accent ?? Color(nsColor: .controlBackgroundColor))
+                    Color.clear.modifier(NativeGlass(shape: shape))
                 }
             }
             .overlay {
-                if liquidGlassEnabled {
+                if liquidGlassEnabled && !reduceTransparency {
                     shape.strokeBorder(
-                        Color.white.opacity(accent == nil ? (colorScheme == .dark ? 0.18 : 0.44) : 0.58),
+                        accent == nil
+                            ? Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10)
+                            : Color.white.opacity(0.24),
                         lineWidth: 0.75
                     )
                     .allowsHitTesting(false)
@@ -486,6 +429,33 @@ struct LiquidGlassCompactButtonStyle: ButtonStyle {
 // MARK: - View Extensions
 
 extension View {
+    func nativeGlass(_ radius: CGFloat = 20, clear: Bool = false) -> some View {
+        modifier(NativeGlass(shape: RoundedRectangle(cornerRadius: radius, style: .continuous), clear: clear))
+    }
+
+    func nativeGlass<S: Shape>(in shape: S, clear: Bool = false) -> some View {
+        modifier(NativeGlass(shape: shape, clear: clear))
+    }
+
+    func readableGlassSurface(
+        cornerRadius: CGFloat = 22,
+        isFocused: Bool = false,
+        accent: Color = .accentColor
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return modifier(ReadableGlassSurface(shape: shape, isFocused: isFocused, accent: accent))
+            .clipShape(shape)
+    }
+
+    @ViewBuilder
+    func glassGroup(spacing: CGFloat = 8) -> some View {
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) { self }
+        } else {
+            self
+        }
+    }
+
     func frostedSquircleSurface(
         cornerRadius: CGFloat = 14,
         tint: Color? = nil,

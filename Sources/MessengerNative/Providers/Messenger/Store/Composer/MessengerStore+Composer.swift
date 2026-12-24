@@ -85,7 +85,7 @@ extension MessengerStore {
         let text = currentDraft
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let reply = replyingToMessage.map {
-            ReplyPreview(senderName: $0.isOutgoing ? "You" : $0.senderName, snippet: $0.replyQuoteSnippet, targetID: $0.id)
+            ReplyPreview(message: $0)
         }
         fileSendErrorMessage = nil
 
@@ -240,7 +240,7 @@ extension MessengerStore {
         let existingMessages = messagesByThread[tid] ?? []
         let mentionsToSend = clearDraft ? pendingDraftMentions : []
         let replyPreview: ReplyPreview? = clearDraft ? replyingToMessage.map {
-            ReplyPreview(senderName: $0.isOutgoing ? "You" : $0.senderName, snippet: $0.replyQuoteSnippet, targetID: $0.id)
+            ReplyPreview(message: $0)
         } : retryReply
         let replyToMessageID = replyPreview?.targetID
         let requestID = UUID().uuidString
@@ -323,10 +323,10 @@ extension MessengerStore {
                 sendFile(at: url)
             case .data(let data, let filename, let mimeType, _):
                 sendFile(data: data, filename: filename, mimeType: mimeType)
-            case .sticker(let item, _):
-                sendSticker(item)
-            case .packSticker(let item, _):
-                sendPackSticker(item)
+            case .sticker(let item, let thread, let reply):
+                sendSticker(item, retryReply: reply, retryThreadID: thread)
+            case .packSticker(let item, let thread, let reply):
+                sendPackSticker(item, retryReply: reply, retryThreadID: thread)
             case .gif(let item, _):
                 sendGif(item)
             case .giphy(let item, _):

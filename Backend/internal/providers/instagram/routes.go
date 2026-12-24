@@ -435,6 +435,39 @@ func (s *runtimeState) messages(w http.ResponseWriter, r *http.Request) {
 				out.messages = append(out.messages, mapMessage(edge.Node, id, client.GetOwnFBID()))
 			}
 		}
+		// Some responses contain only the reply ID. Resolve it from this page
+		// when the original is available.
+		byID := make(map[string]message, len(out.messages))
+		for _, m := range out.messages {
+			byID[m.ID] = m
+		}
+		for i := range out.messages {
+			q := out.messages[i].ReplyTo
+			if q == nil || q.Attachment != nil {
+				continue
+			}
+			original, ok := byID[q.TargetID]
+			if !ok || original.ID == out.messages[i].ID {
+				continue
+			}
+			if q.SenderName == "" {
+				q.SenderName = original.SenderName
+			}
+			if q.Snippet == "" {
+				q.Snippet = original.Body
+			}
+			for _, a := range original.Attachments {
+				if a.Kind == "link" {
+					q.Snippet = a.URL
+					break
+				}
+				if (a.Kind == "image" || a.Kind == "sticker") && a.URL != "" {
+					copy := a
+					q.Attachment = &copy
+					break
+				}
+			}
+		}
 		return out
 	}
 	fetchCursorPage := func(fetchCursor string) func(context.Context) (instagramPageResult, error) {

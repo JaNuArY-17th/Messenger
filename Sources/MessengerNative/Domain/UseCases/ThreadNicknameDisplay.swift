@@ -13,7 +13,7 @@ enum ThreadNicknameDisplay {
             }
             if let reply = message.replyTo, let target = reply.targetID,
                let sender = senderByMessage[target], let name = names[sender] {
-                updated.replyTo = ReplyPreview(senderName: name, snippet: reply.snippet, targetID: target)
+                updated.replyTo = ReplyPreview(senderName: name, snippet: reply.snippet, targetID: target, attachment: reply.attachment)
             }
             return updated
         }

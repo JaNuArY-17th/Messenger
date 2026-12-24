@@ -48,20 +48,32 @@ private struct ZaloEngineSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            SettingsCard(title: "Zalo") {
-                DisclosureGroup("Tài khoản Zalo") {
+            SettingsCard(title: "Tài khoản") {
+                SettingsRow(
+                    title: "Tài khoản đang dùng",
+                    subtitle: store.profile?.name ?? store.account ?? "Đã kết nối"
+                ) {
+                    SettingsMetricBadge(value: store.threads.count > 0 ? "\(store.threads.count) hội thoại" : "Hoạt động")
+                }
+
+                SettingsRowDivider()
+
+                SettingsDisclosureRow(title: "Quản lý tài khoản & giao diện", insetContent: false) {
+                    SettingsRowDivider()
                     SettingsRow(title: "Hiện thanh tài khoản trên danh sách hội thoại") {
                         Toggle("Hiện thanh tài khoản trên danh sách hội thoại", isOn: $showAccountBar)
                             .labelsHidden().toggleStyle(.switch)
+                            .tint(ZaloConnectView.tint)
                     }
                     SettingsRowDivider()
                     SettingsRow(title: "Bong bóng chat nổi Zalo") {
                         Toggle("Bong bóng chat nổi Zalo", isOn: $showFloatingChat)
                             .labelsHidden().toggleStyle(.switch)
+                            .tint(ZaloConnectView.tint)
                     }
                     SettingsRowDivider()
-                    DisclosureGroup("Thiết bị gọi Zalo") {
-                        ZaloCallDeviceSettings().padding(.vertical, 8)
+                    SettingsDisclosureRow(title: "Thiết bị gọi Zalo") {
+                        ZaloCallDeviceSettings()
                     }
                     ForEach(store.accountSlots) { slot in
                         SettingsRowDivider()
@@ -78,66 +90,22 @@ private struct ZaloEngineSettingsView: View {
                         SettingsActionPill(title: "Thêm tài khoản…", emphasized: true) { Task { await adapter.addAccount() } }
                     }
                 }
-                .font(.googleSans(size: 13, weight: .medium))
-                SettingsRowDivider()
-                SettingsRow(
-                    title: "Account",
-                    subtitle: store.profile?.name ?? store.account ?? "Connected"
-                ) {
-                    SettingsMetricBadge(value: store.threads.count > 0 ? "\(store.threads.count) chats" : "Active")
-                }
+            }
 
+            SettingsCard(title: "Đồng bộ & Dữ liệu") {
                 if showAlternativeSyncMethods {
-                    SettingsRowDivider()
                     ZaloPhoneSyncControls(store: store)
+                    SettingsRowDivider()
                 }
-
-                SettingsRowDivider()
 
                 ZaloManualSyncSettingsSection(store: store)
 
-                SettingsRowDivider()
-
                 if let api = store.api {
-                    DisclosureGroup("Dữ liệu Zalo") {
-                        ZaloDataStorageView(api: api).padding(.top, 8)
-                    }
                     SettingsRowDivider()
-                    DisclosureGroup("Trợ lý AI Zalo") {
-                        ZaloAssistantSettingsView(store: store, api: api).padding(.top, 8)
+                    SettingsDisclosureRow(title: "Dữ liệu Zalo") {
+                        ZaloDataStorageView(api: api)
                     }
-                    SettingsRowDivider()
-                    DisclosureGroup("Tin nhắn nhanh trên máy") {
-                        ZaloQuickReplySettings(api: api).padding(.top, 8)
-                    }
-                    SettingsRowDivider()
-                    DisclosureGroup("Trả lời tự động Zalo") {
-                        ZaloAutoReplySettings(api: api).padding(.top, 8)
-                    }
-                    SettingsRowDivider()
-                    DisclosureGroup("Bộ nhãn dán riêng") {
-                        ZaloCustomStickerSettings(api: api).padding(.top, 8)
-                    }
-                    SettingsRowDivider()
-                    DisclosureGroup("Quyền riêng tư Zalo") {
-                        ZaloPrivacySettingsView(api: api).padding(.top, 8)
-                    }
-                    SettingsRowDivider()
-                    DisclosureGroup("Danh bạ và lời mời kết bạn") {
-                        ZaloPhoneLookupAndRequestsView(api: api)
-                            .padding(.top, 8)
-                    }
-                    SettingsRowDivider()
-                    DisclosureGroup("Lời mời nhóm và danh sách chặn") {
-                        ZaloDirectoryListsView(api: api).padding(.top, 8)
-                    }
-                    SettingsRowDivider()
                 }
-
-                DisclosureGroup("Bảng màu Zalo") {
-                    ZaloThemeSettingsView(store: store).padding(.top, 8)
-                }
-                SettingsRowDivider()
 
                 if showAlternativeSyncMethods {
                     SettingsRowDivider()
@@ -168,17 +136,54 @@ private struct ZaloEngineSettingsView: View {
                             .disabled(backupController.isImporting || store.api == nil || store.account == nil)
                     }
                 }
+            }
 
+            if let api = store.api {
+                SettingsCard(title: "Tính năng & Tự động hóa") {
+                    SettingsDisclosureRow(title: "Trợ lý AI Zalo") {
+                        ZaloAssistantSettingsView(store: store, api: api)
+                    }
+                    SettingsRowDivider()
+                    SettingsDisclosureRow(title: "Tin nhắn nhanh trên máy") {
+                        ZaloQuickReplySettings(api: api)
+                    }
+                    SettingsRowDivider()
+                    SettingsDisclosureRow(title: "Trả lời tự động Zalo") {
+                        ZaloAutoReplySettings(api: api)
+                    }
+                    SettingsRowDivider()
+                    SettingsDisclosureRow(title: "Bộ nhãn dán riêng") {
+                        ZaloCustomStickerSettings(api: api)
+                    }
+                }
+
+                SettingsCard(title: "Quyền riêng tư & Danh bạ") {
+                    SettingsDisclosureRow(title: "Quyền riêng tư Zalo") {
+                        ZaloPrivacySettingsView(api: api)
+                    }
+                    SettingsRowDivider()
+                    SettingsDisclosureRow(title: "Danh bạ và lời mời kết bạn") {
+                        ZaloPhoneLookupAndRequestsView(api: api)
+                    }
+                    SettingsRowDivider()
+                    SettingsDisclosureRow(title: "Lời mời nhóm và danh sách chặn") {
+                        ZaloDirectoryListsView(api: api)
+                    }
+                }
+            }
+
+            SettingsCard(title: "Giao diện & Phiên đăng nhập") {
+                SettingsDisclosureRow(title: "Bảng màu Zalo") {
+                    ZaloThemeSettingsView(store: store)
+                }
                 SettingsRowDivider()
-
-                SettingsRow(title: "Account Session") {
-                    SettingsDestructivePill(title: "Sign out of Zalo") {
+                SettingsRow(title: "Phiên đăng nhập") {
+                    SettingsDestructivePill(title: "Đăng xuất khỏi Zalo") {
                         confirmSignOut = true
                     }
                 }
             }
         }
-        .buttonStyle(LiquidGlassCompactButtonStyle())
         .modifier(ZaloBackupKeyPromptModifier(controller: backupController, store: store))
         .alert("Đăng xuất tài khoản Zalo?", isPresented: $confirmSignOut) {
             Button("Hủy", role: .cancel) {}
@@ -332,4 +337,56 @@ extension ZaloStore {
 private struct ZaloPasswordLoginError: LocalizedError {
     let message: String
     var errorDescription: String? { message }
+}
+
+private struct SettingsDisclosureRow<Content: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    var insetContent: Bool = true
+    @ViewBuilder let content: () -> Content
+    @State private var isExpanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 14) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.googleSans(size: 13, weight: .medium))
+                            .foregroundStyle(.primary)
+                        if let subtitle, !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.googleSans(size: 11.5))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 12)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isExpanded {
+                if insetContent {
+                    content()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 12)
+                } else {
+                    content()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
 }

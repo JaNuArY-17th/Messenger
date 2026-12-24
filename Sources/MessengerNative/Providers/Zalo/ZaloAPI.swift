@@ -156,6 +156,12 @@ struct ZaloAPI: Sendable {
         }
         let page: ZaloPage = try await client.get(path)
         for message in page.messages {
+            if let attachment = message.replyTo?.attachment {
+                ZaloMediaLoader.shared.register(attachment.url, fallback: attachment.previewURL, client: client)
+                if let sprite = attachment.playableURL { ZaloMediaLoader.shared.register(sprite, client: client) }
+                ZaloMediaLoader.shared.registerImportedFile(attachment.url, client: client)
+                if let preview = attachment.previewURL { ZaloMediaLoader.shared.registerImportedFile(preview, client: client) }
+            }
             for attachment in message.attachments {
                 ZaloMediaLoader.shared.register(attachment.url, fallback: attachment.previewURL, client: client)
                 if attachment.kind == "sticker", let spriteURL = attachment.playableURL {
@@ -333,13 +339,14 @@ struct ZaloAPI: Sendable {
         if let url = item.url { registerStickerMediaURL(url) }
         if let spriteURL = item.spriteURL { registerStickerMediaURL(spriteURL) }
     }
-    func sendSticker(thread: String, id: Int, cateID: Int, type: Int, url: String?, spriteURL: String?, totalFrames: Int?, frameDurationMs: Int?) async throws -> ZaloSend {
+    func sendSticker(thread: String, id: Int, cateID: Int, type: Int, url: String?, spriteURL: String?, totalFrames: Int?, frameDurationMs: Int?, replyTo: String? = nil) async throws -> ZaloSend {
         struct Request: Encodable {
             let id: Int; let cateID: Int; let type: Int
             let url: String?; let spriteURL: String?; let totalFrames: Int?; let frameDurationMs: Int?
+            let replyTo: String?
         }
         return try await client.request("POST", path: "/v1/zalo/stickers/send/" + client.encodedPathSegment(thread),
-            body: JSONEncoder().encode(Request(id: id, cateID: cateID, type: type, url: url, spriteURL: spriteURL, totalFrames: totalFrames, frameDurationMs: frameDurationMs)))
+            body: JSONEncoder().encode(Request(id: id, cateID: cateID, type: type, url: url, spriteURL: spriteURL, totalFrames: totalFrames, frameDurationMs: frameDurationMs, replyTo: replyTo)))
     }
     func sendPhoto(thread: String, filePath: String, caption: String) async throws -> ZaloSend {
         struct Request: Encodable { let filePath: String; let caption: String }

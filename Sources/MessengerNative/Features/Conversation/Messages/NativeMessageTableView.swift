@@ -46,6 +46,7 @@ struct ChatTableRenderConfig: Equatable {
     let colorScheme: ColorScheme
     let liquidGlassEnabled: Bool
     var isZaloReactionStyle: Bool = false
+    var hideMatchingLinkText: Bool = false
     var zaloSearchQuery: String? = nil
     var zaloCanModerate: Bool = false
     var themeChatBackground: Color? = nil
@@ -1299,6 +1300,7 @@ struct NativeMessageTableView: NSViewRepresentable {
                     groupPosition: item.position,
                     isThreadFinal: item.isThreadFinal,
                     isZaloReactionStyle: config.isZaloReactionStyle,
+                    hideMatchingLinkText: config.hideMatchingLinkText,
                     showSenderLabel: config.isGroup && !item.samePrev,
                     topSpacing: isFirstMessage ? 0 : (item.samePrev ? 2 : 10),
                     maxBubbleWidth: config.maxBubbleWidth,

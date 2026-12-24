@@ -3,7 +3,7 @@ import AppKit
 
 struct MainSplitView: View {
     private static let panelAnimation: Animation = .spring(response: 0.28, dampingFraction: 0.88)
-    private static let headerHeight: CGFloat = 28
+    private static let headerHeight: CGFloat = 40
 
     @Bindable var store: WorkspaceStore
     @Binding var appearanceColorScheme: String
@@ -48,9 +48,6 @@ struct MainSplitView: View {
                     .transition(.opacity)
             } else {
                 ZStack {
-                    LiquidGlassBackground(accent: store.accentTheme.color)
-                        .ignoresSafeArea(.container, edges: .top)
-
                     GeometryReader { splitGeo in
                         let isUnified = store.route == .unified
                         let isZaloContacts = !isUnified && store.activeProviderID == .zalo && store.selectedFolder == .contacts
@@ -128,9 +125,8 @@ struct MainSplitView: View {
                             .frame(width: effectiveSidebarWidth)
                             .platformSwitchMotion(store.route, forward: store.headerMovingForward)
                             .clipped()
-                            .liquidGlassSurface(cornerRadius: 14)
+                            .frostedSquircleSurface(cornerRadius: 14)
                             .frame(width: isChatListCollapsed ? 0 : effectiveSidebarWidth, alignment: .leading)
-                            .clipped()
                             .opacity(isChatListCollapsed ? 0 : 1)
                             .allowsHitTesting(!isChatListCollapsed)
                             .animation(
@@ -213,7 +209,6 @@ struct MainSplitView: View {
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .frostedSquircleSurface(cornerRadius: 14)
-                            .clipped()
 
                             if showInfo {
                                 Color.clear
@@ -307,11 +302,9 @@ struct MainSplitView: View {
         }
         .background {
             ZStack {
-                if !liquidGlassEnabled {
-                    Color(nsColor: .windowBackgroundColor)
-                        .ignoresSafeArea()
-                        .transaction { $0.animation = nil }
-                }
+                LiquidGlassBackground()
+                    .ignoresSafeArea()
+                    .transaction { $0.animation = nil }
                 ContinuousWindowBackground(isSolid: !liquidGlassEnabled)
                     .allowsHitTesting(false)
             }
@@ -384,7 +377,6 @@ struct MainSplitView: View {
             }
         }
         .animation(.easeInOut(duration: 0.18), value: isSettingsPresented)
-        .toolbar(.hidden, for: .windowToolbar)
         .toolbarBackground(.hidden, for: .windowToolbar)
         .animation(.easeInOut(duration: 0.22), value: store.authState == .ready)
         .overlay {

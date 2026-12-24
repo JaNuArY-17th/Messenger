@@ -126,6 +126,10 @@ struct InstagramAPI: Sendable {
         }
         let page: InstagramMessagePage = try await client.get("/v1/instagram/threads/\(client.encodedPathSegment(id))/messages" + suffix)
         for message in page.messages {
+            if let attachment = message.replyTo?.attachment {
+                InstagramCDNLoader.register(attachment.url)
+                if let preview = attachment.previewURL { InstagramCDNLoader.register(preview) }
+            }
             for attachment in message.attachments {
                 if attachment.kind != "link" { InstagramCDNLoader.register(attachment.url) }
                 if let preview = attachment.previewURL { InstagramCDNLoader.register(preview) }
@@ -183,11 +187,11 @@ struct InstagramAPI: Sendable {
         for section in sections { for item in section.items { InstagramCDNLoader.register(item.url) } }
         return sections
     }
-    func sendSticker(_ sticker: String, thread: String, requestID: String) async throws -> String {
-        struct Request: Encodable { let stickerID: String; let requestID: String }
+    func sendSticker(_ sticker: String, thread: String, requestID: String, replyTo: String? = nil) async throws -> String {
+        struct Request: Encodable { let stickerID: String; let requestID: String; let replyTo: String? }
         struct Result: Decodable { let state: String }
         let result: Result = try await client.request("POST", path: "/v1/instagram/threads/\(client.encodedPathSegment(thread))/sticker",
-            body: JSONEncoder().encode(Request(stickerID: sticker, requestID: requestID)))
+            body: JSONEncoder().encode(Request(stickerID: sticker, requestID: requestID, replyTo: replyTo)))
         return result.state
     }
     func accept(_ thread: String) async throws {

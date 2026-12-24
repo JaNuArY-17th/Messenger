@@ -19,17 +19,7 @@ struct E2EEPinOverlayView: View {
 
     var body: some View {
         ZStack {
-            Color(nsColor: .windowBackgroundColor)
-
-            if liquidGlassEnabled {
-                RadialGradient(
-                    colors: [accent.opacity(0.12), .clear],
-                    center: .top,
-                    startRadius: 8,
-                    endRadius: 280
-                )
-                .allowsHitTesting(false)
-            }
+            LiquidGlassBackground()
 
             VStack(spacing: 18) {
                 Spacer(minLength: 8)

@@ -14,6 +14,7 @@ final class ChatRowHeightCache {
         let fontID: String
         let isCompact: Bool
         let isZalo: Bool
+        let hideMatchingLinkText: Bool
         let showZaloTime: Bool
         let hasSectionTimestamp: Bool
         let showSenderLabel: Bool
@@ -21,7 +22,7 @@ final class ChatRowHeightCache {
         let isThreadFinal: Bool
         let reactionCount: Int
         let attachments: [MessageAttachment]
-        let hasReply: Bool
+        let reply: ReplyPreview?
         let hasPoll: Bool
         let hasDeliveryOrReceipts: Bool
     }
@@ -55,6 +56,7 @@ final class ChatRowHeightCache {
                 fontID: config.fontID,
                 isCompact: config.isCompact,
                 isZalo: config.isZaloReactionStyle,
+                hideMatchingLinkText: config.hideMatchingLinkText,
                 showZaloTime: showZaloTime,
                 hasSectionTimestamp: !(msg.sectionTimestamp ?? "").isEmpty,
                 showSenderLabel: showSender,
@@ -62,7 +64,7 @@ final class ChatRowHeightCache {
                 isThreadFinal: grouping.isThreadFinal,
                 reactionCount: msg.reactions.count,
                 attachments: msg.attachments,
-                hasReply: msg.replyTo != nil,
+                reply: msg.replyTo,
                 hasPoll: msg.poll != nil,
                 hasDeliveryOrReceipts: hasDeliveryOrReceipts
             )
@@ -101,7 +103,9 @@ final class ChatRowHeightCache {
         if showSenderLabel {
             total += 18
         }
-        if let reply = msg.replyTo {
+        if let reply = msg.replyTo, let size = reply.mediaSize(maxWidth: min(112, config.maxBubbleWidth)) {
+            total += 20 + size.height
+        } else if let reply = msg.replyTo {
             let replyFont = GoogleSansFont.nsFont(size: 13, weight: .regular)
             let replyText = reply.snippet.isEmpty ? "Quote unavailable" : reply.snippet
             let maxReplyW = max(80, config.maxBubbleWidth - 24)
@@ -116,7 +120,6 @@ final class ChatRowHeightCache {
         }
 
         // Attachments
-        var hasLinks = false
         for att in msg.attachments {
             switch att.kind {
             case "image":
@@ -165,7 +168,6 @@ final class ChatRowHeightCache {
                     total += 180
                 }
             case "link":
-                hasLinks = true
                 if att.playableURL?.contains("zinst-stc.zadn.vn") == true {
                     total += 260
                 } else if att.compact == true { total += ZaloCompactLinkCard.height + 3 }
@@ -182,9 +184,7 @@ final class ChatRowHeightCache {
             total += 52 + CGFloat(poll.options.count) * 44
         }
 
-        let trimmed = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let suppressLinkPlaceholder = hasLinks && (trimmed == "..." || trimmed == "…")
-        if !msg.text.isEmpty && msg.poll == nil && !suppressLinkPlaceholder {
+        if LinkPreviewTextPresentation.visibleText(msg.text, attachments: msg.attachments, hideMatchingURL: config.hideMatchingLinkText) != nil, msg.poll == nil {
             if msg.isStandaloneBigEmoji {
                 total += 48
             } else {

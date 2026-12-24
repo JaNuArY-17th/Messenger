@@ -60,9 +60,10 @@ type attachment struct {
 	PhotoGroupTotal    int     `json:"photoGroupTotal,omitempty"`
 }
 type reply struct {
-	SenderName string `json:"senderName"`
-	Snippet    string `json:"snippet"`
-	TargetID   string `json:"targetID"`
+	SenderName string      `json:"senderName"`
+	Snippet    string      `json:"snippet"`
+	TargetID   string      `json:"targetID"`
+	Attachment *attachment `json:"attachment,omitempty"`
 }
 type textMention struct {
 	UserID string `json:"userID"`
@@ -916,4 +917,99 @@ func (s *state) setConnection(ctx context.Context, status string) {
 		s.revision.Add(1)
 	}
 	s.mu.Unlock()
+}
+
+// Resolve older quote targets from the same account and thread, even outside the page.
+func (s *state) hydrateReplyAttachments(ctx context.Context, account, thread string, messages []message) error {
+	ids := make(map[string]bool)
+	args := []any{account, thread}
+	for _, m := range messages {
+		if m.ReplyTo != nil && m.ReplyTo.TargetID != "" && !ids[m.ReplyTo.TargetID] {
+			ids[m.ReplyTo.TargetID] = true
+			args = append(args, m.ReplyTo.TargetID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	rows, err := s.db.QueryContext(ctx, `SELECT m.id,m.recalled,coalesce(v.attachments,'[]'),m.body,coalesce(meta.data,'null') FROM zalo_messages m
+      LEFT JOIN zalo_message_media v ON v.account=m.account AND v.thread=m.thread AND v.message=m.id
+      LEFT JOIN zalo_message_meta meta ON meta.account=m.account AND meta.thread=m.thread AND meta.message=m.id
+      WHERE m.account=? AND m.thread=? AND m.id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	media := make(map[string]*attachment)
+	recalled := make(map[string]bool)
+	type stickerSource struct{ id, body, meta string }
+	var candidates []stickerSource
+	for rows.Next() {
+		var id, raw, body, meta string
+		var deleted bool
+		if err := rows.Scan(&id, &deleted, &raw, &body, &meta); err != nil {
+			return err
+		}
+		recalled[id] = deleted
+		if deleted {
+			continue
+		}
+		var items []attachment
+		if json.Unmarshal([]byte(raw), &items) != nil {
+			continue
+		}
+		for _, a := range items {
+			if (a.Kind == "image" || a.Kind == "sticker" || a.Kind == "link") && a.URL != "" {
+				copy := a
+				media[id] = &copy
+				break
+			}
+		}
+		if media[id] == nil {
+			candidates = append(candidates, stickerSource{id, body, meta})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	for _, source := range candidates {
+		var original model.TGroupMessage
+		_ = json.Unmarshal([]byte(source.meta), &original)
+		body := source.body
+		if original.Content.String != nil {
+			body = *original.Content.String
+		}
+		params := ""
+		if original.Content.Attachment != nil {
+			params = original.Content.Attachment.Params
+		}
+		if info, ok := parseZaloSticker(body, original.Content.Other, params); ok {
+			info = s.enrichStickerInfo(ctx, info)
+			a := stickerAttachment(source.id, info)
+			if a.URL != "" {
+				media[source.id] = &a
+			}
+		}
+	}
+	for i := range messages {
+		q := messages[i].ReplyTo
+		if q == nil {
+			continue
+		}
+		if recalled[q.TargetID] {
+			q.Snippet = "[Message unsent]"
+			q.Attachment = nil
+			continue
+		}
+		if a := media[q.TargetID]; a != nil {
+			if a.Kind == "link" {
+				q.Snippet = a.URL
+			} else {
+				q.Attachment = a
+			}
+		}
+	}
+	return nil
 }

@@ -9,20 +9,14 @@ struct MessengerFloatingPanelModifier<S: InsettableShape>: ViewModifier {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
         content
             .background {
-                if liquidGlassEnabled {
-                    shape
-                        .fill(.ultraThinMaterial)
-                        .overlay {
-                            shape.fill(
-                                colorScheme == .dark
-                                    ? Color.black.opacity(0.35)
-                                    : Color.white.opacity(0.45)
-                            )
-                        }
+                if liquidGlassEnabled && !reduceTransparency {
+                    Color.clear
+                        .modifier(NativeGlass(shape: shape))
                 } else {
                     shape.fill(
                         colorScheme == .dark
@@ -32,10 +26,10 @@ struct MessengerFloatingPanelModifier<S: InsettableShape>: ViewModifier {
                 }
             }
             .overlay {
-                if liquidGlassEnabled {
+                if liquidGlassEnabled && !reduceTransparency {
                     shape
                         .strokeBorder(
-                            Color.white.opacity(colorScheme == .dark ? 0.18 : 0.55),
+                            Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.09),
                             lineWidth: 0.75
                         )
                         .allowsHitTesting(false)
@@ -43,8 +37,8 @@ struct MessengerFloatingPanelModifier<S: InsettableShape>: ViewModifier {
             }
             .shadow(
                 color: .black.opacity(
-                    liquidGlassEnabled
-                        ? (colorScheme == .dark ? 0.34 : 0.14)
+                    liquidGlassEnabled && !reduceTransparency
+                        ? (colorScheme == .dark ? 0.26 : 0.10)
                         : (colorScheme == .dark ? 0.32 : 0.12)
                 ),
                 radius: shadowRadius,

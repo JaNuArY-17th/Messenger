@@ -22,8 +22,8 @@ struct PendingFileSend: Sendable {
 enum FailedMediaSendPayload: Sendable {
     case file(url: URL, threadID: String)
     case data(data: Data, filename: String, mimeType: String, threadID: String)
-    case sticker(item: StickerItem, threadID: String)
-    case packSticker(item: PackSticker, threadID: String)
+    case sticker(item: StickerItem, threadID: String, reply: Message? = nil)
+    case packSticker(item: PackSticker, threadID: String, reply: Message? = nil)
     case gif(item: RecentGIF, threadID: String)
     case giphy(item: RemoteGIF, threadID: String)
 }

@@ -183,6 +183,9 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 			if strings.TrimSpace(latest.body) == "" && len(metadata[latest.id].Attachments) == 0 {
 				needsPreview = true
 			}
+			if incompleteLinkPreview(metadata[latest.id].Attachments) {
+				needsPreview = true
+			}
 			if needsPreview {
 				scheduleLinkPreviewRecovery(state, r.PathValue("threadID"))
 			}
@@ -190,7 +193,11 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 		// Resolve old replies whose quote was never persisted. Restrict lookup to
 		// this conversation, including when the original is outside this page.
 		replyTargets := make([]string, 0)
+		allReplyTargets := make([]string, 0)
 		for _, message := range baseMessages {
+			if message.replyToID != "" {
+				allReplyTargets = append(allReplyTargets, message.replyToID)
+			}
 			if message.replyToID != "" && (message.replyToSnippet == "" || message.replyToSnippet == "[Attachment]") {
 				replyTargets = append(replyTargets, message.replyToID)
 			}
@@ -205,6 +212,12 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 				(baseMessages[i].replyToSnippet == "" || baseMessages[i].replyToSnippet == "[Attachment]") {
 				baseMessages[i].replyToSnippet = label
 			}
+		}
+
+		quoteAttachments, err := loadReplyAttachments(r.Context(), state, threadID, allReplyTargets, selfUserID)
+		if err != nil {
+			http.Error(w, "reply attachments unavailable", http.StatusInternalServerError)
+			return
 		}
 
 		messageRefs := make([]pageMessageRef, len(baseMessages))
@@ -292,6 +305,13 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 				reply := map[string]any{
 					"senderName": message.replyToSenderName,
 					"snippet":    message.replyToSnippet,
+				}
+				if a := quoteAttachments[message.replyToID]; a != nil {
+					if a["kind"] == "link" {
+						reply["snippet"] = a["url"]
+					} else {
+						reply["attachment"] = a
+					}
 				}
 				if message.replyToID != "" {
 					reply["targetID"] = message.replyToID
@@ -386,4 +406,62 @@ func loadReplyMediaLabels(ctx context.Context, db *sql.DB, threadID string, ids 
 		}
 	}
 	return labels, rows.Err()
+}
+
+// Resolve quote media only from this thread, including originals outside the page.
+func loadReplyAttachments(ctx context.Context, state *messengerRuntime, thread string, ids []string, owner int64) (map[string]map[string]any, error) {
+	result := make(map[string]map[string]any)
+	if len(ids) == 0 {
+		return result, nil
+	}
+	args := []any{thread}
+	seen := make(map[string]bool)
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			args = append(args, id)
+		}
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(args)-1), ",")
+	rows, err := state.db.QueryContext(ctx, `SELECT id,sticker_id FROM messages WHERE thread_id=? AND unsent=0 AND id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	originals := make([]string, 0)
+	stickers := make(map[string]int64)
+	for rows.Next() {
+		var id string
+		var sticker int64
+		if err := rows.Scan(&id, &sticker); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		originals = append(originals, id)
+		stickers[id] = sticker
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	metadata, err := loadMessageMetadata(ctx, state.db, originals)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range originals {
+		for _, a := range metadata[id].Attachments {
+			kind, _ := a["kind"].(string)
+			url, _ := a["url"].(string)
+			if (kind == "image" || kind == "sticker" || kind == "link") && url != "" {
+				result[id] = a
+				break
+			}
+		}
+		if result[id] == nil && stickers[id] > 0 {
+			if sticker, ok := state.cachedPackSticker(owner, strconv.FormatInt(stickers[id], 10)); ok && sticker.URL != "" {
+				result[id] = map[string]any{"id": strconv.FormatInt(stickers[id], 10), "kind": "sticker", "url": sticker.URL}
+			}
+		}
+	}
+	return result, nil
 }

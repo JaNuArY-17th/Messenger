@@ -124,11 +124,29 @@ public struct ReplyPreview: Codable, Hashable, Sendable {
     public let senderName: String
     public let targetID: String?
     public let snippet: String
+    public let attachment: MessageAttachment?
 
-    public init(senderName: String, snippet: String, targetID: String? = nil) {
+    public init(senderName: String, snippet: String, targetID: String? = nil, attachment: MessageAttachment? = nil) {
+        self.attachment = attachment
         self.senderName = senderName
         self.targetID = targetID
         self.snippet = snippet
+    }
+
+    public func mediaSize(maxWidth: CGFloat) -> CGSize? {
+        guard let attachment, !attachment.url.isEmpty,
+              attachment.kind == "image" || attachment.kind == "sticker" else { return nil }
+        let width = min(maxWidth, attachment.kind == "sticker" ? 96 : 112)
+        let height: CGFloat = attachment.kind == "sticker" ? 96 : 80
+        let ratio = CGFloat(max(0.25, min(4, attachment.aspectRatio ?? (attachment.kind == "sticker" ? 1 : 1.4))))
+        return CGSize(width: min(width, height * ratio), height: min(height, width / ratio))
+    }
+
+    public init(message: Message) {
+        let media = message.attachments.first { ["image", "sticker", "link"].contains($0.kind) }
+        let snippet = media?.kind == "link" && message.text.isEmpty ? (media?.url ?? "") : message.replyQuoteSnippet
+        self.init(senderName: message.isOutgoing ? "You" : message.senderName, snippet: snippet,
+                  targetID: message.id, attachment: media?.kind == "link" ? nil : media)
     }
 }
 

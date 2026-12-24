@@ -32,19 +32,28 @@ extension InstagramStore {
     func sendPackSticker(_ item: PackSticker) { sendInstagramSticker(item.stickerID) }
     func sendSticker(_ item: StickerItem) { sendInstagramSticker(item.stickerID) }
     private func sendInstagramSticker(_ sticker: String) {
+        guard !isSendingPickerMedia else { return }
         guard let id = selectedThreadID, !id.hasPrefix("new-"), activeThread?.folder != "pending", let api else {
             fileSendErrorMessage = "Open an accepted conversation before sending a sticker."
             return
         }
+        let reply = replyingToMessage
+        let current = generation
         isSendingPickerMedia = true
         Task {
-            defer { isSendingPickerMedia = false }
+            defer { if generation == current { isSendingPickerMedia = false } }
             do {
-                let state = try await api.sendSticker(sticker, thread: id, requestID: UUID().uuidString)
+                let state = try await api.sendSticker(sticker, thread: id, requestID: UUID().uuidString, replyTo: reply?.id)
                 guard state == "sent" else { throw InstagramError.uncertainSend }
+                guard generation == current else { return }
+                if selectedThreadID == id, replyingToMessage?.id == reply?.id { replyingToMessage = nil }
                 await loadMessages(id, refresh: true)
                 await refreshInbox()
-            } catch { fileSendErrorMessage = error.localizedDescription }
+            } catch {
+                guard generation == current else { return }
+                fileSendErrorMessage = error.localizedDescription
+                await refreshOutbox()
+            }
         }
     }
 }

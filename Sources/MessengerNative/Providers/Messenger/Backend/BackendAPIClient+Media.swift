@@ -86,13 +86,14 @@ extension BackendAPIClient {
         try await get("/v1/gifs")
     }
 
-    func sendSticker(threadID: String, clientRequestID: String, stickerID: String, packID: String? = nil) async throws -> BackendSendResult {
+    func sendSticker(threadID: String, clientRequestID: String, stickerID: String, packID: String? = nil, replyTo: String? = nil) async throws -> BackendSendResult {
         struct StickerRequest: Encodable, Sendable {
             let clientRequestID: String
             let stickerID: String
             let packID: String?
+            let replyToMessageID: String?
         }
-        let payload = try JSONEncoder().encode(StickerRequest(clientRequestID: clientRequestID, stickerID: stickerID, packID: packID))
+        let payload = try JSONEncoder().encode(StickerRequest(clientRequestID: clientRequestID, stickerID: stickerID, packID: packID, replyToMessageID: replyTo))
         return try await request("POST", path: "/v1/threads/\(encodedPathSegment(threadID))/stickers", body: payload)
     }
 

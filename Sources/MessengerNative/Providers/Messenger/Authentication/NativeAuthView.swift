@@ -88,7 +88,7 @@ struct NativeAuthView: View {
             }
             .padding(8)
             .frame(width: 310)
-            .liquidGlassSurface(cornerRadius: 14, tint: accent, shadowRadius: 14, shadowY: 6)
+            .liquidGlassSurface(cornerRadius: 14, shadowRadius: 14, shadowY: 6)
             .padding(.vertical, 4)
         }
     }

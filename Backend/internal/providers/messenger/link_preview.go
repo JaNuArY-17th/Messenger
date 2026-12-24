@@ -15,6 +15,27 @@ func validPreviewURL(raw string) bool {
 	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" && u.User == nil
 }
 
+// A link can already have an attachment while its XMA metadata is still missing.
+func incompleteLinkPreview(attachments []map[string]any) bool {
+	for _, attachment := range attachments {
+		if attachment["kind"] != "link" {
+			continue
+		}
+		raw, _ := attachment["url"].(string)
+		if !validPreviewURL(raw) {
+			continue
+		}
+		title, _ := attachment["title"].(string)
+		preview, _ := attachment["previewURL"].(string)
+		parsed, _ := url.Parse(raw)
+		title = strings.TrimSpace(title)
+		if preview == "" && (title == "" || title == raw || title == parsed.Hostname() || title == "...") {
+			return true
+		}
+	}
+	return false
+}
+
 // Refresh only when the cached message is at least as recent as the server's
 // thread snapshot. Older history pages must never replace a newer snippet.
 func refreshThreadSnippet(ctx context.Context, tx *sql.Tx, threadID string) error {

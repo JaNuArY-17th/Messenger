@@ -67,7 +67,7 @@ struct ConnectPlatformModal: View {
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(.secondary)
                                     .frame(width: 30, height: 30)
-                                    .background(.thinMaterial, in: Circle())
+                                    .nativeGlass(in: Circle())
                             }
                             .buttonStyle(.plain)
                             .keyboardShortcut(.cancelAction)

@@ -91,7 +91,18 @@ struct MessageListView: View {
         var result: [ChatTableRow] = []
         result.reserveCapacity(messages.count + (store.isOtherTyping ? 2 : 1))
         result.append(.historyHeader(historyHeaderState))
-        for (idx, msg) in messages.enumerated() {
+        let originals = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for (idx, originalMessage) in messages.enumerated() {
+            var msg = originalMessage
+            if let reply = msg.replyTo, reply.attachment == nil,
+               reply.snippet != "[Message unsent]", let target = reply.targetID,
+               let original = originals[target], original.id != msg.id {
+                let resolved = ReplyPreview(message: original)
+                if resolved.attachment != nil || original.attachments.contains(where: { $0.kind == "link" }) {
+                    msg.replyTo = ReplyPreview(senderName: reply.senderName.isEmpty ? resolved.senderName : reply.senderName,
+                                               snippet: resolved.snippet, targetID: target, attachment: resolved.attachment)
+                }
+            }
             result.append(.message(
                 id: msg.id,
                 message: msg,
@@ -168,6 +179,7 @@ struct MessageListView: View {
                 colorScheme: colorScheme,
                 liquidGlassEnabled: liquidGlassEnabled,
                 isZaloReactionStyle: store.activeProviderID == .zalo,
+                hideMatchingLinkText: store.activeProviderID == .messenger,
                 zaloSearchQuery: store.activeProviderID == .zalo && store.zaloSearchHighlightThreadID == tid
                     ? store.zaloSearchHighlightQuery : nil,
                 zaloCanModerate: store.activeProviderID == .zalo && store.zaloSession?.moderationThreadID == tid,
@@ -299,12 +311,6 @@ struct MessageListView: View {
                                     in: Circle()
                                 )
                                 .shadow(color: Color.black.opacity(0.22), radius: 8, y: 3)
-                                .overlay(alignment: .topTrailing) {
-                                    if scroll.unread > 0 {
-                                        Text(String(scroll.unread)).font(.caption2.bold()).foregroundStyle(.white)
-                                            .padding(4).background(accent, in: Capsule()).offset(x: 6, y: -6)
-                                    }
-                                }
                         }
                         .buttonStyle(.plain)
                         .padding(.bottom, 12)
@@ -320,7 +326,7 @@ struct MessageListView: View {
                         .font(.googleSans(size: 12))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .liquidGlassSurface(cornerRadius: 16, tint: accent, shadowRadius: 8, shadowY: 3)
+                        .liquidGlassSurface(cornerRadius: 16, shadowRadius: 8, shadowY: 3)
                         .padding(.top, 8)
                         .allowsHitTesting(false)
                 }
@@ -449,7 +455,7 @@ struct MessageListView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
-        .liquidGlassSurface(cornerRadius: 18, tint: accent, shadowRadius: 10, shadowY: 4)
+        .liquidGlassSurface(cornerRadius: 18, shadowRadius: 10, shadowY: 4)
     }
 
     private func cancelReplyNavigation() {

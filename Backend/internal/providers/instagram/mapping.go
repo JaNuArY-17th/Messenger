@@ -10,22 +10,22 @@ import (
 )
 
 type thread struct {
-	ID            string                `json:"id"`
-	URLID         string                `json:"urlID"`
+	ID                  string                `json:"id"`
+	URLID               string                `json:"urlID"`
 	Title               string                `json:"title"`
 	Snippet             string                `json:"snippet"`
 	LastMessageOutgoing bool                  `json:"lastMessageOutgoing,omitempty"`
 	LastSenderName      string                `json:"lastSenderName,omitempty"`
 	AvatarURL           string                `json:"avatarURL"`
-	AvatarMembers []domain.AvatarMember `json:"avatarMembers,omitempty"`
-	MemberCount   int                   `json:"memberCount,omitempty"`
-	UpdatedAt     int64                 `json:"updatedAt"`
-	Unread        bool                  `json:"unread"`
-	Muted         bool                  `json:"muted"`
-	Pinned        bool                  `json:"pinned"`
-	IsGroup       bool                  `json:"isGroup"`
-	Folder        string                `json:"folder"`
-	Blocked       *bool                 `json:"blocked,omitempty"`
+	AvatarMembers       []domain.AvatarMember `json:"avatarMembers,omitempty"`
+	MemberCount         int                   `json:"memberCount,omitempty"`
+	UpdatedAt           int64                 `json:"updatedAt"`
+	Unread              bool                  `json:"unread"`
+	Muted               bool                  `json:"muted"`
+	Pinned              bool                  `json:"pinned"`
+	IsGroup             bool                  `json:"isGroup"`
+	Folder              string                `json:"folder"`
+	Blocked             *bool                 `json:"blocked,omitempty"`
 }
 type textMention struct {
 	UserID string `json:"userID"`
@@ -67,9 +67,10 @@ type reaction struct {
 	ActorIDs []string `json:"actorIDs"`
 }
 type reply struct {
-	SenderName string `json:"senderName"`
-	Snippet    string `json:"snippet"`
-	TargetID   string `json:"targetID"`
+	SenderName string      `json:"senderName"`
+	Snippet    string      `json:"snippet"`
+	TargetID   string      `json:"targetID"`
+	Attachment *attachment `json:"attachment,omitempty"`
 }
 type attachment struct {
 	ID                 string  `json:"id"`
@@ -241,7 +242,32 @@ func mapMessage(m *slidetypes.Message, threadID string, ownFBID int64) message {
 		if target.Sender != nil && target.Sender.Name != "" {
 			name = target.Sender.Name
 		}
-		out.ReplyTo = &reply{SenderName: name, Snippet: target.TextBody, TargetID: target.MessageID}
+		targetID := target.MessageID
+		if targetID == "" {
+			targetID = target.ID
+			if targetID == "" {
+				targetID = m.RepliedToMessageID
+			}
+		}
+		out.ReplyTo = &reply{SenderName: name, Snippet: target.TextBody, TargetID: targetID}
+		// Map only the original, avoiding nested reply chains.
+		original := *target
+		original.RepliedToMessage = nil
+		mapped := mapMessage(&original, threadID, ownFBID)
+		for _, a := range mapped.Attachments {
+			if a.Kind == "link" {
+				out.ReplyTo.Snippet = a.URL
+				break
+			}
+			if (a.Kind == "image" || a.Kind == "sticker") && a.URL != "" {
+				copy := a
+				out.ReplyTo.Attachment = &copy
+				break
+			}
+		}
+	}
+	if out.ReplyTo == nil && m.RepliedToMessageID != "" {
+		out.ReplyTo = &reply{TargetID: m.RepliedToMessageID}
 	}
 	out.Edited = len(m.SlideEditHistory) > 0
 	switch c := m.Content.Content.(type) {

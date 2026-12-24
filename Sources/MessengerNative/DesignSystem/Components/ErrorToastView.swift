@@ -16,17 +16,17 @@ struct ErrorToastView: View {
     var body: some View {
         let card = HStack(alignment: .center, spacing: 10) {
             SolarIcon(name: .dangerTriangle, size: 15)
-                .foregroundStyle(Color.white)
+                .foregroundStyle(liquidGlassEnabled ? softRed : Color.white)
 
             Text(message)
                 .font(.googleSans(size: 12.5, weight: .medium))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(liquidGlassEnabled ? Color.primary : Color.white)
                 .multilineTextAlignment(.leading)
                 .lineLimit(3)
 
             Button(action: onDismiss) {
                 SolarIcon(name: .closeCircle, size: 15)
-                    .foregroundStyle(Color.white.opacity(0.82))
+                    .foregroundStyle(liquidGlassEnabled ? Color.secondary : Color.white.opacity(0.82))
             }
             .buttonStyle(.plain)
             .help("Dismiss")
@@ -38,13 +38,11 @@ struct ErrorToastView: View {
         Group {
             if liquidGlassEnabled {
                 card
-                    .background(softRed.opacity(colorScheme == .dark ? 0.58 : 0.68))
                     .liquidGlassSurface(
                         cornerRadius: 14,
-                        tint: softRed,
                         isInteractive: true,
-                        shadowRadius: 16,
-                        shadowY: 8
+                        shadowRadius: 14,
+                        shadowY: 6
                     )
             } else {
                 card

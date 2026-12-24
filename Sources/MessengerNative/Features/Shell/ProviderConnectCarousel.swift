@@ -87,7 +87,7 @@ struct ProviderConnectCarousel: View {
                 .font(.system(size: 25, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .frame(width: 52, height: 52)
-                .background(.thinMaterial, in: Circle())
+                .nativeGlass(in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
