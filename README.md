@@ -71,9 +71,10 @@ MESSENGER_UNIVERSAL_BUILD=1 ./scripts/build_app.sh
 
 ## Phát hành
 
-Push lên `main` chạy GitHub Actions để build universal DMG, ký bản cập nhật bằng Sparkle và tạo GitHub Release. CI cần `SPARKLE_PRIVATE_KEY` trong GitHub Actions Secrets. Appcast được xuất ở release `update-feed`. Không cần Apple ID trả phí cho quy trình hiện tại.
+Sau khi đẩy code lên `main`, chạy `./scripts/release_local.sh` trên Mac. Script kiểm tra Swift và Go, build DMG universal, tải lên bản nháp GitHub Release và gọi workflow Ubuntu để ký Sparkle rồi phát hành. Cần đăng nhập GitHub CLI và có secret `SPARKLE_PRIVATE_KEY` trong repository.
 
-Phiên bản hiển thị được chỉnh trong `Resources/Info.plist` qua `CFBundleShortVersionString` và `MessengerReleaseChannel`. CI tự đặt số build từ số lượt chạy workflow. Xem [RELEASING.md](RELEASING.md) để biết cấu hình và cách khôi phục.
+Phiên bản hiển thị được chỉnh trong `Resources/Info.plist` qua `CFBundleShortVersionString` và `MessengerReleaseChannel`. Script tự chọn số build mới. Xem [RELEASING.md](RELEASING.md) để biết quy trình và cách theo dõi.
+
 
 ## Cấu trúc và tài liệu
 

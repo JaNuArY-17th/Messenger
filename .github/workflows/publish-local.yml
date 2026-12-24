@@ -1,0 +1,84 @@
+name: Publish locally built DMG
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Draft release tag
+        required: true
+        type: string
+      source_sha:
+        description: Commit used to build the DMG
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: messenger-release-feed
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ inputs.tag }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+    steps:
+      - name: Validate inputs
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-build\.[1-9][0-9]*$ ]]
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - name: Fetch draft and read version
+        run: |
+          set -euo pipefail
+          gh release view "$RELEASE_TAG" --json isDraft,targetCommitish > release.json
+          python3 - <<'PY'
+          import json, os, plistlib
+          r = json.load(open('release.json'))
+          p = plistlib.load(open('Resources/Info.plist','rb'))
+          assert r['isDraft'] and r['targetCommitish'] == os.environ['SOURCE_SHA'], 'Draft target mismatch'
+          version = p['CFBundleShortVersionString']
+          tag = os.environ['RELEASE_TAG']
+          assert tag.startswith('v' + version + '-build.'), 'Version mismatch'
+          with open(os.environ['GITHUB_ENV'], 'a') as f:
+              print('RELEASE_VERSION=' + version, file=f)
+              print('RELEASE_BUILD=' + tag.split('-build.')[1], file=f)
+              print('RELEASE_CHANNEL=' + p.get('MessengerReleaseChannel',''), file=f)
+              print('SPARKLE_PUBLIC_KEY=' + p['SUPublicEDKey'], file=f)
+          PY
+          mkdir -p release
+          gh release download "$RELEASE_TAG" --pattern Messenger-macos.dmg --dir release
+      - name: Sign and generate appcast
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          node scripts/sign_local_release.cjs release/Messenger-macos.dmg signature.txt
+          python3 scripts/create_appcast.py --version "$RELEASE_VERSION" --build "$RELEASE_BUILD" \
+            --url "https://github.com/$GH_REPO/releases/download/$RELEASE_TAG/Messenger-macos.dmg" \
+            --signature "$(cat signature.txt)" --archive release/Messenger-macos.dmg --output appcast.xml
+      - name: Publish release and update feed
+        run: |
+          set -euo pipefail
+          mkdir -p old-feed
+          if gh release download update-feed --pattern appcast.xml --dir old-feed 2>/dev/null; then
+            old_build=$(python3 -c 'import xml.etree.ElementTree as E; print(E.parse("old-feed/appcast.xml").findtext(".//{http://www.andymatuschak.org/xml-namespaces/sparkle}version"))')
+            (( RELEASE_BUILD > old_build )) || { echo 'Feed is already newer'; exit 1; }
+          fi
+          if [[ "$RELEASE_CHANNEL" == beta ]]; then
+            gh release edit "$RELEASE_TAG" --draft=false --prerelease
+          else
+            gh release edit "$RELEASE_TAG" --draft=false --prerelease=false
+          fi
+          if ! gh release view update-feed >/dev/null 2>&1; then
+            gh release create update-feed --target "$SOURCE_SHA" --prerelease --title 'Messenger update feed' --notes 'Sparkle appcast feed.'
+          fi
+          gh release upload update-feed appcast.xml --clobber
