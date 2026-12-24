@@ -42,7 +42,12 @@ final class InstagramStore: MessagingSession {
     var authState: AuthState = .loading
     var composerFocusTrigger: Int = 0
     var currentDraft: String = "" {
-        didSet { draftTypingChanged() }
+        didSet {
+            if let tid = selectedThreadID {
+                drafts[tid] = currentDraft
+            }
+            draftTypingChanged()
+        }
     }
     var editingMessageID: String? = nil
     var fileSendErrorMessage: String? = nil
@@ -124,6 +129,10 @@ final class InstagramStore: MessagingSession {
     var activeMessages: [Message] { renderedMessages }
     var hasHiddenCachedOlderMessages: Bool { hasMoreCachedHistory }
     var historyReachedBeginning: Bool { !hasMoreCachedHistory && historyHasMoreBefore == false }
+
+    func savedDraftText(for threadID: String) -> String? {
+        DraftPreviewFormatter.normalize(drafts[threadID])
+    }
 }
 
 struct InstagramReadTarget: Equatable {

@@ -14,6 +14,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
     let accentColor: Color
     var themeGradient: [Color] = []
     var themeIncoming: Color? = nil
+    var themeChatBackground: Color? = nil
     var themeOutgoingText: Color? = nil
     var themeIncomingText: Color? = nil
     let fontSize: Double
@@ -23,6 +24,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
     let l10n: L10n
     var capabilities: MessagingCapabilities = .messenger
     var isReplyHighlighted: Bool = false
+    var zaloSearchQuery: String? = nil
     var initialHover: Bool = false
     var containerWidth: CGFloat = 0
     var onNavigateToReply: ((String, Bool) -> Void)? = nil
@@ -37,10 +39,14 @@ struct MessageBubbleView: View, @MainActor Equatable {
     var onUnsend: (() -> Void)? = nil
     var onForward: (() -> Void)? = nil
     var onVotePoll: ((PollOptionContent) -> Void)? = nil
+    var onZaloSave: (() -> Void)? = nil
+    var onZaloPin: (() -> Void)? = nil
+    var onZaloModerateDelete: (() -> Void)? = nil
 
     static func == (lhs: MessageBubbleView, rhs: MessageBubbleView) -> Bool {
         lhs.capabilities == rhs.capabilities &&
         lhs.isReplyHighlighted == rhs.isReplyHighlighted &&
+        lhs.zaloSearchQuery == rhs.zaloSearchQuery &&
         lhs.message == rhs.message &&
         lhs.groupPosition == rhs.groupPosition &&
         lhs.isThreadFinal == rhs.isThreadFinal &&
@@ -53,6 +59,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
         lhs.accentColor == rhs.accentColor &&
         lhs.themeGradient == rhs.themeGradient &&
         lhs.themeIncoming == rhs.themeIncoming &&
+        lhs.themeChatBackground == rhs.themeChatBackground &&
         lhs.themeOutgoingText == rhs.themeOutgoingText &&
         lhs.themeIncomingText == rhs.themeIncomingText &&
         lhs.fontSize == rhs.fontSize &&

@@ -157,7 +157,7 @@ extension MessageBubbleView {
                     ratio: attachment.aspectRatio.map { CGFloat($0) },
                     cornerRadius: 0,
                     playOnlyOnHover: false,
-                    pauseDuration: 1.0,
+                    pauseDuration: 0.5,
                     isPaused: chatMoving,
                     spriteURL: attachment.playableURL,
                     totalFrames: attachment.totalFrames,
@@ -193,18 +193,15 @@ extension MessageBubbleView {
             }
 
             ForEach(grouped.files) { file in
-                if file.kind == "zalo_contact" {
+                if file.kind == "video" && isZaloReactionStyle {
+                    ZaloInlineVideoView(attachment: file, maxWidth: min(280, maxBubbleWidth))
+                } else if file.kind == "zalo_contact" {
                     ZaloContactCardView(attachment: file, onPreviewQR: { url in
                         onPreviewImage(url)
                     })
                 } else if file.kind == "zalo_call" {
-                    ZaloCallCardView(attachment: file, isOutgoing: message.isOutgoing)
-                        .background(
-                            message.isOutgoing
-                                ? AnyShapeStyle(accentColor)
-                                : AnyShapeStyle(Color(nsColor: .controlBackgroundColor)),
-                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        )
+                    ZaloCallCardView(attachment: file, isOutgoing: message.isOutgoing,
+                                     chatBackground: themeChatBackground, accent: accentColor)
                 } else {
                 let pillLabel = HStack(spacing: 6) {
                     SolarIcon(name: file.kind == "video" ? .videoCamera : .fileSend, size: 13)
@@ -285,12 +282,13 @@ extension MessageBubbleView {
                 mentions: message.mentions,
                 isOutgoing: message.isOutgoing,
                 includeLinks: true,
-                mentionLinkScheme: capabilities.contains(.outboxResolution) ? "zalo-mention" : nil
+                mentionLinkScheme: capabilities.contains(.outboxResolution) ? "zalo-mention" : nil,
+                searchQuery: zaloSearchQuery
             )
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
                 .foregroundStyle(message.isOutgoing ? (themeOutgoingText ?? .white) : (themeIncomingText ?? .primary))
-            if isZaloReactionStyle {
+            if isZaloReactionStyle && (groupPosition == .single || groupPosition == .bottom) {
                 let shortTime = FastTextMessageCellView.shortTimeText(for: message)
                 if !shortTime.isEmpty {
                     Text(shortTime)

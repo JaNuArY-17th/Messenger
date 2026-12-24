@@ -23,6 +23,10 @@ struct StickerPickerView: View {
     @State private var reload = 0
 
     private var search: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var matchingPacks: [StickerPack] {
+        guard !search.isEmpty, selectedPack == nil else { return [] }
+        return packs.filter { $0.name.localizedCaseInsensitiveContains(search) }
+    }
     private var requestKey: String { "\(selectedPack ?? "")|\(search)|\(reload)" }
 
     var body: some View {
@@ -50,6 +54,22 @@ struct StickerPickerView: View {
                 } else if let error, !search.isEmpty || selectedPack != nil || store.stickerCatalog.isEmpty {
                     Text(error).font(.googleSans(size: 12)).foregroundStyle(.secondary)
                     Button(store.l10n.retry) { reload += 1 }.buttonStyle(.plain)
+                } else if !matchingPacks.isEmpty {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            Text(store.l10n.stickerPacksTitle)
+                                .font(.googleSans(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                            ForEach(matchingPacks) { pack in
+                                Button {
+                                    query = ""
+                                    selectedPack = pack.id
+                                } label: {
+                                    StickerPackRow(store: store, pack: pack)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
                 } else if search.count == 1 {
                     Text(store.l10n.stickerSearchHint).font(.googleSans(size: 12)).foregroundStyle(.secondary)
                 } else if !search.isEmpty || selectedPack != nil {
@@ -129,13 +149,7 @@ struct StickerPickerView: View {
             error = nil
             partial = false
             do {
-                if search.count >= 2 {
-                    try await Task.sleep(for: .milliseconds(500))
-                    let result = try await store.searchPackStickers(search)
-                    try Task.checkCancellation()
-                    stickers = result.items
-                    partial = result.partial
-                } else if search.isEmpty, let selectedPack {
+                if search.isEmpty, let selectedPack {
                     let result = try await store.fetchStickerPack(selectedPack)
                     try Task.checkCancellation()
                     stickers = result
@@ -143,6 +157,28 @@ struct StickerPickerView: View {
                     let result = try await store.fetchStickerPacks()
                     try Task.checkCancellation()
                     packs = result
+                } else {
+                    if selectedPack == nil && packs.isEmpty {
+                        do {
+                            packs = try await store.fetchStickerPacks()
+                            try Task.checkCancellation()
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            if search.count < 2 { throw error }
+                        }
+                    }
+                    if selectedPack == nil && packs.contains(where: { $0.name.localizedCaseInsensitiveContains(search) }) {
+                        stickers = []
+                    } else if search.count >= 2 {
+                        try await Task.sleep(for: .milliseconds(500))
+                        let result = try await store.searchPackStickers(search)
+                        try Task.checkCancellation()
+                        stickers = result.items
+                        partial = result.partial
+                    } else {
+                        stickers = []
+                    }
                 }
             } catch is CancellationError {
                 return
@@ -191,7 +227,7 @@ private struct StickerPackRow: View {
     }
 }
 
-private struct PickerSearchField: View {
+struct PickerSearchField: View {
     @Binding var text: String
     let placeholder: String
     @FocusState private var focused: Bool

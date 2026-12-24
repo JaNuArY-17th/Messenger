@@ -24,6 +24,11 @@ extension WorkspaceStore {
     }
     var notificationsEnabled: Bool {
         get { settingsService.notificationsEnabled }
-        set { settingsService.notificationsEnabled = newValue }
+        set {
+            settingsService.notificationsEnabled = newValue
+            if newValue, let zalo = zaloSession {
+                Task { await zalo.rescheduleLocalReminders() }
+            }
+        }
     }
 }

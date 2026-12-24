@@ -24,7 +24,7 @@ struct NavigationRailView: View {
     private let reorderDropAnimation = Animation.spring(duration: 0.30, bounce: 0.08)
     private let rowPitch: CGFloat = 54
     /// Mức trộn với màu nền: càng lớn càng nhạt (màu luôn đặc, không trong suốt).
-    private let selectionLightenAmount: Double = 0.27
+    private let selectionLightenAmount: Double = 0.57
     private let badgeTextYOffset: CGFloat = -0.5
     private var navigationRoutes: [WorkspaceRoute] { [.unified] + store.connectedProviders.map { .provider($0) } }
     private var selectionPosition: CGFloat { CGFloat(navigationRoutes.firstIndex(of: store.route) ?? 0) }
@@ -78,6 +78,9 @@ struct NavigationRailView: View {
         .padding(.bottom, 10)
         .frame(width: railWidth)
         .frame(maxHeight: .infinity)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            store.zaloSession?.lockHiddenThreads()
+        }
         .task(id: store.authState == .ready && store.profile == nil) {
             guard store.authState == .ready && store.profile == nil else {
                 profileSkeletonTimedOut = false
@@ -378,6 +381,14 @@ struct NavigationRailView: View {
                 }
             }
             .contentShape(Circle())
+            .overlay(alignment: .topTrailing) {
+                if store.activeProviderID == .zalo,
+                   store.zaloSession?.inactiveUnreadCounts.values.contains(where: { $0 > 0 }) == true {
+                    Circle().fill(.red).frame(width: 9, height: 9)
+                        .overlay(Circle().stroke(.background, lineWidth: 1.5))
+                        .offset(x: 1, y: -1)
+                }
+            }
         }
         .buttonStyle(.plain)
         .help("Account menu")
@@ -397,6 +408,27 @@ struct NavigationRailView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.plain)
+
+                if store.activeProviderID == .zalo, let zalo = store.zaloSession {
+                    Button(zalo.hiddenThreadsUnlocked ? "Khóa hội thoại ẩn" : "Mở hội thoại ẩn") {
+                        isProfileMenuPresented = false
+                        if zalo.hiddenThreadsUnlocked { zalo.lockHiddenThreads() }
+                        else { Task { await zalo.unlockHiddenThreads() } }
+                    }
+                    Menu("Chuyển tài khoản Zalo") {
+                        ForEach(zalo.accountSlots) { slot in
+                            let unread = zalo.inactiveUnreadCounts[slot.id] ?? 0
+                            Button(unread > 0 ? "\(slot.name) (\(unread))" : slot.name) {
+                                isProfileMenuPresented = false
+                                Task { await zalo.switchAccountSlot(slot.id) }
+                            }.disabled(slot.id == zalo.selectedAccountSlot)
+                        }
+                        Button("Thêm tài khoản…") {
+                            isProfileMenuPresented = false
+                            Task { await zalo.switchAccountSlot() }
+                        }
+                    }
+                }
 
                 Divider()
 

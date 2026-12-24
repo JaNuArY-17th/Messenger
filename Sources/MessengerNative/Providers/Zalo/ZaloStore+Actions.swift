@@ -1,6 +1,89 @@
+import AppKit
 import Foundation
 
 extension ZaloStore {
+    func deleteMessageForGroup(_ message: Message) {
+        guard let api, let thread = selectedThreadID, moderationThreadID == thread,
+              !message.isOutgoing, !message.isOptimistic else { return }
+        let alert = NSAlert()
+        alert.messageText = "Xóa tin nhắn cho cả nhóm?"
+        alert.informativeText = "Thành viên khác cũng sẽ không còn thấy tin nhắn này."
+        alert.addButton(withTitle: "Xóa cho cả nhóm")
+        alert.addButton(withTitle: "Hủy")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let current = generation
+        Task {
+            do {
+                try await api.deleteForGroup(thread: thread, messageID: message.id)
+                guard generation == current else { return }
+                await loadMessages(thread, refresh: true)
+                await refreshInbox()
+            } catch {
+                if generation == current { fileSendErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+    func sendContactCard(_ contact: ZaloContactChoice) {
+        guard let api, let thread = selectedThreadID, !isSendingFile else { return }
+        let current = generation
+        isSendingFile = true
+        fileSendErrorMessage = nil
+        Task {
+            defer { if generation == current { isSendingFile = false } }
+            do {
+                try await api.sendContact(thread: thread, contactID: contact.userID)
+                guard generation == current else { return }
+                await loadMessages(thread, refresh: true)
+                await refreshInbox()
+                outgoingSendThreadID = thread; outgoingSendRevision += 1
+            } catch {
+                if generation == current { fileSendErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+    func sendStagedAttachment(_ url: URL, thread: String, api: ZaloAPI) async throws {
+        let images = ["png", "jpg", "jpeg", "webp", "gif", "bmp"]
+        if images.contains(url.pathExtension.lowercased()) {
+            _ = try await api.sendPhoto(thread: thread, filePath: url.path, caption: "")
+        } else {
+            _ = try await api.sendAttachment(thread: thread, filePath: url.path)
+        }
+    }
+    func sendQuickMedia(_ item: ZaloQuickMessage) {
+        guard let api, let threadID = selectedThreadID, !isSendingFile else { return }
+        let current = generation
+        isSendingFile = true
+        fileSendErrorMessage = nil
+        Task {
+            defer { if generation == current { isSendingFile = false } }
+            do {
+                let result = try await api.sendQuickMedia(thread: threadID, id: item.id)
+                guard generation == current else { return }
+                await loadMessages(threadID, refresh: true)
+                await refreshInbox()
+                outgoingSendThreadID = threadID; outgoingSendRevision += 1
+                if result.failed > 0 {
+                    fileSendErrorMessage = "Đã gửi \(result.sent) ảnh, \(result.failed) ảnh không gửi được."
+                }
+            } catch {
+                if generation == current { fileSendErrorMessage = error.localizedDescription }
+            }
+        }
+    }
+    func pinMessageLocally(_ message: Message) {
+        guard let api, let threadID = selectedThreadID, !message.isOptimistic else { return }
+        Task {
+            do { try await api.setMessageFlag(threadID: threadID, messageID: message.id, pinned: true) }
+            catch { fileSendErrorMessage = error.localizedDescription }
+        }
+    }
+    func saveMessageLocally(_ message: Message) {
+        guard let api, let threadID = selectedThreadID, !message.isOptimistic else { return }
+        Task {
+            do { try await api.setMessageFlag(threadID: threadID, messageID: message.id, starred: true) }
+            catch { fileSendErrorMessage = error.localizedDescription }
+        }
+    }
     func openNewChat() {
         newChatGroupMode = false; newChatSearchQuery = ""; newChatSearchResults = []
         newChatSearchHasCompleted = false; showNewChatSheet = true
@@ -208,10 +291,12 @@ extension ZaloStore {
             let old = list[idx]
             list[idx] = Message(
                 id: old.id, senderName: old.senderName, senderID: old.senderID,
+                senderAvatarURL: old.senderAvatarURL,
                 isOutgoing: old.isOutgoing, text: old.text, timestampText: old.timestampText,
                 timestampMs: old.timestampMs, sectionTimestamp: old.sectionTimestamp,
                 attachments: old.attachments, reactions: updatedReactions,
                 replyTo: old.replyTo, deliveryStatus: old.deliveryStatus,
+                seenByAvatars: old.seenByAvatars, readReceipts: old.readReceipts,
                 isOptimistic: old.isOptimistic, poll: old.poll, mentions: old.mentions
             )
             messageCache[threadID] = list
@@ -334,12 +419,13 @@ extension ZaloStore {
             defer { if generation == current { isSendingFile = false } }
             let didAccess = url.startAccessingSecurityScopedResource()
             defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
-            let ext = url.pathExtension.isEmpty ? "jpg" : url.pathExtension
-            let stagedURL = FileManager.default.temporaryDirectory.appendingPathComponent("zalo-upload-\(UUID().uuidString).\(ext)")
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("zalo-upload-\(UUID().uuidString)", isDirectory: true)
+            let stagedURL = directory.appendingPathComponent(url.lastPathComponent)
             do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: directory) }
                 try FileManager.default.copyItem(at: url, to: stagedURL)
-                defer { try? FileManager.default.removeItem(at: stagedURL) }
-                _ = try await api.sendPhoto(thread: threadID, filePath: stagedURL.path, caption: "")
+                try await sendStagedAttachment(stagedURL, thread: threadID, api: api)
                 guard generation == current else { return }
                 await loadMessages(threadID, refresh: true)
                 await refreshInbox()
@@ -362,12 +448,14 @@ extension ZaloStore {
         let current = generation
         Task {
             defer { if generation == current { isSendingFile = false } }
-            let ext = (filename as NSString).pathExtension.isEmpty ? "jpg" : (filename as NSString).pathExtension
-            let stagedURL = FileManager.default.temporaryDirectory.appendingPathComponent("zalo-upload-\(UUID().uuidString).\(ext)")
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("zalo-upload-\(UUID().uuidString)", isDirectory: true)
+            let name = (filename as NSString).lastPathComponent
+            let stagedURL = directory.appendingPathComponent(name.isEmpty ? "image.jpg" : name)
             do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: directory) }
                 try data.write(to: stagedURL)
-                defer { try? FileManager.default.removeItem(at: stagedURL) }
-                _ = try await api.sendPhoto(thread: threadID, filePath: stagedURL.path, caption: "")
+                try await sendStagedAttachment(stagedURL, thread: threadID, api: api)
                 guard generation == current else { return }
                 await loadMessages(threadID, refresh: true)
                 await refreshInbox()
@@ -391,15 +479,16 @@ extension ZaloStore {
         }
     }
     func retryFailedMessage(_ message: Message) {
-        guard let api, let threadID = selectedThreadID else { return }
+        guard let api, let item = uncertainSends.first(where: { $0.id == message.id }) else { return }
         let current = generation
         Task {
             do {
-                _ = try await api.send(message.text, thread: threadID, requestID: UUID().uuidString)
-                try? await api.resolve(message.id, delivered: true)
+                let result = try await api.send(item.body, thread: item.threadID, requestID: UUID().uuidString)
+                guard result.state == "sent" else { throw ZaloError.uncertain }
+                try await api.resolve(item.clientRequestID, delivered: true)
                 guard generation == current else { return }
                 await refreshOutbox()
-                await loadMessages(threadID, refresh: true)
+                await loadMessages(item.threadID, refresh: true)
             } catch {
                 if generation == current { fileSendErrorMessage = error.localizedDescription }
             }
@@ -478,8 +567,11 @@ extension ZaloStore {
     func sendGif(_ item: RecentGIF) {}
     func sendGiphy(_ item: RemoteGIF) {}
     func sendPackSticker(_ item: PackSticker) {
-        guard let api, let threadID = selectedThreadID, !isSendingPickerMedia,
-              let stickerID = Int(item.stickerID) else { return }
+        guard let api, let threadID = selectedThreadID, !isSendingPickerMedia else { return }
+        guard let stickerID = Int(item.stickerID), stickerID > 0 else {
+            fileSendErrorMessage = "Sticker không hợp lệ; hãy tải lại gói sticker."
+            return
+        }
         isSendingPickerMedia = true
         fileSendErrorMessage = nil
         let current = generation
@@ -508,8 +600,11 @@ extension ZaloStore {
         }
     }
     func sendSticker(_ item: StickerItem) {
-        guard let api, let threadID = selectedThreadID, !isSendingPickerMedia,
-              let stickerID = Int(item.stickerID) else { return }
+        guard let api, let threadID = selectedThreadID, !isSendingPickerMedia else { return }
+        guard let stickerID = Int(item.stickerID), stickerID > 0 else {
+            fileSendErrorMessage = "Sticker không hợp lệ; hãy tải lại danh sách sticker."
+            return
+        }
         isSendingPickerMedia = true
         fileSendErrorMessage = nil
         let current = generation

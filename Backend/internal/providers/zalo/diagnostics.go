@@ -108,6 +108,9 @@ func (s *state) updateCounts(source string, update func(*messageCounts)) {
 func (s *state) recordMessage(account string, m model.Message, group, historical bool, source string) error {
 	s.updateCounts(source, func(c *messageCounts) { c.Received++; c.Decoded++ })
 	inserted, err := s.saveMessage(account, m, group, historical)
+	if err == nil && inserted && !historical && source == "realtime" {
+		s.maybeKeywordReply(account, m, group)
+	}
 	s.updateCounts(source, func(c *messageCounts) {
 		if err != nil {
 			c.SaveErrors++

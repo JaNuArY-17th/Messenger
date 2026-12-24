@@ -42,8 +42,18 @@ func PersistMessageWithReply(ctx context.Context, tx *sql.Tx, messageID string, 
 		return err
 	}
 	if !outgoing {
-		_, err := tx.ExecContext(ctx, `UPDATE threads SET unread=1 WHERE id=? AND ?>last_read_at`, threadID, timestamp)
-		return err
+		if _, err := tx.ExecContext(ctx, `UPDATE threads SET unread=1 WHERE id=? AND ?>last_read_at`, threadID, timestamp); err != nil {
+			return err
+		}
+		if senderID > 0 && timestamp > 0 {
+			var hasReadReceipts int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='thread_read_receipts'`).Scan(&hasReadReceipts); err == nil && hasReadReceipts > 0 {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO thread_read_receipts (thread_id, contact_id, read_at) VALUES (?, ?, ?) ON CONFLICT(thread_id, contact_id) DO UPDATE SET read_at=MAX(thread_read_receipts.read_at, excluded.read_at)`, threadID, strconv.FormatInt(senderID, 10), timestamp); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE threads SET last_read_at=MAX(last_read_at, ?), unread=CASE WHEN updated_at<=? THEN 0 ELSE unread END WHERE id=?`, timestamp, timestamp, threadID)
 	return err

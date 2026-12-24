@@ -3,6 +3,7 @@ package messenger
 import (
 	"context"
 	"database/sql"
+	"log"
 	"messenger-native/backend/internal/providers/messenger/mapping"
 	"messenger-native/backend/internal/providers/messenger/storage/schema"
 	"strconv"
@@ -44,6 +45,7 @@ func persistContactsAndParticipants(ctx context.Context, tx *sql.Tx, batch *tabl
 		}
 	}
 	hasDeliveryReceiptsTable := schema.TxTableExists(ctx, tx, "thread_delivery_receipts")
+	hasReadReceiptsTable := schema.TxTableExists(ctx, tx, "thread_read_receipts")
 	for _, participant := range batch.LSAddParticipantIdToGroupThread {
 		if participant.ThreadKey == 0 || participant.ContactId == 0 {
 			continue
@@ -56,6 +58,12 @@ func persistContactsAndParticipants(ctx context.Context, tx *sql.Tx, batch *tabl
 		}
 		if hasDeliveryReceiptsTable && participant.DeliveredWatermarkTimestampMs > 0 && (selfUserID == 0 || participant.ContactId != selfUserID) {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO thread_delivery_receipts (thread_id, contact_id, delivered_at) VALUES (?, ?, ?) ON CONFLICT(thread_id, contact_id) DO UPDATE SET delivered_at=MAX(thread_delivery_receipts.delivered_at, excluded.delivered_at)`, threadID, contactID, participant.DeliveredWatermarkTimestampMs); err != nil {
+				return err
+			}
+		}
+		if hasReadReceiptsTable && participant.ReadWatermarkTimestampMs > 0 && (selfUserID == 0 || participant.ContactId != selfUserID) {
+			log.Printf("messenger_read_receipt source=participant thread=%s read_at=%d", threadID, participant.ReadWatermarkTimestampMs)
+			if _, err := tx.ExecContext(ctx, `INSERT INTO thread_read_receipts (thread_id, contact_id, read_at) VALUES (?, ?, ?) ON CONFLICT(thread_id, contact_id) DO UPDATE SET read_at=MAX(thread_read_receipts.read_at, excluded.read_at)`, threadID, contactID, participant.ReadWatermarkTimestampMs); err != nil {
 				return err
 			}
 		}

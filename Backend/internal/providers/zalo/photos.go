@@ -11,6 +11,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -153,8 +154,14 @@ func (s *state) sendPhoto(w http.ResponseWriter, r *http.Request) {
 	defer cleanup()
 
 	uploaded, err := c.UploadAttachment(r.Context(), threadID, typ, model.NewStringAttachment(uploadPath))
-	if err != nil || len(uploaded) == 0 || uploaded[0].Image == nil || uploaded[0].Image.PhotoID == "" || uploaded[0].Image.NormalURL == "" {
-		http.Error(w, "Photo upload failed", 502)
+	if err != nil {
+		log.Printf("zalo photo upload failed: %v", err)
+		http.Error(w, "Photo upload failed: "+err.Error(), 502)
+		return
+	}
+	if len(uploaded) == 0 || uploaded[0].Image == nil || uploaded[0].Image.PhotoID == "" || uploaded[0].Image.NormalURL == "" {
+		log.Printf("zalo photo upload returned incomplete response: count=%d", len(uploaded))
+		http.Error(w, "Photo upload failed: incomplete response", 502)
 		return
 	}
 	up := uploaded[0].Image
@@ -209,7 +216,8 @@ func (s *state) sendPhoto(w http.ResponseWriter, r *http.Request) {
 	}
 	rawResp, err := servicePostRequest(r.Context(), sc, "file", sendPath, payload)
 	if err != nil {
-		http.Error(w, "Photo send failed", 502)
+		log.Printf("zalo photo send failed: %v", err)
+		http.Error(w, "Photo send failed: "+err.Error(), 502)
 		return
 	}
 	var sendResp struct {

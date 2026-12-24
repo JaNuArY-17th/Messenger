@@ -26,7 +26,23 @@ func servicePostRequest(ctx context.Context, sc session.Context, service, path s
 }
 
 func doServiceRequest(ctx context.Context, sc session.Context, method, service, path string, payload any) (json.RawMessage, error) {
+	return doServiceRequestParams(ctx, sc, method, service, path, payload, false)
+}
+
+// Zalo Business auto-reply writes use encrypted query parameters and an empty POST body.
+func serviceQueryPostParams(ctx context.Context, sc session.Context, service, path string, payload any, post bool) (json.RawMessage, error) {
+	method := http.MethodGet
+	if post {
+		method = http.MethodPost
+	}
+	return doServiceRequestParams(ctx, sc, method, service, path, payload, true)
+}
+
+func doServiceRequestParams(ctx context.Context, sc session.Context, method, service, path string, payload any, queryParams bool) (json.RawMessage, error) {
 	services := sc.GetZpwService(service)
+	if len(services) == 0 && service == "voice_call" {
+		services = []string{"https://voicecall-wpa.chat.zalo.me"}
+	}
 	if len(services) == 0 {
 		return nil, errors.New("missing service")
 	}
@@ -49,12 +65,15 @@ func doServiceRequest(ctx context.Context, sc session.Context, method, service, 
 	q.Set("nretry", "0")
 
 	var bodyReader io.Reader
-	if method == http.MethodPost {
+	if method == http.MethodPost && !queryParams {
 		form := url.Values{}
 		form.Set("params", params)
 		bodyReader = strings.NewReader(form.Encode())
 	} else {
 		q.Set("params", params)
+		if method == http.MethodPost {
+			bodyReader = strings.NewReader("")
+		}
 	}
 	u.RawQuery = q.Encode()
 

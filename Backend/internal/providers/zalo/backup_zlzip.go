@@ -21,6 +21,8 @@ import (
 	"messenger-native/backend/internal/infrastructure/httpapi"
 )
 
+var errInvalidBackupKey = errors.New("invalid backup key or unsupported container format")
+
 // evpBytesToKey derives AES-256 key and IV using OpenSSL EVP_BytesToKey
 // (MD5, 1 iteration, no salt) matching Zalo PC legacy V1 export container
 // (zalolite re-notes/49).
@@ -63,6 +65,29 @@ type cbcStreamReader struct {
 	r    io.Reader
 	mode cipher.BlockMode
 	buf  []byte
+}
+
+// readBackupLine bounds memory while allowing the importer to skip a malformed
+// oversized row and continue with the next one.
+func readBackupLine(r *bufio.Reader) ([]byte, bool, error) {
+	const maxLine = 16 * 1024 * 1024
+	var line []byte
+	oversized := false
+	for {
+		part, err := r.ReadSlice('\n')
+		if !oversized {
+			if len(line)+len(part) > maxLine {
+				oversized = true
+				line = nil
+			} else {
+				line = append(line, part...)
+			}
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		return line, oversized, err
+	}
 }
 
 func (c *cbcStreamReader) Read(p []byte) (int, error) {
@@ -119,6 +144,24 @@ func validTarHeaderChecksum(hdr []byte) bool {
 }
 
 func (s *state) importZlZipBackup(archivePath, keyStr, account string) (imported int, skipped int, err error) {
+	return s.importZlZipBackupMedia(archivePath, keyStr, account, nil)
+}
+
+func (s *state) importZlZipBackupMedia(archivePath, keyStr, account string, linked *int) (imported int, skipped int, err error) {
+	return s.importZlZipBackupContext(context.Background(), archivePath, keyStr, account, linked, nil)
+}
+
+func (s *state) importZlZipBackupContext(ctx context.Context, archivePath, keyStr, account string, linked *int, progress *backupImportProgress) (imported int, skipped int, err error) {
+	s.importMu.Lock()
+	defer s.importMu.Unlock()
+	defer func() {
+		if imported > 0 {
+			s.revision.Add(1)
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return 0, 0, err
+	}
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return 0, 0, err
@@ -145,22 +188,25 @@ func (s *state) importZlZipBackup(archivePath, keyStr, account string) (imported
 		}
 	}
 	if mode == nil || err != nil {
-		return 0, 0, errors.New("invalid backup key or unsupported container format")
+		return 0, 0, errInvalidBackupKey
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return 0, 0, err
 	}
 
-	tr := tar.NewReader(&cbcStreamReader{r: f, mode: mode})
+	tr := tar.NewReader(&cbcStreamReader{r: &backupProgressReader{ctx: ctx, reader: f, progress: progress}, mode: mode})
+	media := newBackupMediaImport(s.importMediaRoot, account)
+	defer media.cleanup()
 	type backupRow struct {
-		UserID   json.RawMessage `json:"userId"`
-		ToUID    json.RawMessage `json:"toUid"`
-		FromUID  json.RawMessage `json:"fromUid"`
-		MsgID    json.RawMessage `json:"msgId"`
-		MsgType  json.RawMessage `json:"msgType"`
-		SendDttm json.RawMessage `json:"sendDttm"`
-		Message  json.RawMessage `json:"message"`
-		DName    json.RawMessage `json:"dName"`
+		LocalPath json.RawMessage `json:"localPath"`
+		UserID    json.RawMessage `json:"userId"`
+		ToUID     json.RawMessage `json:"toUid"`
+		FromUID   json.RawMessage `json:"fromUid"`
+		MsgID     json.RawMessage `json:"msgId"`
+		MsgType   json.RawMessage `json:"msgType"`
+		SendDttm  json.RawMessage `json:"sendDttm"`
+		Message   json.RawMessage `json:"message"`
+		DName     json.RawMessage `json:"dName"`
 	}
 	rawStr := func(r json.RawMessage) string {
 		s := strings.TrimSpace(string(r))
@@ -212,8 +258,50 @@ func (s *state) importZlZipBackup(archivePath, keyStr, account string) (imported
 		title   string
 	}
 	threadsAgg := make(map[string]*threadAgg)
+	// Publish committed batches even when the user cancels the import.
+	defer func() {
+		if len(threadsAgg) == 0 {
+			return
+		}
+		tx, beginErr := s.db.Begin()
+		if beginErr != nil {
+			if err == nil {
+				err = beginErr
+			}
+			return
+		}
+		defer tx.Rollback()
+		for key, agg := range threadsAgg {
+			title := agg.title
+			var contactName, contactAvatar string
+			if !agg.isGroup {
+				cleanID := strings.TrimPrefix(key, "u-")
+				if tx.QueryRow("SELECT title, avatar FROM zalo_contacts WHERE account=? AND id=?", account, cleanID).Scan(&contactName, &contactAvatar) == nil && contactName != "" {
+					title = contactName
+				}
+			}
+			_, execErr := tx.Exec(`INSERT INTO zalo_threads(account,id,title,avatar,snippet,updated,unread,is_group) VALUES(?,?,?,?,?,?,0,?)
+ ON CONFLICT(account,id) DO UPDATE SET
+  title=CASE WHEN title='' OR title=substr(id,3) THEN excluded.title ELSE title END,
+  avatar=CASE WHEN avatar='' THEN excluded.avatar ELSE avatar END,
+  snippet=CASE WHEN excluded.updated>=updated THEN excluded.snippet ELSE snippet END,
+  updated=max(updated,excluded.updated)`, account, key, title, contactAvatar, agg.snippet, agg.updated, agg.isGroup)
+			if execErr != nil {
+				if err == nil {
+					err = execErr
+				}
+				return
+			}
+		}
+		if commitErr := tx.Commit(); commitErr != nil && err == nil {
+			err = commitErr
+		}
+	}()
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return imported, skipped, err
+		}
 		hdr, err := tr.Next()
 		if err == io.EOF {
 			break
@@ -221,19 +309,38 @@ func (s *state) importZlZipBackup(archivePath, keyStr, account string) (imported
 		if err != nil {
 			return imported, skipped, err
 		}
+		if err := media.extract(hdr, tr); err != nil {
+			return imported, skipped, err
+		}
 		if !strings.HasSuffix(hdr.Name, "_zmessage.zdb") {
 			_, _ = io.Copy(io.Discard, tr)
 			continue
 		}
-		scanner := bufio.NewScanner(tr)
-		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		rows := bufio.NewReaderSize(tr, 64*1024)
 		tx, err := s.db.Begin()
 		if err != nil {
 			return imported, skipped, err
 		}
 		inBatch := 0
-		for scanner.Scan() {
-			line := bytes.TrimSpace(scanner.Bytes())
+		for {
+			raw, oversized, readErr := readBackupLine(rows)
+			if readErr != nil && readErr != io.EOF {
+				if ctx.Err() != nil {
+					if commitErr := tx.Commit(); commitErr != nil {
+						return imported, skipped, commitErr
+					}
+					return imported, skipped, ctx.Err()
+				}
+				tx.Rollback()
+				return imported, skipped, readErr
+			}
+			if oversized {
+				skipped++
+			}
+			if readErr == io.EOF && len(raw) == 0 {
+				break
+			}
+			line := bytes.TrimSpace(raw)
 			if len(line) == 0 {
 				continue
 			}
@@ -269,6 +376,25 @@ func (s *state) importZlZipBackup(archivePath, keyStr, account string) (imported
 			ts := rawTS(row.SendDttm)
 			body := rawMsgBody(row.Message)
 			msgTypeRaw := rawStr(row.MsgType)
+			kind := backupMediaKind(msgTypeRaw, msgTypeRaw)
+			local := backupLocalPath(rawStr(row.LocalPath))
+			if media.root != "" && (kind != "" || local != "") {
+				if kind == "" {
+					switch strings.Split(local, "/")[2] {
+					case "picture", "photo", "image":
+						kind = "image"
+					case "video":
+						kind = "video"
+					case "file":
+						kind = "file"
+					}
+				}
+				name := ""
+				if kind == "file" {
+					name = backupMediaName(body)
+				}
+				media.rows = append(media.rows, backupMediaRow{thread: key, id: msgID, kind: kind, local: local, name: name, timestamp: ts})
+			}
 			var stickerAtt *attachment
 			if msgTypeRaw == "10" || strings.HasPrefix(msgTypeRaw, "chat.sticker") || mobileStickerCodeRe.MatchString(strings.TrimSpace(body)) {
 				if info, ok := parseZaloSticker(body, nil, ""); ok {
@@ -345,76 +471,17 @@ func (s *state) importZlZipBackup(archivePath, keyStr, account string) (imported
 			return imported, skipped, err
 		}
 	}
-	if len(threadsAgg) > 0 {
-		if tx, err := s.db.Begin(); err == nil {
-			for key, agg := range threadsAgg {
-				title := agg.title
-				var contactName, contactAvatar string
-				if !agg.isGroup {
-					cleanID := strings.TrimPrefix(key, "u-")
-					if tx.QueryRow("SELECT title, avatar FROM zalo_contacts WHERE account=? AND id=?", account, cleanID).Scan(&contactName, &contactAvatar) == nil && contactName != "" {
-						title = contactName
-					}
-				}
-				_, _ = tx.Exec(`INSERT INTO zalo_threads(account,id,title,avatar,snippet,updated,unread,is_group) VALUES(?,?,?,?,?,?,0,?)
- ON CONFLICT(account,id) DO UPDATE SET
-  title=CASE WHEN title='' OR title=substr(id,3) THEN excluded.title ELSE title END,
-  avatar=CASE WHEN avatar='' THEN excluded.avatar ELSE avatar END,
-  snippet=CASE WHEN excluded.updated>=updated THEN excluded.snippet ELSE snippet END,
-  updated=max(updated,excluded.updated)`,
-					account, key, title, contactAvatar, agg.snippet, agg.updated, agg.isGroup)
-			}
-			_ = tx.Commit()
-		}
+	mediaCount, err := s.linkBackupMedia(ctx, account, media)
+	if err != nil {
+		return imported, skipped, err
 	}
-	if imported > 0 {
+	if linked != nil {
+		*linked = mediaCount
+	}
+	if imported == 0 && mediaCount > 0 {
 		s.revision.Add(1)
 	}
 	return imported, skipped, nil
-}
-
-func (s *state) handleImportBackup(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Path string `json:"path"`
-		Key  string `json:"key"`
-	}
-	if !decode(w, r, &in) || strings.TrimSpace(in.Path) == "" {
-		http.Error(w, "Invalid backup import request", 400)
-		return
-	}
-	archivePath := filepath.Clean(in.Path)
-	account := httpapi.AccountID(r.Context())
-	key := strings.TrimSpace(in.Key)
-	if key != "" {
-		imported, skipped, err := s.importZlZipBackup(archivePath, key, account)
-		if err != nil {
-			http.Error(w, err.Error(), 400)
-			return
-		}
-		httpapi.WriteJSON(w, map[string]any{"state": "completed", "imported": imported, "skipped": skipped, "keySource": "manual"})
-		return
-	}
-	candidates := zaloPCBackupKeyCandidates(account)
-	s.mu.RLock()
-	client := s.client
-	s.mu.RUnlock()
-	if client != nil {
-		if sc, err := client.GetContext(); err == nil {
-			for _, apiType := range []uint{zaloPCType, zaloWebType} {
-				if dkey, e := fetchLoginInfoDKey(r.Context(), sc, apiType); e == nil && dkey != "" {
-					candidates = append(candidates, dkey)
-				}
-			}
-		}
-	}
-	for _, cand := range candidates {
-		imported, skipped, err := s.importZlZipBackup(archivePath, cand, account)
-		if err == nil {
-			httpapi.WriteJSON(w, map[string]any{"state": "completed", "imported": imported, "skipped": skipped, "keySource": "auto"})
-			return
-		}
-	}
-	http.Error(w, "Could not auto-detect backup key; please enter it manually", 422)
 }
 
 func (s *state) dataStorageStats(w http.ResponseWriter, r *http.Request) {
@@ -423,9 +490,25 @@ func (s *state) dataStorageStats(w http.ResponseWriter, r *http.Request) {
 	_ = s.db.QueryRowContext(r.Context(), "SELECT count(*) FROM zalo_messages WHERE account=?", account).Scan(&messages)
 	_ = s.db.QueryRowContext(r.Context(), "SELECT count(*) FROM zalo_threads WHERE account=?", account).Scan(&threads)
 	_ = s.db.QueryRowContext(r.Context(), "SELECT count(*) FROM zalo_message_reactions WHERE account=?", account).Scan(&reactions)
+	var importedMediaBytes, importedMediaFiles int64
+	mediaRoot := newBackupMediaImport(s.importMediaRoot, account).root
+	if mediaRoot != "" {
+		_ = filepath.WalkDir(mediaRoot, func(_ string, entry os.DirEntry, err error) error {
+			if err != nil || entry == nil || !entry.Type().IsRegular() {
+				return nil
+			}
+			if info, e := entry.Info(); e == nil {
+				importedMediaBytes += info.Size()
+				importedMediaFiles++
+			}
+			return nil
+		})
+	}
 	httpapi.WriteJSON(w, map[string]any{
-		"messages":  messages,
-		"threads":   threads,
-		"reactions": reactions,
+		"messages":           messages,
+		"threads":            threads,
+		"reactions":          reactions,
+		"importedMediaBytes": importedMediaBytes,
+		"importedMediaFiles": importedMediaFiles,
 	})
 }

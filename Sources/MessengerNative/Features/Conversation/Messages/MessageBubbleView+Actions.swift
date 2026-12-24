@@ -107,6 +107,15 @@ extension MessageBubbleView {
 
     var moreActions: [AppMenuAction] {
         var actions = basicActions
+        if let onZaloPin, !message.isOptimistic {
+            actions.append(AppMenuAction(title: "Ghim trên máy", icon: .pin, action: onZaloPin))
+        }
+        if let onZaloSave, !message.isOptimistic {
+            actions.append(AppMenuAction(title: "Lưu trên máy", icon: .pin, action: onZaloSave))
+        }
+        if let onZaloModerateDelete, !message.isOutgoing, !message.isOptimistic {
+            actions.append(AppMenuAction(title: "Xóa cho cả nhóm", icon: .trash, destructive: true, action: onZaloModerateDelete))
+        }
         if !message.isOptimistic && message.deliveryStatus != "sending" && !message.id.hasPrefix("failed_") && !message.id.hasPrefix("uncertain_") {
             if message.isOutgoing {
                 if let onEdit, message.attachments.isEmpty {
@@ -125,6 +134,15 @@ extension MessageBubbleView {
 
     var basicActions: [AppMenuAction] {
         var actions: [AppMenuAction] = []
+        if isZaloReactionStyle, let image = message.attachments.first(where: { $0.kind == "image" }) {
+            actions.append(AppMenuAction(title: "Sao chép ảnh", icon: .clipboardCopy) {
+                Task { @MainActor in
+                    guard let bitmap = await NativeMediaCache.shared.loadImage(from: image.url) else { return }
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.writeObjects([bitmap])
+                }
+            })
+        }
         if !message.text.isEmpty {
             actions.append(AppMenuAction(title: l10n.copyText, icon: .clipboardCopy) {
                 NSPasteboard.general.clearContents()

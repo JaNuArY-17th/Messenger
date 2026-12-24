@@ -498,6 +498,18 @@ func (s *state) listStickerPacks(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Failed to load sticker packs", 502)
 		return
 	}
+	custom, err := s.customPacks(account)
+	if err != nil {
+		http.Error(w, "Database unavailable", 500)
+		return
+	}
+	for _, pack := range custom {
+		icon := ""
+		if len(pack.StickerIDs) > 0 {
+			icon = stickerStaticURL(pack.CategoryID, pack.StickerIDs[0], "")
+		}
+		packs = append(packs, zaloStickerPack{ID: "custom-" + strconv.Itoa(pack.CategoryID), Name: pack.Name, IconURL: icon, TotalImage: len(pack.StickerIDs)})
+	}
 	httpapi.WriteJSON(w, packs)
 }
 
@@ -505,6 +517,10 @@ func (s *state) getStickerPack(w http.ResponseWriter, r *http.Request) {
 	packID := strings.TrimSpace(r.PathValue("id"))
 	if packID == "" {
 		http.Error(w, "Invalid sticker pack", 400)
+		return
+	}
+	if strings.HasPrefix(packID, "custom-") {
+		s.customStickerItems(w, r, strings.TrimPrefix(packID, "custom-"))
 		return
 	}
 	if packID == "0" {

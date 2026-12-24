@@ -15,6 +15,7 @@ struct InThreadSearchView: View {
     @State private var isSearching = false
     @State private var searchTask: Task<Void, Never>?
     @State private var hoveredID: String?
+    @State private var selectedMatchIndex: Int?
     @FocusState private var isFocused: Bool
 
     private var accent: Color { store.accentTheme.color }
@@ -30,6 +31,13 @@ struct InThreadSearchView: View {
         .padding(.top, 12)
         .padding(.bottom, 10)
         .onAppear { isFocused = true }
+        .onDisappear {
+            if store.zaloSearchHighlightThreadID == threadID {
+                store.zaloSearchHighlightThreadID = nil
+                store.zaloSearchHighlightQuery = ""
+            }
+            searchTask?.cancel()
+        }
         .onExitCommand(perform: back)
         .onChange(of: query) { _, newValue in
             runSearch(for: newValue)
@@ -77,9 +85,16 @@ struct InThreadSearchView: View {
             .textFieldStyle(.plain)
             .font(.googleSans(size: 13))
             .focused($isFocused)
+            .onKeyPress(.return, phases: .down) { press in
+                guard store.activeProviderID == .zalo, !matches.isEmpty else { return .ignored }
+                advanceMatch(backwards: press.modifiers.contains(.shift))
+                return .handled
+            }
 
             if !trimmedQuery.isEmpty {
-                Text(store.l10n.text("\(matches.count) kết quả", "\(matches.count) results"))
+                Text(store.activeProviderID == .zalo && selectedMatchIndex != nil
+                     ? "\((selectedMatchIndex ?? 0) + 1)/\(matches.count)"
+                     : store.l10n.text("\(matches.count) kết quả", "\(matches.count) results"))
                     .font(.googleSans(size: 11.5, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -131,13 +146,20 @@ struct InThreadSearchView: View {
             }
             .frame(maxWidth: .infinity)
         } else {
-            CustomScrollView {
-                LazyVStack(spacing: 2) {
-                    ForEach(matches) { match in
-                        resultRow(match)
+            ScrollViewReader { proxy in
+                CustomScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(matches) { match in
+                            resultRow(match).id(match.id)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .onChange(of: selectedMatchIndex) { _, index in
+                    if let index, matches.indices.contains(index) {
+                        proxy.scrollTo(matches[index].id, anchor: .center)
                     }
                 }
-                .padding(.vertical, 2)
             }
         }
     }
@@ -152,6 +174,7 @@ struct InThreadSearchView: View {
         )
 
         return Button {
+            if store.activeProviderID == .zalo { selectedMatchIndex = matches.firstIndex(where: { $0.id == match.id }) }
             NotificationCenter.default.post(name: .jumpToThreadMessage, object: match)
         } label: {
             HStack(alignment: .center, spacing: 10) {
@@ -174,7 +197,9 @@ struct InThreadSearchView: View {
             .padding(.vertical, 7)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(hoveredID == match.id ? Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06) : Color.clear)
+                    .fill(store.activeProviderID == .zalo && selectedMatchIndex.flatMap { matches.indices.contains($0) ? matches[$0].id : nil } == match.id
+                          ? accent.opacity(0.16)
+                          : (hoveredID == match.id ? Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06) : Color.clear))
             )
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
@@ -214,19 +239,22 @@ struct InThreadSearchView: View {
 
     private func runSearch(for rawValue: String) {
         searchTask?.cancel()
+        selectedMatchIndex = nil
         let q = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if store.activeProviderID == .zalo {
+            store.zaloSearchHighlightThreadID = threadID
+            store.zaloSearchHighlightQuery = q
+        }
         guard !q.isEmpty else {
             matches = []
             isSearching = false
             return
         }
         let targetThreadID = threadID
+        matches = []
         isSearching = true
-        let delayMs: UInt64 = store.activeProviderID == .messenger ? 140 : 0
         searchTask = Task { @MainActor in
-            if delayMs > 0 {
-                try? await Task.sleep(for: .milliseconds(delayMs))
-            }
+            try? await Task.sleep(for: .milliseconds(140))
             guard !Task.isCancelled, store.selectedThreadID == targetThreadID else { return }
             let results = await store.searchMessagesInThread(threadID: targetThreadID, query: q)
             guard !Task.isCancelled,
@@ -236,9 +264,22 @@ struct InThreadSearchView: View {
             isSearching = false
         }
     }
+
+    private func advanceMatch(backwards: Bool) {
+        guard !matches.isEmpty else { return }
+        let next = InThreadSearchFormatting.nextIndex(current: selectedMatchIndex, count: matches.count, backwards: backwards)
+        guard let next else { return }
+        selectedMatchIndex = next
+        NotificationCenter.default.post(name: .jumpToThreadMessage, object: matches[next])
+    }
 }
 
 enum InThreadSearchFormatting {
+    static func nextIndex(current: Int?, count: Int, backwards: Bool) -> Int? {
+        guard count > 0 else { return nil }
+        guard let current, (0..<count).contains(current) else { return backwards ? count - 1 : 0 }
+        return (current + (backwards ? count - 1 : 1)) % count
+    }
     static func snippet(body: String, query: String, maxLength: Int = 90) -> String {
         let singleLine = body
             .replacingOccurrences(of: "\n", with: " ")

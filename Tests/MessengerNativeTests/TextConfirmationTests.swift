@@ -63,4 +63,10 @@ final class TextConfirmationTests: XCTestCase {
         let dmIncoming = Conversation(id: "4", href: "", title: "Thanh Thủy", snippet: "c vào click", timestampText: "16:56", lastMessageOutgoing: false)
         XCTAssertEqual(dmIncoming.formattedSnippet(youLabel: "Bạn", fallback: "Tap"), "c vào click")
     }
+
+    func testDraftPreviewFormatterNormalizesMultilineAndIgnoresWhitespace() {
+        XCTAssertNil(DraftPreviewFormatter.normalize(nil))
+        XCTAssertNil(DraftPreviewFormatter.normalize("   \n\t  "))
+        XCTAssertEqual(DraftPreviewFormatter.normalize("  tuất\nnhé  "), "tuất nhé")
+    }
 }

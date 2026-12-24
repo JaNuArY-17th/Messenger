@@ -42,6 +42,7 @@ func (s *state) createPoll(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+
 	if strings.TrimSpace(in.Question) == "" || len(in.Options) < 2 {
 		http.Error(w, "Question and at least 2 options required", 400)
 		return
@@ -167,7 +168,23 @@ func (s *state) listReminders(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Reminders unavailable", 502)
 		return
 	}
-	httpapi.WriteJSON(w, res)
+	// ReminderResponse stores its payload in private fields.
+	type reminder struct {
+		ID        string `json:"id"`
+		Title     string `json:"title"`
+		StartTime int64  `json:"startTime"`
+	}
+	items := []reminder{}
+	if res.User() != nil {
+		for _, item := range *res.User() {
+			items = append(items, reminder{ID: item.ReminderID, Title: item.Params.Title, StartTime: item.StartTime})
+		}
+	} else if res.Group() != nil {
+		for _, item := range *res.Group() {
+			items = append(items, reminder{ID: item.ID, Title: item.Params.Title, StartTime: item.StartTime})
+		}
+	}
+	httpapi.WriteJSON(w, items)
 }
 
 func (s *state) createReminder(w http.ResponseWriter, r *http.Request) {
@@ -438,6 +455,47 @@ func (s *state) deliverDueScheduled(ctx context.Context, account string) {
 
 // --- Privacy Settings & 2FA (zalolite re-notes/47) ---
 
+func validPrivacySetting(key string, value int) bool {
+	switch key {
+	case "show_online_status", "display_seen_status", "add_friend_via_phone", "add_friend_via_qr", "add_friend_via_group", "add_friend_via_contact", "display_on_recommend_friend":
+		return value == 0 || value == 1
+	case "view_birthday":
+		return value >= 0 && value <= 2
+	case "receive_message":
+		return value == 1 || value == 2
+	case "accept_stranger_call":
+		return value >= 2 && value <= 4
+	}
+	return false
+}
+
+func publicPrivacySettings(raw json.RawMessage) (map[string]int, error) {
+	var data map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return nil, err
+	}
+	out := map[string]int{}
+	for key, value := range data {
+		if string(value) == "null" {
+			continue
+		}
+		var number int
+		if err := json.Unmarshal(value, &number); err != nil {
+			var boolean bool
+			if json.Unmarshal(value, &boolean) != nil {
+				continue
+			}
+			if boolean {
+				number = 1
+			}
+		}
+		if validPrivacySetting(key, number) || (key == "setting_2FA_status" && (number == 0 || number == 1)) {
+			out[key] = number
+		}
+	}
+	return out, nil
+}
+
 func (s *state) getAccountSettings(w http.ResponseWriter, r *http.Request) {
 	account := httpapi.AccountID(r.Context())
 	s.mu.RLock()
@@ -447,12 +505,22 @@ func (s *state) getAccountSettings(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Not signed in", 401)
 		return
 	}
-	res, err := c.GetSetting(r.Context())
+	sc, err := c.GetContext()
 	if err != nil {
 		http.Error(w, "Settings unavailable", 502)
 		return
 	}
-	httpapi.WriteJSON(w, res)
+	raw, err := serviceRequest(r.Context(), sc, "auth", "/api/setting/me", map[string]any{})
+	if err != nil {
+		http.Error(w, "Settings unavailable", 502)
+		return
+	}
+	settings, err := publicPrivacySettings(raw)
+	if err != nil {
+		http.Error(w, "Invalid settings", 502)
+		return
+	}
+	httpapi.WriteJSON(w, settings)
 }
 
 func (s *state) updateAccountSettings(w http.ResponseWriter, r *http.Request) {
@@ -460,7 +528,7 @@ func (s *state) updateAccountSettings(w http.ResponseWriter, r *http.Request) {
 		Type  string `json:"type"`
 		Value int    `json:"value"`
 	}
-	if !decode(w, r, &in) || strings.TrimSpace(in.Type) == "" {
+	if !decode(w, r, &in) || !validPrivacySetting(in.Type, in.Value) {
 		http.Error(w, "Invalid setting", 400)
 		return
 	}
@@ -482,12 +550,7 @@ func (s *state) updateAccountSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Always re-read effective settings from server after mutation (re-notes/47).
-	res, err := c.GetSetting(r.Context())
-	if err != nil {
-		httpapi.WriteJSON(w, map[string]string{"state": "updated"})
-		return
-	}
-	httpapi.WriteJSON(w, res)
+	s.getAccountSettings(w, r)
 }
 
 func (s *state) updateTwoFactor(w http.ResponseWriter, r *http.Request) {
@@ -498,6 +561,13 @@ func (s *state) updateTwoFactor(w http.ResponseWriter, r *http.Request) {
 	}
 	if !decode(w, r, &in) {
 		return
+	}
+	if in.SubmitOTP {
+		otp := strings.TrimSpace(in.OTP)
+		if len(otp) < 4 || len(otp) > 12 || strings.Trim(otp, "0123456789") != "" {
+			http.Error(w, "Invalid OTP", 400)
+			return
+		}
 	}
 	account := httpapi.AccountID(r.Context())
 	s.mu.RLock()
@@ -529,15 +599,10 @@ func (s *state) updateTwoFactor(w http.ResponseWriter, r *http.Request) {
 		payload["otp"] = strings.TrimSpace(in.OTP)
 	}
 	// Never log or persist OTP (zalolite re-notes/47).
-	raw, err := serviceRequest(r.Context(), sc, "auth", "/api/update/setting/2FA", payload)
+	_, err = serviceRequest(r.Context(), sc, "auth", "/api/update/setting/2FA", payload)
 	if err != nil {
 		http.Error(w, "2FA request failed", 502)
 		return
 	}
-	var parsed any
-	if json.Unmarshal(raw, &parsed) == nil {
-		httpapi.WriteJSON(w, parsed)
-		return
-	}
-	httpapi.WriteJSON(w, map[string]string{"state": "ok"})
+	httpapi.WriteJSON(w, map[string]string{"state": "requested"})
 }

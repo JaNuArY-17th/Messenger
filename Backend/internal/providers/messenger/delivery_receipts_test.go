@@ -246,3 +246,127 @@ func TestOutgoingMessageClearsUnreadAndAdvancesLastReadAt(t *testing.T) {
 		t.Fatalf("after outgoing send: unread=%d last_read_at=%d, want 0 and 2000", unread, lastReadAt)
 	}
 }
+
+func TestE2EEReadReceiptWithSecondPrecisionMatchesNewestMillisecondMessage(t *testing.T) {
+	db := openTestMessengerDB(t)
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `INSERT INTO threads (id, title, is_e2ee) VALUES ('9002', 'E2EE', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO contacts (id, name) VALUES ('202', 'Peer')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, send_status, delivered_at) VALUES
+		('wa_old', '9002', '100', 'older', 2000, 1, 2, 2100),
+		('wa_new', '9002', '100', 'newest', 3456, 1, 2, 3500)`); err != nil {
+		t.Fatal(err)
+	}
+
+	state := &messengerRuntime{db: db, userID: 100, status: "connected"}
+	// WhatsApp receipt timestamp is truncated to whole seconds (3000 ms < 3456 ms).
+	handleRealtimeE2EEReceipt(state, 100, &waEvents.Receipt{
+		MessageSource: types.MessageSource{
+			Chat:   types.NewJID("9002", types.MessengerServer),
+			Sender: types.NewJID("202", types.MessengerServer),
+		},
+		Type:       types.ReceiptTypeRead,
+		Timestamp:  time.UnixMilli(3000),
+		MessageIDs: []types.MessageID{"wa_new"},
+	})
+
+	var readAt int64
+	if err := db.QueryRowContext(ctx, `SELECT read_at FROM thread_read_receipts WHERE thread_id='9002' AND contact_id='202'`).Scan(&readAt); err != nil {
+		t.Fatal(err)
+	}
+	if readAt != 3456 {
+		t.Fatalf("read_at = %d, want 3456", readAt)
+	}
+
+	mux := http.NewServeMux()
+	registerThreadMessagesRoute(mux, state)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/threads/9002/messages", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Messages []struct {
+			ID           string           `json:"id"`
+			ReadReceipts []map[string]any `json:"readReceipts"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Messages) != 2 || payload.Messages[0].ID != "wa_new" || len(payload.Messages[0].ReadReceipts) != 1 || len(payload.Messages[1].ReadReceipts) != 0 {
+		t.Fatalf("expected read receipt on wa_new only, got %+v", payload.Messages)
+	}
+}
+
+func TestLightspeedReadReceiptFallbackAndImplicitReadReceipts(t *testing.T) {
+	db := openTestMessengerDB(t)
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `INSERT INTO backend_meta (key, value) VALUES ('messenger_user_id', '100')`); err != nil {
+		t.Fatal(err)
+	}
+	batch := &table.LSTable{
+		LSDeleteThenInsertThread: []*table.LSDeleteThenInsertThread{{
+			ThreadKey:               6001,
+			ThreadName:              "Peer",
+			LastActivityTimestampMs: 5000,
+			ThreadType:              table.ONE_TO_ONE,
+		}},
+		LSInsertMessage: []*table.LSInsertMessage{
+			{MessageId: "m_out", ThreadKey: 6001, SenderId: 100, Text: "hi", TimestampMs: 1000, SendStatus: 2},
+			{MessageId: "m_in", ThreadKey: 6001, SenderId: 202, Text: "reply", TimestampMs: 2000, SendStatus: 0},
+			{MessageId: "m_out2", ThreadKey: 6001, SenderId: 100, Text: "react target", TimestampMs: 3000, SendStatus: 2},
+		},
+		LSUpsertReaction: []*table.LSUpsertReaction{
+			{MessageId: "m_out2", ActorId: 202, Reaction: "😆"},
+		},
+		LSUpdateReadReceipt: []*table.LSUpdateReadReceipt{
+			{ThreadKey: 6001, ContactId: 202, ReadWatermarkTimestampMs: 0, ReadActionTimestampMs: 2500},
+		},
+	}
+	if err := persistTable(ctx, db, batch); err != nil {
+		t.Fatalf("persistTable: %v", err)
+	}
+	var readAt int64
+	if err := db.QueryRowContext(ctx, `SELECT read_at FROM thread_read_receipts WHERE thread_id='6001' AND contact_id='202'`).Scan(&readAt); err != nil {
+		t.Fatal(err)
+	}
+	// Reaction on m_out2 (ts=3000) advances read_at past 2500 to 3000.
+	if readAt != 3000 {
+		t.Fatalf("read_at = %d, want 3000", readAt)
+	}
+}
+
+func TestApplyRealtimeE2EEReactionAdvancesReadReceipt(t *testing.T) {
+	db := openTestMessengerDB(t)
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `INSERT INTO threads (id, title, is_e2ee) VALUES ('9003', 'E2EE', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, send_status, delivered_at) VALUES
+		('wa_r1', '9003', '100', 'hi', 2000, 1, 2, 2100),
+		('wa_r2', '9003', '100', 'funny', 4000, 1, 2, 4100)`); err != nil {
+		t.Fatal(err)
+	}
+	state := &messengerRuntime{db: db, userID: 100, status: "connected"}
+	// Self reaction must not advance peer read receipt.
+	applyRealtimeE2EEReaction(state, 100, "9003", "wa_r2", "100", "👍")
+	var count int
+	_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM thread_read_receipts WHERE thread_id='9003'`).Scan(&count)
+	if count != 0 {
+		t.Fatalf("self reaction should not create read receipt, got %d", count)
+	}
+	// Peer reaction on wa_r2 advances read_at to 4000.
+	applyRealtimeE2EEReaction(state, 100, "9003", "wa_r2", "202", "😆")
+	var readAt int64
+	if err := db.QueryRowContext(ctx, `SELECT read_at FROM thread_read_receipts WHERE thread_id='9003' AND contact_id='202'`).Scan(&readAt); err != nil {
+		t.Fatal(err)
+	}
+	if readAt != 4000 {
+		t.Fatalf("read_at = %d, want 4000", readAt)
+	}
+}

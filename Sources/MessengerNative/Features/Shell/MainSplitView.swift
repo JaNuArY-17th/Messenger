@@ -256,6 +256,12 @@ struct MainSplitView: View {
                 .transition(.opacity)
             }
         }
+        .zaloFloatingCallHost(store: store)
+        .onReceive(NotificationCenter.default.publisher(for: .zaloCallAgain)) { notification in
+            guard store.activeProviderID == .zalo, let id = store.selectedThreadID else { return }
+            store.zaloSession?.zaloCalls.dial(threadID: id, title: store.activeThread?.title ?? "Zalo",
+                avatar: store.activeThread?.avatarURL ?? "", video: notification.object as? Bool ?? false)
+        }
         .task(id: "\(store.activeProviderID.rawValue):\(store.selectedThreadID ?? "")") {
             guard store.activeProviderID == .messenger, let threadID = store.selectedThreadID else { return }
             while !Task.isCancelled {

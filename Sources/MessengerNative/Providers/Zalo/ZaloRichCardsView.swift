@@ -86,7 +86,6 @@ struct ZaloContactCardView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                .background(Color(nsColor: .controlBackgroundColor))
             }
         }
         .frame(width: 280)
@@ -95,6 +94,7 @@ struct ZaloContactCardView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
         }
+        .liquidGlassSurface(cornerRadius: 14, shadowRadius: 8, shadowY: 3)
     }
 }
 
@@ -102,6 +102,9 @@ struct ZaloContactCardView: View {
 struct ZaloCallCardView: View {
     let attachment: MessageAttachment
     let isOutgoing: Bool
+    var chatBackground: Color? = nil
+    var accent: Color = .accentColor
+    @Environment(\.colorScheme) private var colorScheme
 
     private var isVideo: Bool { attachment.id == "video" }
     private var title: String { attachment.title ?? (isVideo ? "Cuộc gọi video" : "Cuộc gọi thoại") }
@@ -111,25 +114,32 @@ struct ZaloCallCardView: View {
         HStack(spacing: 10) {
             Image(systemName: isVideo ? "video.fill" : "phone.fill")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(isMissed ? .red : (isOutgoing ? .white : .accentColor))
+                .foregroundStyle(isMissed ? .red : accent)
                 .frame(width: 30, height: 30)
                 .background(
-                    (isMissed ? Color.red.opacity(0.14) : (isOutgoing ? Color.white.opacity(0.20) : Color.accentColor.opacity(0.14))),
+                    (isMissed ? Color.red.opacity(0.14) : accent.opacity(0.16)),
                     in: Circle()
                 )
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.googleSans(size: 13, weight: .semibold))
-                    .foregroundStyle(isOutgoing ? .white : .primary)
+                    .foregroundStyle(ZaloCallCardStyle.textColor(background: chatBackground, scheme: colorScheme))
                 if let dur = attachment.fileSize, dur > 0 {
                     Text(String(format: "%d:%02d", dur / 60, dur % 60))
                         .font(.googleSans(size: 11))
-                        .foregroundStyle(isOutgoing ? .white.opacity(0.8) : .secondary)
+                        .foregroundStyle(ZaloCallCardStyle.textColor(background: chatBackground, scheme: colorScheme).opacity(0.75))
                 }
+                Button("Gọi lại") {
+                    NotificationCenter.default.post(name: .zaloCallAgain, object: isVideo)
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .foregroundStyle(accent)
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
+        .background { ZaloCallCardStyle(background: chatBackground, accent: accent) }
     }
 }
 
@@ -146,7 +156,7 @@ struct ZaloSystemNoticeRow: View {
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 4)
-                .background(Color.primary.opacity(0.05), in: Capsule())
+                .liquidGlassPill()
             Spacer(minLength: 24)
         }
         .padding(.vertical, 4)
@@ -155,6 +165,7 @@ struct ZaloSystemNoticeRow: View {
 
 extension Notification.Name {
     static let zaloScrollToMessage = Notification.Name("ZaloScrollToMessage")
+    static let zaloCallAgain = Notification.Name("ZaloCallAgain")
 }
 
 /// In-conversation search bar (`n/N`, Enter / ⇧Enter, Esc).
@@ -226,7 +237,7 @@ struct ZaloInChatSearchBar: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.92))
+        .liquidGlassSurface(cornerRadius: 10, shadowRadius: 8, shadowY: 3)
         .overlay(alignment: .bottom) { Divider() }
         .onAppear { isFocused = true }
     }
@@ -304,7 +315,7 @@ struct ZaloMentionProfilePopover: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(LiquidGlassCompactButtonStyle())
                     .disabled(requested)
                 }
 
@@ -317,7 +328,7 @@ struct ZaloMentionProfilePopover: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(LiquidGlassCompactButtonStyle(accent: .accentColor))
             }
         }
         .padding(14)
@@ -374,8 +385,7 @@ struct ZaloLocationCardView: View {
                 .padding(.vertical, 8)
             }
             .frame(width: maxWidth, alignment: .leading)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .liquidGlassSurface(cornerRadius: 12, shadowRadius: 0, shadowY: 0)
         }
         .buttonStyle(.plain)
     }
@@ -472,8 +482,7 @@ struct ZaloBoardCardView: View {
             }
         }
         .frame(width: maxWidth, alignment: .leading)
-        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .liquidGlassSurface(cornerRadius: 12, shadowRadius: 0, shadowY: 0)
         .task(id: attachment.playableURL) {
             guard let pageURL = attachment.playableURL,
                   pageURL.contains("zinst-stc.zadn.vn"),

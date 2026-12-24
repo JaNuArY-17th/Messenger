@@ -27,6 +27,11 @@ extension MessengerStore {
         "\(accountID ?? "unscoped"):\(threadID)"
     }
 
+    public func savedDraftText(for threadID: String) -> String? {
+        let key = draftKey(accountID: BackendProcess.shared.activeAccountID, threadID: threadID)
+        return DraftPreviewFormatter.normalize(draftsByThread[key])
+    }
+
     func loadDraft(accountID: String, threadID: String, socketPath: String) {
         let key = draftKey(accountID: accountID, threadID: threadID)
         let revision = draftRevisionByKey[key, default: 0]

@@ -32,6 +32,7 @@ struct NativeComposerTextView: NSViewRepresentable {
     let onSubmit: () -> Void
     let onCancel: () -> Void
     let onPasteImages: ([PastedChatImage]) -> Void
+    var onPasteFiles: (([URL]) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -69,6 +70,7 @@ struct NativeComposerTextView: NSViewRepresentable {
         textView.onSubmit = onSubmit
         textView.onCancel = onCancel
         textView.onPasteImages = onPasteImages
+        textView.onPasteFiles = onPasteFiles
         context.coordinator.textView = textView
 
         scrollView.documentView = textView
@@ -95,6 +97,7 @@ struct NativeComposerTextView: NSViewRepresentable {
         textView.onSubmit = onSubmit
         textView.onCancel = onCancel
         textView.onPasteImages = onPasteImages
+        textView.onPasteFiles = onPasteFiles
         if let insert = pendingMentionInsert, context.coordinator.lastMentionInsertID != insert.id {
             context.coordinator.lastMentionInsertID = insert.id
             context.coordinator.insertMention(insert, into: textView)
@@ -370,6 +373,7 @@ final class ComposerNSTextView: NSTextView {
     var onSubmit: (() -> Void)?
     var onCancel: (() -> Void)?
     var onPasteImages: (([PastedChatImage]) -> Void)?
+    var onPasteFiles: (([URL]) -> Void)?
 
     private func isPasteShortcut(_ event: NSEvent) -> Bool {
         event.charactersIgnoringModifiers?.lowercased() == "v" &&
@@ -453,6 +457,28 @@ final class ComposerNSTextView: NSTextView {
 
     @discardableResult
     func handleImagePaste(from pasteboard: NSPasteboard) -> Bool {
+        if isEditable, let onPasteFiles,
+           let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !urls.isEmpty {
+            var pastedImages: [PastedChatImage] = []
+            var otherURLs: [URL] = []
+            for url in urls {
+                if let image = ComposerImageClipboard.image(from: url) {
+                    pastedImages.append(image)
+                } else {
+                    otherURLs.append(url)
+                }
+            }
+            if !pastedImages.isEmpty, let onPasteImages {
+                onPasteImages(pastedImages)
+            }
+            if !otherURLs.isEmpty {
+                onPasteFiles(otherURLs)
+            }
+            if !pastedImages.isEmpty || !otherURLs.isEmpty {
+                return true
+            }
+        }
         guard isEditable, let onPasteImages else { return false }
         let images = ComposerImageClipboard.images(from: pasteboard)
         guard !images.isEmpty else { return false }

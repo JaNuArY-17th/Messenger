@@ -1,6 +1,7 @@
 import Foundation
 import OSLog
 import Darwin
+import CryptoKit
 
 @MainActor
 final class BackendProcess {
@@ -15,10 +16,19 @@ final class BackendProcess {
     private let provider: MessagingProviderID
     private let helperURLOverride: URL?
     private let supportDirectoryOverride: URL?
+    private let environmentOverrides: [String: String]
     private let databaseKeyProvider: @Sendable () throws -> Data
     private let databaseKeyTimeout: Duration
     private var databaseKeyTask: Task<Data, Error>?
     var isRunning: Bool { process?.isRunning == true }
+
+    static func socketURL(for supportDirectory: URL, provider: MessagingProviderID) -> URL {
+        let identity = "\(provider.rawValue):\(supportDirectory.standardizedFileURL.path)"
+        let digest = SHA256.hash(data: Data(identity.utf8)).prefix(12)
+            .map { String(format: "%02x", $0) }.joined()
+        return FileManager.default.temporaryDirectory
+            .appendingPathComponent("mn-\(digest).sock", isDirectory: false)
+    }
 
     func setActiveAccountID(_ accountID: String?) {
         activeAccountID = accountID
@@ -28,12 +38,14 @@ final class BackendProcess {
         provider: MessagingProviderID = .messenger,
         helperURL: URL? = nil,
         supportDirectory: URL? = nil,
+        environmentOverrides: [String: String] = [:],
         databaseKeyProvider: @escaping @Sendable () throws -> Data = { try BackendDatabaseKeyStore.loadOrCreate() },
         databaseKeyTimeout: Duration = .seconds(15)
     ) {
         self.provider = provider
         self.helperURLOverride = helperURL
         self.supportDirectoryOverride = supportDirectory
+        self.environmentOverrides = environmentOverrides
         self.databaseKeyProvider = databaseKeyProvider
         self.databaseKeyTimeout = databaseKeyTimeout
     }
@@ -75,7 +87,7 @@ final class BackendProcess {
         try FileManager.default.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
         let stagingURL = supportDirectory.appendingPathComponent("Staging", isDirectory: true)
         try FileManager.default.createDirectory(at: stagingURL, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let socketURL = supportDirectory.appendingPathComponent("backend.sock")
+        let socketURL = Self.socketURL(for: supportDirectory, provider: provider)
         let databaseURL = supportDirectory.appendingPathComponent("messenger.sqlite")
         socketPath = socketURL.path
         stagingDirectory = stagingURL
@@ -85,6 +97,9 @@ final class BackendProcess {
         try setCloseOnExec(pipe.fileHandleForReading.fileDescriptor)
         try setCloseOnExec(pipe.fileHandleForWriting.fileDescriptor)
         child.executableURL = helperURL
+        if !environmentOverrides.isEmpty {
+            child.environment = ProcessInfo.processInfo.environment.merging(environmentOverrides) { _, new in new }
+        }
         child.arguments = ["-provider", provider.rawValue, "-socket", socketURL.path, "-database", databaseURL.path]
         child.standardInput = pipe.fileHandleForReading
         child.standardOutput = FileHandle.nullDevice
@@ -127,6 +142,18 @@ final class BackendProcess {
         guard let process, process.isRunning else { return }
         process.terminate()
         self.process = nil
+    }
+
+    func stopAndWait() async {
+        let child = process
+        stop()
+        guard let child, child.isRunning else { return }
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                child.waitUntilExit()
+                continuation.resume()
+            }
+        }
     }
 
     private static func openRotatingLogFile(at url: URL) -> FileHandle? {

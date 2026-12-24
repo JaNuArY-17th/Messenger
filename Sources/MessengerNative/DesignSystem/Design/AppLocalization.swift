@@ -157,6 +157,7 @@ public struct L10n: Sendable {
     public var removeMemberConfirmMessage: String { text("%1$@ sẽ bị xóa khỏi nhóm này.", "%1$@ will be removed from this group.") }
     public var adminBadgeLabel: String { text("Quản trị viên", "Admin") }
     public var selfBadgeLabel: String { text("Bạn", "You") }
+    public var unsentDraftLabel: String { text("Chưa gửi", "Draft") }
     public var promoteAdminLabel: String { text("Đặt làm quản trị", "Make admin") }
     public var demoteAdminLabel: String { text("Bỏ quản trị", "Remove admin") }
     public var noMembersLabel: String { text("Chưa có thành viên nào được đồng bộ.", "No members synced yet.") }

@@ -40,7 +40,11 @@ struct MessageListView: View {
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
     @Environment(\.conversationInteractionEnabled) private var conversationInteractionEnabled
     private var theme: ConversationTheme? {
-        store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader?.theme : nil
+        let nativeTheme = store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader?.theme : nil
+        if store.activeProviderID == .zalo, let palette = store.zaloSession?.zaloThemePalette {
+            return palette.conversationTheme(darkMode: colorScheme == .dark) ?? nativeTheme
+        }
+        return nativeTheme
     }
     private var accent: Color { store.accentTheme.color }
     @State private var windowIsActive = false
@@ -163,7 +167,11 @@ struct MessageListView: View {
                 capabilities: store.capabilities,
                 colorScheme: colorScheme,
                 liquidGlassEnabled: liquidGlassEnabled,
-                isZaloReactionStyle: store.activeProviderID == .zalo
+                isZaloReactionStyle: store.activeProviderID == .zalo,
+                zaloSearchQuery: store.activeProviderID == .zalo && store.zaloSearchHighlightThreadID == tid
+                    ? store.zaloSearchHighlightQuery : nil,
+                zaloCanModerate: store.activeProviderID == .zalo && store.zaloSession?.moderationThreadID == tid,
+                themeChatBackground: theme?.color(theme?.background)
             )
             let tableActions = ChatTableActions(
                 l10n: store.l10n,
@@ -183,7 +191,10 @@ struct MessageListView: View {
                 onUserScrolled: { cancelReplyNavigation() },
                 onVisibleTopIndexChanged: { topIdx in
                     scheduleUpcomingImagePreload(topMessageIndex: topIdx, maxBubbleWidth: maxBubbleWidth)
-                }
+                },
+                onZaloSave: store.activeProviderID == .zalo ? { store.zaloSession?.saveMessageLocally($0) } : nil,
+                onZaloPin: store.activeProviderID == .zalo ? { store.zaloSession?.pinMessageLocally($0) } : nil,
+                onZaloModerateDelete: store.activeProviderID == .zalo ? { store.zaloSession?.deleteMessageForGroup($0) } : nil
             )
 
             NativeMessageTableView(
@@ -567,23 +578,29 @@ struct TypingIndicatorBubble: View {
     let avatarURL: String?
     let title: String
     let accent: Color
+    @Environment(\.colorScheme) private var colorScheme
     @State private var phase = 0
 
+    private var incomingBubbleColor: Color {
+        Color(.sRGB, white: colorScheme == .dark ? 0.30 : 0.91, opacity: 1)
+    }
+
     var body: some View {
+        let avatarDiameter: CGFloat = 26
         HStack(alignment: .bottom, spacing: 8) {
-            CachedAvatarView(urlString: avatarURL, title: title, size: 26)
+            CachedAvatarView(urlString: avatarURL, title: title, size: avatarDiameter)
             HStack(spacing: 5) {
                 ForEach(0..<3, id: \.self) { idx in
                     Circle()
-                        .fill(phase == idx ? accent.opacity(0.95) : Color.secondary.opacity(0.38))
-                        .frame(width: 6.5, height: 6.5)
-                        .scaleEffect(phase == idx ? 1.2 : 0.88)
-                        .offset(y: phase == idx ? -1.5 : 0)
+                        .fill(phase == idx ? accent.opacity(0.95) : Color.secondary.opacity(0.45))
+                        .frame(width: 6, height: 6)
+                        .scaleEffect(phase == idx ? 1.15 : 0.9)
+                        .offset(y: phase == idx ? -1 : 0)
                 }
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 10)
-            .liquidGlassPill(accent: accent)
+            .padding(.horizontal, 12)
+            .frame(height: avatarDiameter)
+            .background(Capsule().fill(incomingBubbleColor))
             Spacer()
         }
         .padding(.top, 6)

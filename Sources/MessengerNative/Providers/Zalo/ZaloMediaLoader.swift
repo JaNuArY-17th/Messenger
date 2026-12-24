@@ -1,10 +1,12 @@
 import Foundation
+import CryptoKit
 
 /// Loads public Zalo CDN URLs returned by the signed-in session without sharing cookies.
 final class ZaloMediaLoader: @unchecked Sendable {
     static let shared = ZaloMediaLoader()
     private let lock = NSLock()
     private var registered: Set<String> = []
+    private var localFiles: Set<String> = []
     private var fallbacks: [String: String] = [:]
     private let session: URLSession
 
@@ -12,6 +14,7 @@ final class ZaloMediaLoader: @unchecked Sendable {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
+        config.urlCache = URLCache(memoryCapacity: 32 * 1024 * 1024, diskCapacity: 0, diskPath: nil)
         session = URLSession(configuration: config, delegate: ZaloRedirectDelegate(), delegateQueue: nil)
     }
     static func accepts(_ url: URL) -> Bool {
@@ -30,8 +33,36 @@ final class ZaloMediaLoader: @unchecked Sendable {
             }
         }
     }
+    func registerImportedFile(_ raw: String, client: BackendAPIClient) {
+        guard let url = URL(string: raw), url.isFileURL,
+              let account = client.accountID, !account.isEmpty,
+              !client.socketPath.isEmpty else { return }
+        let digest = SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
+        let root = URL(fileURLWithPath: client.socketPath).deletingLastPathComponent()
+            .appendingPathComponent("ImportedMedia").appendingPathComponent(digest)
+            .resolvingSymlinksInPath().standardizedFileURL
+        let file = url.resolvingSymlinksInPath().standardizedFileURL
+        let name = file.deletingPathExtension().lastPathComponent
+        guard file.deletingLastPathComponent().path == root.path,
+              url.standardizedFileURL.path == file.path,
+              name.count == 64, name.allSatisfy({ $0.isHexDigit }),
+              (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return }
+        _ = lock.withLock { localFiles.insert(url.absoluteString) }
+    }
+    func isImportedFile(_ url: URL) -> Bool {
+        url.isFileURL && lock.withLock { localFiles.contains(url.absoluteString) }
+    }
+    func importedImageData(_ url: URL) throws -> Data {
+        guard isImportedFile(url),
+              let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size > 0, size <= 30 * 1024 * 1024 else { throw BackendTransportError.invalidResponse }
+        return try Data(contentsOf: url)
+    }
     func contains(_ url: URL) -> Bool { lock.withLock { registered.contains(url.absoluteString) } }
-    func clear() { lock.withLock { registered.removeAll(); fallbacks.removeAll() } }
+    func clear() { lock.withLock { registered.removeAll(); fallbacks.removeAll(); localFiles.removeAll() } }
+    func clearNetworkCache() {
+        session.configuration.urlCache?.removeAllCachedResponses()
+    }
     func data(from url: URL) async throws -> Data {
         guard Self.accepts(url), contains(url) else { throw BackendTransportError.invalidResponse }
         do {
@@ -43,6 +74,18 @@ final class ZaloMediaLoader: @unchecked Sendable {
             return try await fetch(preview)
         }
     }
+    func downloadVideo(from url: URL) async throws -> URL {
+        guard Self.accepts(url), contains(url) else { throw BackendTransportError.invalidResponse }
+        let (temporary, response) = try await session.download(from: url)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let size = try? temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size > 0, size <= 1024 * 1024 * 1024 else { throw BackendTransportError.invalidResponse }
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zalo-video-" + UUID().uuidString).appendingPathExtension("mp4")
+        try FileManager.default.copyItem(at: temporary, to: destination)
+        return destination
+    }
     private func fetch(_ url: URL) async throws -> Data {
         let (data, response) = try await session.data(from: url)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
@@ -51,7 +94,16 @@ final class ZaloMediaLoader: @unchecked Sendable {
     }
 }
 
-private final class ZaloRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+private final class ZaloRedirectDelegate: NSObject, URLSessionDownloadDelegate, Sendable {
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {}
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        if totalBytesWritten > 1024 * 1024 * 1024 || totalBytesExpectedToWrite > 1024 * 1024 * 1024 {
+            downloadTask.cancel()
+        }
+    }
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest) async -> URLRequest? {

@@ -4,6 +4,40 @@ import Testing
 @testable import MessengerNative
 
 struct ZaloIntegrationTests {
+    @Test func decodesThreadCategoriesAndOptionalStrangerState() throws {
+        let known = try JSONDecoder().decode(ZaloThread.self, from: Data(#"""
+        {"id":"u-1","title":"A","avatarURL":"","snippet":"","updatedAt":1,"unread":false,"isGroup":false,"muted":false,"pinned":false,"categories":[{"id":"c1","name":"Work","color":"#1677FF","position":2}],"isStranger":true}
+        """#.utf8))
+        #expect(known.categories?.map(\.id) == ["c1"])
+        #expect(known.isStranger == true)
+        let unknown = try JSONDecoder().decode(ZaloThread.self, from: Data(#"{"id":"u-2","title":"B","avatarURL":"","snippet":"","updatedAt":1,"unread":false,"isGroup":false,"muted":false,"pinned":false}"#.utf8))
+        #expect(unknown.isStranger == nil)
+    }
+
+    @Test @MainActor func selectedCategoryFiltersUseAnyMatch() {
+        let store = ZaloStore()
+        let first = Conversation(id: "u-1", href: "", title: "A", snippet: "", timestampText: "")
+        let second = Conversation(id: "u-2", href: "", title: "B", snippet: "", timestampText: "")
+        store.threads = [first, second]
+        store.threadCategories = ["u-1": [ZaloCategory(id: "a", name: "A", color: "#EF4444", position: 0)],
+                                  "u-2": [ZaloCategory(id: "b", name: "B", color: "#1677FF", position: 1)]]
+        store.selectedZaloCategoryIDs = ["a", "b"]
+        #expect(store.filteredThreads.map(\.id) == ["u-1", "u-2"])
+        store.selectedZaloCategoryIDs = ["b"]
+        #expect(store.filteredThreads.map(\.id) == ["u-2"])
+    }
+
+    @Test func decodesZaloToolsContracts() throws {
+        let decoder = JSONDecoder()
+        let reminder = try decoder.decode(ZaloReminder.self, from: Data(#"{"id":"r1","title":"Meeting","startTime":123456}"#.utf8))
+        #expect(reminder.id == "r1")
+        let scheduled = try decoder.decode(ZaloScheduledMessage.self, from: Data(#"{"id":"s1","threadID":"u-1","body":"Hello","sendAt":123456,"state":"pending"}"#.utf8))
+        #expect(scheduled.threadID == "u-1")
+        let quick = try decoder.decode(ZaloQuickMessage.self, from: Data(#"{"id":1,"keyword":"hello","type":0,"message":{"title":"Hello"}}"#.utf8))
+        #expect(quick.message.title == "Hello")
+        let outbox = try decoder.decode(UncertainSend.self, from: Data(#"{"clientRequestID":"r","threadID":"u-1","body":"Hello","createdAt":123456}"#.utf8))
+        #expect(outbox.createdAt == 123456)
+    }
     @Test @MainActor func groupAvatarMembersSurviveMapping() throws {
         let data = Data("""
         {"id":"g-1","title":"Team","avatarURL":"","snippet":"Hi","updatedAt":1700000000000,

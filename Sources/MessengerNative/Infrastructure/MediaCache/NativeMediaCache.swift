@@ -99,7 +99,8 @@ public final class NativeMediaCache {
             return await task.value
         }
         guard let url = URL(string: urlString),
-              ["http", "https", "messengernative-media", "messengernative-giphy"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+              ["http", "https", "messengernative-media", "messengernative-giphy"].contains(url.scheme?.lowercased() ?? "") ||
+                ZaloMediaLoader.shared.isImportedFile(url) else { return nil }
         let rawKey = cacheKey(for: urlString, accountID: accountID, generation: generation, maxPixelSize: nil)
         let cachedRaw = rawDataCache.object(forKey: rawKey as NSString) as Data?
 
@@ -151,7 +152,8 @@ public final class NativeMediaCache {
             return await task.value
         }
         guard let url = URL(string: urlString),
-              ["http", "https", "messengernative-media", "messengernative-giphy"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+              ["http", "https", "messengernative-media", "messengernative-giphy"].contains(url.scheme?.lowercased() ?? "") ||
+                ZaloMediaLoader.shared.isImportedFile(url) else { return nil }
         let rawKey = cacheKey(for: urlString, accountID: accountID, generation: generation, maxPixelSize: nil)
         let cachedRaw = rawDataCache.object(forKey: rawKey as NSString) as Data?
 
@@ -236,7 +238,9 @@ public final class NativeMediaCache {
     }
 
     private nonisolated static func fetchData(from url: URL, accountID: String?, socketPath: String?) async throws -> Data? {
-        if ZaloMediaLoader.shared.contains(url) {
+        if ZaloMediaLoader.shared.isImportedFile(url) {
+            return try ZaloMediaLoader.shared.importedImageData(url)
+        } else if ZaloMediaLoader.shared.contains(url) {
             return try await ZaloMediaLoader.shared.data(from: url)
         } else if InstagramCDNLoader.isRegistered(url) {
             return try await InstagramCDNLoader.shared.data(from: url)

@@ -173,6 +173,14 @@ func persistTableWithRemap(ctx context.Context, db *sql.DB, batch *table.LSTable
 		}
 		_, _ = tx.ExecContext(ctx, `UPDATE OR IGNORE messages SET thread_id=? WHERE thread_id=?`, waStr, fbStr)
 		_, _ = tx.ExecContext(ctx, `UPDATE OR IGNORE thread_themes SET thread_id=? WHERE thread_id=?`, waStr, fbStr)
+		if schema.TxTableExists(ctx, tx, "thread_read_receipts") {
+			_, _ = tx.ExecContext(ctx, `INSERT INTO thread_read_receipts (thread_id, contact_id, read_at) SELECT ?, contact_id, read_at FROM thread_read_receipts WHERE thread_id=? ON CONFLICT(thread_id, contact_id) DO UPDATE SET read_at=MAX(thread_read_receipts.read_at, excluded.read_at)`, waStr, fbStr)
+			_, _ = tx.ExecContext(ctx, `DELETE FROM thread_read_receipts WHERE thread_id=?`, fbStr)
+		}
+		if schema.TxTableExists(ctx, tx, "thread_delivery_receipts") {
+			_, _ = tx.ExecContext(ctx, `INSERT INTO thread_delivery_receipts (thread_id, contact_id, delivered_at) SELECT ?, contact_id, delivered_at FROM thread_delivery_receipts WHERE thread_id=? ON CONFLICT(thread_id, contact_id) DO UPDATE SET delivered_at=MAX(thread_delivery_receipts.delivered_at, excluded.delivered_at)`, waStr, fbStr)
+			_, _ = tx.ExecContext(ctx, `DELETE FROM thread_delivery_receipts WHERE thread_id=?`, fbStr)
+		}
 		if _, err = tx.ExecContext(ctx, `DELETE FROM threads WHERE id=?`, fbStr); err != nil {
 			return err
 		}

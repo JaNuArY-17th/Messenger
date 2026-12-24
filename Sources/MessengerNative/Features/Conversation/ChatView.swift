@@ -13,7 +13,11 @@ struct ChatView: View {
     @State private var isDropTargeted = false
     @State private var mentionedProfile: ThreadParticipant?
     private var theme: ConversationTheme? {
-        store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader?.theme : nil
+        let nativeTheme = store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader?.theme : nil
+        if store.activeProviderID == .zalo, let palette = store.zaloSession?.zaloThemePalette {
+            return palette.conversationTheme(darkMode: colorScheme == .dark) ?? nativeTheme
+        }
+        return nativeTheme
     }
     private var accent: Color {
         theme?.color(theme?.controls) ?? theme?.color(theme?.outgoing) ?? store.accentTheme.color
@@ -25,6 +29,23 @@ struct ChatView: View {
             .overlay { dropOverlay }
             .animation(.easeInOut(duration: 0.16), value: isDropTargeted)
             .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                if store.activeProviderID == .zalo {
+                    let thread = store.selectedThreadID
+                    Task { @MainActor in
+                        var urls: [URL] = []
+                        for provider in providers {
+                            let url: URL? = await withCheckedContinuation { continuation in
+                                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                                    continuation.resume(returning: url)
+                                }
+                            }
+                            if let url { urls.append(url) }
+                        }
+                        guard store.activeProviderID == .zalo, store.selectedThreadID == thread else { return }
+                        store.zaloSession?.stageFiles(urls)
+                    }
+                    return true
+                }
                 for provider in providers {
                     _ = provider.loadObject(ofClass: URL.self) { url, _ in
                         guard let url else { return }
@@ -46,13 +67,23 @@ struct ChatView: View {
     private var mainColumn: some View {
         VStack(spacing: 0) {
             chatHeader
-            MessageListView(
-                store: store,
-                stabilizedMaxBubbleWidth: stabilizedMaxBubbleWidth,
-                isPanelAnimating: isPanelAnimating
-            )
-            ComposerView(store: store)
-                .zIndex(20)
+            VStack(spacing: 0) {
+                MessageListView(
+                    store: store,
+                    stabilizedMaxBubbleWidth: stabilizedMaxBubbleWidth,
+                    isPanelAnimating: isPanelAnimating
+                )
+                ComposerView(store: store)
+                    .zIndex(20)
+            }
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: ZaloChatContentBoundsKey.self,
+                        value: proxy.frame(in: .named(ZaloFloatingCallLayer.coordinateSpaceName))
+                    )
+                }
+            }
         }
         .background {
             Button("") {
@@ -92,7 +123,15 @@ struct ChatView: View {
     private var backgroundLayer: some View {
         ZStack {
             chatBackdrop
-            if let url = theme?.wallpaperURL { ConversationWallpaper(url: url) }
+            if store.activeProviderID == .zalo, let zalo = store.zaloSession, let url = zalo.zaloWallpaperFileURL {
+                ZaloWallpaperImage(url: url, dim: zalo.zaloWallpaperDim)
+            } else if store.activeProviderID == .zalo, let zalo = store.zaloSession,
+                      zalo.zaloWallpaper == "avatar", let url = store.activeThread?.avatarURL {
+                ZaloAvatarWallpaperImage(url: url, dim: zalo.zaloWallpaperDim)
+            } else if store.activeProviderID == .zalo, let value = store.zaloSession?.zaloWallpaper,
+                      value.hasPrefix("color:"), let color = ZaloWallpaperColor(rawValue: String(value.dropFirst(6))) {
+                color.color.overlay(Color.black.opacity(store.zaloSession?.zaloWallpaperDim ?? 0.15))
+            } else if let url = theme?.wallpaperURL { ConversationWallpaper(url: url) }
             else if let color = theme?.color(theme?.background) { color }
         }
     }
@@ -213,6 +252,13 @@ struct ChatView: View {
                 if store.activeProviderID == .messenger || store.activeProviderID == .instagram {
                     callButton(.audio)
                     callButton(.video)
+                } else if store.activeProviderID == .zalo, let id = store.selectedThreadID, id.hasPrefix("u-") || id.hasPrefix("g-") {
+                    ChatHeaderIconButton(icon: .phone, tint: accent, label: "Gọi thoại Zalo") {
+                        store.zaloSession?.zaloCalls.dial(threadID: id, title: store.activeThread?.title ?? "Zalo", avatar: store.activeThread?.avatarURL ?? "")
+                    }
+                    ChatHeaderIconButton(icon: .videoCamera, tint: accent, label: "Gọi video Zalo") {
+                        store.zaloSession?.zaloCalls.dial(threadID: id, title: store.activeThread?.title ?? "Zalo", avatar: store.activeThread?.avatarURL ?? "", video: true)
+                    }
                 }
                 ChatHeaderIconButton(icon: .infoCircle, tint: store.showThreadInfo ? .primary : accent,
                                      label: store.l10n.threadInfoHelp) {

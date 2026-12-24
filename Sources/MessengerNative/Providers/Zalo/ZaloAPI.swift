@@ -17,8 +17,14 @@ struct ZaloLogin: Decodable, Sendable {
     let name: String
     let avatarURL: String
     let image: String
+    let error: String?
 }
 struct ZaloThread: Decodable, Sendable {
+    let hiddenLocal: Bool?
+    let category: String?
+    let priority: Int?
+    let categories: [ZaloCategory]?
+    let isStranger: Bool?
     let members: [ConversationAvatarMember]?
     let memberCount: Int?
     let id: String
@@ -42,6 +48,12 @@ struct ZaloThread: Decodable, Sendable {
                      lastMessageOutgoing: lastMessageOutgoing ?? false, lastSenderName: lastSenderName)
     }
 }
+struct ZaloCategory: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var color: String
+    var position: Int
+}
 struct ZaloMessage: Decodable, Sendable {
     let id: String
     let senderID: String
@@ -53,6 +65,7 @@ struct ZaloMessage: Decodable, Sendable {
     let attachments: [MessageAttachment]
     let replyTo: ReplyPreview?
     let reactions: [ZaloReactionSummary]?
+    let readReceipts: [MessageReadReceipt]?
     let poll: PollContent?
     let mentions: [MessageMention]?
     func message(previous: Int64?) -> Message {
@@ -65,7 +78,8 @@ struct ZaloMessage: Decodable, Sendable {
         return Message(id: id, senderName: outgoing ? "You" : senderName, senderID: senderID, senderAvatarURL: avatar,
                        isOutgoing: outgoing, text: displayBody, timestampText: dates.time,
                        timestampMs: timestamp > 0 ? timestamp : nil, sectionTimestamp: dates.section,
-                       attachments: attachments, reactions: mappedReactions, replyTo: replyTo, poll: poll, mentions: mentions ?? [])
+                       attachments: attachments, reactions: mappedReactions, replyTo: replyTo,
+                       readReceipts: readReceipts ?? [], poll: poll, mentions: mentions ?? [])
     }
     static func ordered(_ rows: [Self]) -> [Message] {
         var previous: Int64?
@@ -97,6 +111,11 @@ struct ZaloAPI: Sendable {
     }
     func startQR() async throws {
         let _: BackendMutationResult = try await client.request("POST", path: "/v1/login/qr", body: Data("{}".utf8))
+    }
+    func startPasswordLogin(phone: String, password: String, iso: String) async throws {
+        struct Request: Encodable { let phone: String; let password: String; let iso: String }
+        let _: BackendMutationResult = try await client.request("POST", path: "/v1/login/password",
+            body: JSONEncoder().encode(Request(phone: phone, password: password, iso: iso)))
     }
     func status() async throws -> ZaloLogin { try await client.get("/v1/login/status") }
     func restore() async throws -> ZaloLogin {
@@ -135,7 +154,16 @@ struct ZaloAPI: Sendable {
         }
         let page: ZaloPage = try await client.get(path)
         for message in page.messages {
-            for attachment in message.attachments { ZaloMediaLoader.shared.register(attachment.url, fallback: attachment.previewURL, client: client) }
+            for attachment in message.attachments {
+                ZaloMediaLoader.shared.register(attachment.url, fallback: attachment.previewURL, client: client)
+                if attachment.kind == "sticker", let spriteURL = attachment.playableURL {
+                    ZaloMediaLoader.shared.register(spriteURL, client: client)
+                }
+                ZaloMediaLoader.shared.registerImportedFile(attachment.url, client: client)
+                if let preview = attachment.previewURL {
+                    ZaloMediaLoader.shared.registerImportedFile(preview, client: client)
+                }
+            }
         }
         return page
     }
@@ -258,17 +286,50 @@ struct ZaloAPI: Sendable {
         return try await client.request("POST", path: "/v1/zalo/backup/import",
             body: JSONEncoder().encode(Request(path: path, key: key)))
     }
+    func importLegacyHistory(path: String, account: String, pc: Bool = false, key: String = "") async throws -> ZaloBackupResult {
+        struct Request: Encodable { let path: String; let confirmAccount: String; let format: String; let key: String }
+        return try await client.request("POST", path: "/v1/zalo/backup/import-legacy",
+            body: JSONEncoder().encode(Request(path: path, confirmAccount: account, format: pc ? "zalo-pc" : "", key: key)))
+    }
+    func backupImportStatus(_ id: String? = nil) async throws -> ZaloBackupResult {
+        let suffix = id.map { "/" + client.encodedPathSegment($0) } ?? ""
+        return try await client.get("/v1/zalo/backup/import" + suffix)
+    }
+    func cancelBackupImport(_ id: String) async throws -> ZaloBackupResult {
+        try await client.request("POST", path: "/v1/zalo/backup/import/" + client.encodedPathSegment(id) + "/cancel", body: Data("{}".utf8))
+    }
     func stickerPacks() async throws -> [StickerPack] {
-        try await client.get("/v1/zalo/stickers/packs")
+        let packs: [StickerPack] = try await client.get("/v1/zalo/stickers/packs")
+        for pack in packs {
+            if let iconURL = pack.iconURL { registerStickerMediaURL(iconURL) }
+        }
+        return packs
     }
     func stickerPack(_ id: String) async throws -> [PackSticker] {
-        try await client.get("/v1/zalo/stickers/packs/" + client.encodedPathSegment(id))
+        let items: [PackSticker] = try await client.get("/v1/zalo/stickers/packs/" + client.encodedPathSegment(id))
+        for item in items { registerStickerMedia(item) }
+        return items
     }
     func recentStickers() async throws -> [StickerItem] {
-        try await client.get("/v1/zalo/stickers/recent")
+        let items: [StickerItem] = try await client.get("/v1/zalo/stickers/recent")
+        for item in items { registerStickerMedia(item) }
+        return items
     }
     func searchStickers(_ query: String) async throws -> StickerSearchResult {
-        try await client.get("/v1/zalo/stickers?q=" + client.encodedPathSegment(query))
+        let result: StickerSearchResult = try await client.get("/v1/zalo/stickers?q=" + client.encodedPathSegment(query))
+        for item in result.items { registerStickerMedia(item) }
+        return result
+    }
+    func registerStickerMediaURL(_ rawURL: String) {
+        ZaloMediaLoader.shared.register(rawURL, client: client)
+    }
+    func registerStickerMedia(_ item: PackSticker) {
+        registerStickerMediaURL(item.url)
+        if let spriteURL = item.spriteURL { registerStickerMediaURL(spriteURL) }
+    }
+    func registerStickerMedia(_ item: StickerItem) {
+        if let url = item.url { registerStickerMediaURL(url) }
+        if let spriteURL = item.spriteURL { registerStickerMediaURL(spriteURL) }
     }
     func sendSticker(thread: String, id: Int, cateID: Int, type: Int, url: String?, spriteURL: String?, totalFrames: Int?, frameDurationMs: Int?) async throws -> ZaloSend {
         struct Request: Encodable {
@@ -283,11 +344,46 @@ struct ZaloAPI: Sendable {
         return try await client.request("POST", path: "/v1/zalo/threads/" + client.encodedPathSegment(thread) + "/photos",
             body: JSONEncoder().encode(Request(filePath: filePath, caption: caption)))
     }
+    func sendAttachment(thread: String, filePath: String) async throws -> ZaloSend {
+        struct Request: Encodable { let filePath: String }
+        return try await client.request("POST", path: "/v1/zalo/threads/" + client.encodedPathSegment(thread) + "/files",
+            body: JSONEncoder().encode(Request(filePath: filePath)))
+    }
     func lookupPhone(_ phone: String) async throws -> ZaloPhoneLookupResult {
         try await client.get("/v1/zalo/lookup-phone?phone=" + client.encodedPathSegment(phone))
     }
     func friendRequests() async throws -> ZaloFriendRequestsResult {
         try await client.get("/v1/zalo/friend-requests")
+    }
+    func groupInvitations() async throws -> ZaloDirectoryResponse {
+        try await client.get("/v1/zalo/group-invitations")
+    }
+    func blockedContacts(page: Int) async throws -> ZaloDirectoryResponse {
+        try await client.get("/v1/zalo/blocklist?page=\(page)")
+    }
+    func joinGroupInvitation(_ id: String) async throws {
+        let _: BackendMutationResult = try await client.request("POST",
+            path: "/v1/zalo/group-invitations/" + client.encodedPathSegment(id) + "/join", body: nil)
+    }
+    func contacts() async throws -> [ZaloContactChoice] {
+        try await client.get("/v1/zalo/friends")
+    }
+    func sendContact(thread: String, contactID: String) async throws {
+        struct Request: Encodable { let contactID: String }
+        let _: BackendMutationResult = try await client.request("POST",
+            path: "/v1/zalo/threads/" + client.encodedPathSegment(thread) + "/contact",
+            body: JSONEncoder().encode(Request(contactID: contactID)))
+    }
+    func canModerate(thread: String) async throws -> Bool {
+        struct Response: Decodable, Sendable { let allowed: Bool }
+        let result: Response = try await client.get("/v1/zalo/threads/" + client.encodedPathSegment(thread) + "/moderation")
+        return result.allowed
+    }
+    func deleteForGroup(thread: String, messageID: String) async throws {
+        struct Request: Encodable { let messageID: String }
+        let _: BackendMutationResult = try await client.request("POST",
+            path: "/v1/zalo/threads/" + client.encodedPathSegment(thread) + "/moderation",
+            body: JSONEncoder().encode(Request(messageID: messageID)))
     }
     func friendAction(userID: String, action: String) async throws {
         let _: BackendMutationResult = try await client.request(
@@ -343,6 +439,26 @@ struct ZaloFriendRequestUser: Decodable, Identifiable, Sendable {
     let zaloName: String?
     let avatar: String?
     var id: String { userId ?? UUID().uuidString }
+    var title: String {
+        [displayName, zaloName, userId].compactMap { $0 }.first { !$0.isEmpty } ?? "Người dùng Zalo"
+    }
+}
+struct ZaloContactChoice: Decodable, Identifiable, Sendable {
+    let userID: String
+    let title: String
+    let avatarURL: String
+    let phoneNumber: String?
+    var id: String { userID }
+}
+struct ZaloDirectoryItem: Decodable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let avatar: String
+    var title: String { name.isEmpty ? id : name }
+}
+struct ZaloDirectoryResponse: Decodable, Sendable {
+    let items: [ZaloDirectoryItem]
+    let partial: Bool
 }
 struct ZaloFriendRequestsResult: Decodable, Sendable {
     let sent: [ZaloFriendRequestUser]?
@@ -357,14 +473,222 @@ struct ZaloGroupLinkResult: Decodable, Sendable {
 struct ZaloSearchHit: Decodable, Sendable {
     let threadID: String
     let messageID: String
+    let senderID: String?
     let senderName: String
+    let senderAvatarURL: String?
     let body: String
     let timestamp: Int64
+    let outgoing: Bool?
+}
+struct ZaloScheduledMessage: Decodable, Identifiable, Sendable {
+    let id: String
+    let threadID: String
+    let body: String
+    let sendAt: Int64
+    let state: String
+    let error: String?
+}
+struct ZaloReminder: Decodable, Identifiable, Sendable {
+    let id: String
+    let title: String
+    let startTime: Int64
+}
+struct ZaloSavedMessage: Decodable, Identifiable, Sendable {
+    let id: String
+    let body: String
+    let timestamp: Int64
+    let starred: Bool
+    let pinned: Bool
+}
+struct ZaloThreadPreferences: Decodable, Sendable {
+    let category: String
+    let priority: Int
+    let wallpaper: String
+    let hiddenLocal: Bool
+    let draft: String
+}
+struct ZaloQuickMessage: Decodable, Identifiable, Sendable {
+    struct Content: Decodable, Sendable { let title: String; let params: String? }
+    struct Media: Decodable, Sendable {
+        struct Item: Decodable, Sendable { let type: Int }
+        let items: [Item]
+    }
+    let id: Int
+    let keyword: String
+    let type: Int
+    let message: Content
+    let media: Media?
+}
+
+struct ZaloLocalQuickReply: Codable, Identifiable, Sendable {
+    var id: String
+    var shortcut: String
+    var text: String
+}
+
+struct ZaloLocalReminder: Codable, Identifiable, Sendable {
+    var id: String
+    var threadID: String
+    var title: String
+    var remindAt: Int64
+    var completed: Bool
+}
+
+extension ZaloAPI {
+    func categories() async throws -> [ZaloCategory] {
+        try await client.get("/v1/zalo/categories")
+    }
+    func saveCategory(_ category: ZaloCategory) async throws -> ZaloCategory {
+        let method = category.id.isEmpty ? "POST" : "PUT"
+        let path = category.id.isEmpty ? "/v1/zalo/categories" : "/v1/zalo/categories/" + client.encodedPathSegment(category.id)
+        return try await client.request(method, path: path, body: JSONEncoder().encode(category))
+    }
+    func deleteCategory(_ id: String) async throws {
+        struct Result: Decodable { let state: String }
+        let _: Result = try await client.request("DELETE", path: "/v1/zalo/categories/" + client.encodedPathSegment(id), body: nil)
+    }
+    func threadCategories(_ thread: String) async throws -> [ZaloCategory] {
+        try await client.get("/v1/zalo/threads/" + client.encodedPathSegment(thread) + "/categories")
+    }
+    func setThreadCategories(_ thread: String, categoryIDs: [String]) async throws {
+        struct Request: Encodable { let categoryIDs: [String] }
+        // The backend returns the updated category list after a successful mutation.
+        let _: [ZaloCategory] = try await client.request("PUT", path: "/v1/zalo/threads/" + client.encodedPathSegment(thread) + "/categories",
+            body: JSONEncoder().encode(Request(categoryIDs: categoryIDs)))
+    }
+    func allLocalReminders() async throws -> [ZaloLocalReminder] {
+        try await client.get("/v1/zalo/local-reminders")
+    }
+    func localReminders(thread: String) async throws -> [ZaloLocalReminder] {
+        try await client.get("/v1/zalo/threads/" + client.encodedPathSegment(thread) + "/local-reminders")
+    }
+    func saveLocalReminder(_ item: ZaloLocalReminder) async throws -> ZaloLocalReminder {
+        try await client.request("PUT", path: "/v1/zalo/local-reminders", body: JSONEncoder().encode(item))
+    }
+    func deleteLocalReminder(thread: String, id: String) async throws {
+        struct Result: Decodable, Sendable { let state: String }
+        let _: Result = try await client.request("DELETE", path: "/v1/zalo/threads/" + client.encodedPathSegment(thread) +
+            "/local-reminders/" + client.encodedPathSegment(id), body: nil)
+    }
+    func localQuickReplies() async throws -> [ZaloLocalQuickReply] {
+        try await client.get("/v1/zalo/quick-replies")
+    }
+    func saveLocalQuickReply(_ reply: ZaloLocalQuickReply) async throws -> ZaloLocalQuickReply {
+        try await client.request("PUT", path: "/v1/zalo/quick-replies", body: JSONEncoder().encode(reply))
+    }
+    func deleteLocalQuickReply(_ id: String) async throws {
+        struct Result: Decodable, Sendable { let state: String }
+        let _: Result = try await client.request("DELETE", path: "/v1/zalo/quick-replies/" + client.encodedPathSegment(id), body: nil)
+    }
+}
+
+extension ZaloAPI {
+    func sqliteBackup(to url: URL, importing: Bool) async throws {
+        struct Request: Encodable { let path: String }
+        struct Response: Decodable, Sendable { let state: String }
+        let _: Response = try await client.request(importing ? "PUT" : "POST", path: "/v1/zalo/data/sqlite-backup",
+            body: JSONEncoder().encode(Request(path: url.path)))
+    }
+    func savedMessages(threadID: String) async throws -> [ZaloSavedMessage] {
+        try await client.get("/v1/zalo/threads/" + client.encodedPathSegment(threadID) + "/saved")
+    }
+    func setMessageFlag(threadID: String, messageID: String, starred: Bool? = nil, pinned: Bool? = nil) async throws {
+        struct Request: Encodable { let messageID: String; let starred: Bool?; let localPinned: Bool? }
+        struct Response: Decodable, Sendable {}
+        let _: Response = try await client.request("POST", path: "/v1/zalo/threads/" + client.encodedPathSegment(threadID) + "/flags/message",
+            body: JSONEncoder().encode(Request(messageID: messageID, starred: starred, localPinned: pinned)))
+    }
+    func setWallpaper(_ id: String, value: String) async throws {
+        struct Request: Encodable { let wallpaper: String }
+        let _: BackendMutationResult = try await client.request("PUT", path: "/v1/zalo/threads/" + client.encodedPathSegment(id) + "/prefs",
+            body: JSONEncoder().encode(Request(wallpaper: value)))
+    }
+    func setHiddenLocally(_ id: String, hidden: Bool) async throws {
+        struct Request: Encodable { let hiddenLocal: Bool }
+        let _: BackendMutationResult = try await client.request("PUT", path: "/v1/zalo/threads/" + client.encodedPathSegment(id) + "/prefs",
+            body: JSONEncoder().encode(Request(hiddenLocal: hidden)))
+    }
+    struct StorageStats: Decodable, Sendable {
+        let messages: Int
+        let threads: Int
+        let reactions: Int
+        let importedMediaBytes: Int64?
+        let importedMediaFiles: Int?
+    }
+    func storageStats() async throws -> StorageStats { try await client.get("/v1/zalo/data/storage") }
+    func exportHistory(to url: URL) async throws {
+        struct Request: Encodable { let path: String }
+        let _: BackendMutationResult = try await client.request("POST", path: "/v1/zalo/data/export",
+            body: JSONEncoder().encode(Request(path: url.path)))
+    }
+    func requestTwoFactor(enabled: Bool, otp: String? = nil) async throws {
+        struct Request: Encodable { let enable: Bool; let submitOTP: Bool; let otp: String? }
+        let _: BackendMutationResult = try await client.request("POST", path: "/v1/zalo/settings/2fa",
+            body: JSONEncoder().encode(Request(enable: enabled, submitOTP: otp != nil, otp: otp)))
+    }
+    func privacySettings() async throws -> [String: Int] {
+        try await client.get("/v1/zalo/settings")
+    }
+    func updatePrivacySetting(_ key: String, value: Int) async throws -> [String: Int] {
+        struct Request: Encodable { let type: String; let value: Int }
+        return try await client.request("PUT", path: "/v1/zalo/settings",
+            body: JSONEncoder().encode(Request(type: key, value: value)))
+    }
+    func threadPreferences(_ id: String) async throws -> ZaloThreadPreferences {
+        try await client.get("/v1/zalo/threads/" + client.encodedPathSegment(id) + "/prefs")
+    }
+    func updateThreadCategory(_ id: String, category: String, priority: Int) async throws {
+        struct Request: Encodable { let category: String; let priority: Int }
+        let _: BackendMutationResult = try await client.request("PUT", path: "/v1/zalo/threads/" + client.encodedPathSegment(id) + "/prefs",
+            body: JSONEncoder().encode(Request(category: category, priority: priority)))
+    }
+    func reminders(threadID: String) async throws -> [ZaloReminder] {
+        try await client.get("/v1/zalo/threads/" + client.encodedPathSegment(threadID) + "/reminders")
+    }
+    func createReminder(threadID: String, title: String, date: Date) async throws {
+        struct Request: Encodable { let title: String; let emoji: String; let startTime: Int64 }
+        struct Response: Decodable, Sendable {}
+        let _: Response = try await client.request("POST", path: "/v1/zalo/threads/" + client.encodedPathSegment(threadID) + "/reminders",
+            body: JSONEncoder().encode(Request(title: title, emoji: "📅", startTime: Int64(date.timeIntervalSince1970 * 1000))))
+    }
+    func removeReminder(threadID: String, id: String) async throws {
+        let _: BackendMutationResult = try await client.request("DELETE", path: "/v1/zalo/threads/" + client.encodedPathSegment(threadID) + "/reminders/" + client.encodedPathSegment(id), body: nil)
+    }
+    func quickMessages() async throws -> [ZaloQuickMessage] {
+        struct Response: Decodable, Sendable { let items: [ZaloQuickMessage] }
+        let response: Response = try await client.get("/v1/zalo/quick-messages")
+        return response.items
+    }
+
+    func sendQuickMedia(thread: String, id: Int) async throws -> (sent: Int, failed: Int) {
+        struct Request: Encodable { let id: Int }
+        struct Response: Decodable, Sendable { let sent: Int; let failed: Int }
+        let response: Response = try await client.request("POST",
+            path: "/v1/zalo/threads/" + client.encodedPathSegment(thread) + "/quick-media",
+            body: JSONEncoder().encode(Request(id: id)))
+        return (response.sent, response.failed)
+    }
+    func scheduledMessages() async throws -> [ZaloScheduledMessage] {
+        try await client.get("/v1/zalo/scheduled")
+    }
+    func scheduleMessage(threadID: String, body: String, date: Date) async throws -> ZaloScheduledMessage {
+        struct Request: Encodable { let threadID: String; let body: String; let sendAt: Int64 }
+        return try await client.request("POST", path: "/v1/zalo/scheduled",
+            body: JSONEncoder().encode(Request(threadID: threadID, body: body, sendAt: Int64(date.timeIntervalSince1970 * 1000))))
+    }
+    func cancelScheduledMessage(_ id: String) async throws {
+        let _: BackendMutationResult = try await client.request("DELETE", path: "/v1/zalo/scheduled/" + client.encodedPathSegment(id), body: nil)
+    }
 }
 struct ZaloBackupResult: Decodable, Sendable {
+    let id: String
     let state: String
     let imported: Int
     let skipped: Int
+    let mediaLinked: Int?
+    let bytes: Int64?
+    let total: Int64?
+    let message: String?
 }
 
 struct ZaloPhoneSyncStatus: Decodable, Sendable {

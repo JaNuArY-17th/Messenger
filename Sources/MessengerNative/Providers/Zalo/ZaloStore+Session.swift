@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import LocalAuthentication
 
 extension ZaloStore {
     var api: ZaloAPI? {
@@ -7,6 +8,7 @@ extension ZaloStore {
         return ZaloAPI(path: path, account: account)
     }
     func start() async {
+        if accountSlots.isEmpty { restoreAccountSlots() }
         do {
             try await process.start()
             guard let api else { throw BackendAPIError.notReady }
@@ -52,34 +54,98 @@ extension ZaloStore {
     }
     func activate(_ login: ZaloLogin) async {
         account = login.userID
+        recordAccountSlot(name: login.name, avatarURL: login.avatarURL)
         if let api { ZaloMediaLoader.shared.register(login.avatarURL, client: api.client) }
         profile = MessagingProfile(name: login.name, avatarURL: login.avatarURL.isEmpty ? nil : login.avatarURL)
         authState = .ready
         recoveryState = .syncing
         generation = UUID()
+        await refreshCategories()
         await refreshInbox()
         await refreshOutbox()
         startEvents()
+        startAccountMonitoring()
+        Task { await rescheduleLocalReminders() }
+        if let api { zaloCalls.startListening(api: api, account: login.userID) }
     }
     @discardableResult
-    func refreshInbox() async -> Bool {
+    func refreshInbox(notify: Bool = false) async -> Bool {
         guard let api, let account else { return false }
         do {
             let rows = try await api.inbox()
             guard self.account == account else { return false }
             let fresh = rows.map(\.conversation)
+            let previousVisible = visibleZaloThreads
+            threadCategories = Dictionary(uniqueKeysWithValues: rows.compactMap {
+                guard hiddenThreadsUnlocked || $0.hiddenLocal != true else { return nil }
+                let assigned = $0.categories ?? []
+                return assigned.isEmpty ? nil : ($0.id, assigned)
+            })
+            strangerFilterAvailable = rows.contains { !$0.isGroup && $0.isStranger != nil }
+            strangerThreadIDs = Set(rows.filter { $0.isStranger == true }.map(\.id))
+            let priorities = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.priority ?? 0) })
+            let pinned = Set(rows.filter(\.pinned).map(\.id))
+            visibleZaloThreads = rows.filter { $0.hiddenLocal != true }.map(\.conversation)
+            hiddenZaloThreads = rows.filter { $0.hiddenLocal == true }.map(\.conversation)
+            visibleZaloThreads.sort {
+                if pinned.contains($0.id) != pinned.contains($1.id) { return pinned.contains($0.id) }
+                let a = priorities[$0.id] ?? 0, b = priorities[$1.id] ?? 0
+                if a != b { return a > b }
+                return ($0.lastActivityTimestampMs ?? 0) > ($1.lastActivityTimestampMs ?? 0)
+            }
             let unsent = threads.filter { draft in
                 draftThreads.contains(draft.id) && !fresh.contains(where: { $0.id == draft.id })
             }
-            threads = fresh + unsent
+            threads = visibleZaloThreads + (hiddenThreadsUnlocked ? hiddenZaloThreads : []) + unsent
             groupIDs = Set(rows.filter(\.isGroup).map(\.id))
             pinnedThreadIDs = rows.filter(\.pinned).map(\.id)
-            unreadTotalCount = rows.filter(\.unread).count
+            unreadTotalCount = threads.filter(\.isUnread).count
+            if notify {
+                for thread in ZaloNotificationCandidates.newMessages(previous: previousVisible, current: visibleZaloThreads) {
+                    NotificationManager.shared.notifyZaloMessage(thread, account: account)
+                }
+            }
             return true
         } catch {
             if self.account == account { recoveryState = .offline }
             return false
         }
+    }
+
+    func unlockHiddenThreads() async {
+        let context = LAContext()
+        do {
+            let allowed = try await context.evaluatePolicy(.deviceOwnerAuthentication,
+                localizedReason: "Mở hội thoại Zalo đã ẩn")
+            guard allowed else { return }
+            hiddenThreadsUnlocked = true
+            await refreshInbox()
+        } catch { /* Authentication cancelled or unavailable. */ }
+    }
+
+    func lockHiddenThreads() {
+        guard hiddenThreadsUnlocked else { return }
+        hiddenThreadsUnlocked = false
+        let hiddenIDs = Set(hiddenZaloThreads.map(\.id))
+        if let selectedThreadID, hiddenIDs.contains(selectedThreadID) {
+            self.selectedThreadID = nil
+            currentDraft = ""
+            replyingToMessage = nil
+        }
+        threads.removeAll { hiddenIDs.contains($0.id) }
+        for id in hiddenIDs { threadCategories.removeValue(forKey: id) }
+        selectedZaloCategoryIDs = []
+        strangerFilterEnabled = false
+        for id in hiddenIDs { messageCache.removeValue(forKey: id) }
+    }
+
+    func setThreadHidden(_ id: String, hidden: Bool) async {
+        guard let api else { return }
+        do {
+            try await api.setHiddenLocally(id, hidden: hidden)
+            if hidden && selectedThreadID == id { selectedThreadID = nil }
+            await refreshInbox()
+        } catch { threadActionErrorMessage = error.localizedDescription }
     }
     func refreshOutbox() async {
         guard let api, let account, let items = try? await api.outbox(), self.account == account else { return }
@@ -109,7 +175,7 @@ extension ZaloStore {
                     self.historyConnectionStatus = status.state == "online" ? "connected" : "disconnected"
                 } else { self.recoveryState = .offline; self.historyConnectionStatus = "disconnected" }
                 if let revision = try? await api.revision(), revision != last {
-                    let inboxOK = await self.refreshInbox()
+                    let inboxOK = await self.refreshInbox(notify: true)
                     await self.refreshOutbox()
                     if let id = self.selectedThreadID { await self.loadMessages(id, refresh: true) }
                     if inboxOK { last = revision }
@@ -119,10 +185,25 @@ extension ZaloStore {
         }
     }
     func selectThread(_ thread: Conversation) {
+        zaloWallpaper = nil
+        moderationThreadID = nil
+        zaloWallpaperDim = UserDefaults.standard.object(forKey: wallpaperDimKey(thread.id)) as? Double ?? 0.15
+        if let api {
+            Task {
+                let prefs = try? await api.threadPreferences(thread.id)
+                if selectedThreadID == thread.id { zaloWallpaper = prefs?.wallpaper }
+            }
+        }
         if let previous = selectedThreadID { drafts[previous] = currentDraft }
         olderHistoryRequestID = nil
         isLoadingOlderMessages = false
         selectedThreadID = thread.id
+        if (groupIDs.contains(thread.id) || thread.id.hasPrefix("g-")), let api {
+            Task {
+                let allowed = (try? await api.canModerate(thread: thread.id)) == true
+                if selectedThreadID == thread.id { moderationThreadID = allowed ? thread.id : nil }
+            }
+        }
         currentDraft = drafts[thread.id] ?? ""
         pendingDraftMentions = []
         replyingToMessage = nil
@@ -141,6 +222,32 @@ extension ZaloStore {
             threadLoadState = .loading(threadID: thread.id)
             Task { await loadMessages(thread.id) }
         }
+    }
+
+    private func wallpaperDimKey(_ threadID: String) -> String {
+        "zalo.wallpaper.dim.\(selectedAccountSlot).\(threadID)"
+    }
+
+    func setWallpaperDim(_ value: Double, threadID: String) {
+        let dim = min(0.8, max(0, value))
+        UserDefaults.standard.set(dim, forKey: wallpaperDimKey(threadID))
+        if selectedThreadID == threadID { zaloWallpaperDim = dim }
+    }
+
+    func updateWallpaper(threadID: String, color: String? = nil, image: URL? = nil, avatar: Bool = false) async {
+        guard let api else { return }
+        do {
+            var value = avatar ? "avatar" : (color.map { "color:" + $0 } ?? "")
+            if let image {
+                let folder = try accountDirectory(selectedAccountSlot).appendingPathComponent("Wallpapers", isDirectory: true)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let target = folder.appendingPathComponent(UUID().uuidString).appendingPathExtension(image.pathExtension)
+                try FileManager.default.copyItem(at: image, to: target)
+                value = target.absoluteString
+            }
+            try await api.setWallpaper(threadID, value: value)
+            if selectedThreadID == threadID { zaloWallpaper = value }
+        } catch { threadActionErrorMessage = error.localizedDescription }
     }
 
     func loadZaloThreadParticipants(threadID: String) {
@@ -187,10 +294,12 @@ extension ZaloStore {
                 let old = list[i]
                 list[i] = Message(
                     id: old.id, senderName: resolvedName, senderID: old.senderID,
+                    senderAvatarURL: old.senderAvatarURL,
                     isOutgoing: old.isOutgoing, text: old.text, timestampText: old.timestampText,
                     timestampMs: old.timestampMs, sectionTimestamp: old.sectionTimestamp,
                     attachments: old.attachments, reactions: old.reactions,
                     replyTo: old.replyTo, deliveryStatus: old.deliveryStatus,
+                    seenByAvatars: old.seenByAvatars, readReceipts: old.readReceipts,
                     isOptimistic: old.isOptimistic, poll: old.poll, mentions: old.mentions
                 )
                 changed = true
@@ -257,6 +366,15 @@ extension ZaloStore {
             }
             setZaloMessages(enriched, for: id)
             if selectedThreadID == id {
+                isOtherTyping = !(page.typing ?? []).isEmpty
+                typingExpiryTask?.cancel()
+                if isOtherTyping {
+                    typingExpiryTask = Task { [weak self] in
+                        do { try await Task.sleep(for: .seconds(6)) } catch { return }
+                        guard let self, self.selectedThreadID == id else { return }
+                        self.isOtherTyping = false
+                    }
+                }
                 historyLoadNeedsRetry = false
                 let remoteMore = page.hasMoreRemote ?? !historyExhausted.contains(id)
                 historyHasMoreBefore = page.hasMore || (messageCache[id]?.count ?? 0) > fresh.count || remoteMore
@@ -338,6 +456,95 @@ extension ZaloStore {
     func loadOlderMessages() {
         if let id = selectedThreadID { Task { _ = await loadOlderPage(for: id) } }
     }
+    func searchMessagesInThread(threadID: String, query: String) async -> [InThreadMessageMatch] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, let api else { return [] }
+        var avatarBySender: [String: String] = [:]
+        var nameBySender: [String: String] = [:]
+        var selfAvatarURL: String?
+        if selectedThreadID == threadID {
+            for member in threadParticipants {
+                if !member.avatarURL.isEmpty {
+                    avatarBySender[member.contactID] = member.avatarURL
+                    if member.isSelf { selfAvatarURL = member.avatarURL }
+                }
+                if !member.displayName.isEmpty { nameBySender[member.contactID] = member.displayName }
+            }
+        }
+        for msg in messageCache[threadID] ?? [] {
+            guard let sid = msg.senderID, !sid.isEmpty else { continue }
+            if let url = msg.senderAvatarURL, !url.isEmpty, avatarBySender[sid] == nil {
+                avatarBySender[sid] = url
+            }
+            if !msg.senderName.isEmpty, msg.senderName != sid, !msg.senderName.allSatisfy(\.isNumber), nameBySender[sid] == nil {
+                nameBySender[sid] = msg.senderName
+            }
+        }
+        let directThreadAvatar = threadID.hasPrefix("u-") ? threads.first(where: { $0.id == threadID })?.avatarURL : nil
+
+        if let hits = try? await api.searchHistory(q, threadID: threadID), !hits.isEmpty {
+            return hits.map { hit in
+                let sid = hit.senderID ?? ""
+                let isOutgoing = hit.outgoing ?? false
+                let resolvedName: String = {
+                    if !sid.isEmpty, let mapped = nameBySender[sid],
+                       hit.senderName.isEmpty || hit.senderName == sid || hit.senderName.allSatisfy(\.isNumber) {
+                        return mapped
+                    }
+                    return hit.senderName
+                }()
+                let resolvedAvatar: String? = {
+                    if let url = hit.senderAvatarURL, !url.isEmpty { return url }
+                    if !sid.isEmpty, let url = avatarBySender[sid] { return url }
+                    if isOutgoing { return selfAvatarURL }
+                    return directThreadAvatar
+                }()
+                return InThreadMessageMatch(
+                    id: hit.messageID,
+                    threadID: hit.threadID,
+                    senderID: sid,
+                    senderName: resolvedName,
+                    senderAvatarURL: resolvedAvatar,
+                    body: hit.body,
+                    timestamp: hit.timestamp,
+                    outgoing: isOutgoing
+                )
+            }
+        }
+        return (messageCache[threadID] ?? []).reversed()
+            .filter { $0.text.localizedStandardContains(q) }
+            .map { msg in
+                let sid = msg.senderID ?? ""
+                let resolvedAvatar = msg.senderAvatarURL ?? (!sid.isEmpty ? avatarBySender[sid] : nil) ?? (msg.isOutgoing ? selfAvatarURL : directThreadAvatar)
+                return InThreadMessageMatch(
+                    id: msg.id,
+                    threadID: threadID,
+                    senderID: sid,
+                    senderName: msg.senderName,
+                    senderAvatarURL: resolvedAvatar,
+                    body: msg.text,
+                    timestamp: msg.timestampMs ?? 0,
+                    outgoing: msg.isOutgoing
+                )
+            }
+    }
+
+    func loadMessagesAround(threadID: String, messageID: String, timestampMs: Int64) async -> Bool {
+        guard selectedThreadID == threadID else { return false }
+        if messageCache[threadID]?.contains(where: { $0.id == messageID }) == true { return true }
+        guard let api, timestampMs > 0, timestampMs < Int64.max else { return false }
+        do {
+            let page = try await api.messages(threadID, before: timestampMs + 1, beforeID: "~")
+            guard selectedThreadID == threadID, !Task.isCancelled else { return false }
+            let older = ZaloMessage.ordered(page.messages)
+            guard older.contains(where: { $0.id == messageID }) else { return false }
+            let existing = messageCache[threadID] ?? []
+            let ids = Set(older.map(\.id))
+            setZaloMessages(older + existing.filter { !ids.contains($0.id) && ($0.timestampMs ?? 0) > (older.last?.timestampMs ?? 0) }, for: threadID)
+            return true
+        } catch { return false }
+    }
+
     func retryActiveThreadLoad() {
         if let id = selectedThreadID { Task { await loadMessages(id) } }
     }
@@ -362,12 +569,18 @@ extension ZaloStore {
     }
     func sendCurrentDraft() {
         guard let id = selectedThreadID, let api, !hasUncertainSend(threadID: id) else { return }
+        if !(pendingFilesByThread[id] ?? []).isEmpty {
+            sendQueuedFilesDraft()
+            return
+        }
         let body = currentDraft
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         let imagesToSend = pastedImagesByThread[id] ?? []
+        guard imagesToSend.allSatisfy({ $0.state == .ready }), !isSendingFile, sendingPastedThreadID == nil else { return }
         guard !trimmed.isEmpty || !imagesToSend.isEmpty else { return }
         let mentionsToSend = pendingDraftMentions
         let replyID = replyingToMessage?.id
+        let replyMessageSnapshot = replyingToMessage
         let current = generation
         currentDraft = ""; pendingDraftMentions = []; drafts[id] = nil; replyingToMessage = nil
         if !imagesToSend.isEmpty {
@@ -376,6 +589,7 @@ extension ZaloStore {
             Task {
                 defer { if generation == current && sendingPastedThreadID == id { sendingPastedThreadID = nil } }
                 var sentCount = 0
+                var uncertainImage: UUID?
                 do {
                     for (index, img) in imagesToSend.enumerated() {
                         let ext = (img.filename as NSString).pathExtension.isEmpty ? "png" : (img.filename as NSString).pathExtension
@@ -383,7 +597,11 @@ extension ZaloStore {
                         try img.data.write(to: stagedURL)
                         defer { try? FileManager.default.removeItem(at: stagedURL) }
                         let caption = (index == 0 && !trimmed.isEmpty) ? body : ""
-                        _ = try await api.sendPhoto(thread: id, filePath: stagedURL.path, caption: caption)
+                        do { _ = try await api.sendPhoto(thread: id, filePath: stagedURL.path, caption: caption) }
+                        catch {
+                            if !Self.isDefiniteFileFailure(error) { uncertainImage = img.id }
+                            throw error
+                        }
                         sentCount += 1
                     }
                     guard generation == current else { return }
@@ -393,19 +611,27 @@ extension ZaloStore {
                     outgoingSendThreadID = id; outgoingSendRevision += 1
                 } catch {
                     guard generation == current else { return }
-                    let remaining = Array(imagesToSend.dropFirst(sentCount))
+                    var remaining = Array(imagesToSend.dropFirst(sentCount))
+                    if let uncertainImage, let index = remaining.firstIndex(where: { $0.id == uncertainImage }) {
+                        remaining[index].state = .uncertain
+                    }
                     if !remaining.isEmpty {
                         pastedImagesByThread[id] = remaining + (pastedImagesByThread[id] ?? [])
                     }
-                    if sentCount == 0 && !trimmed.isEmpty && currentDraft.isEmpty {
-                        currentDraft = body
+                    if sentCount == 0 && uncertainImage == nil && !trimmed.isEmpty {
+                        if selectedThreadID == id && currentDraft.isEmpty {
+                            currentDraft = body
+                            replyingToMessage = replyMessageSnapshot
+                            pendingDraftMentions = mentionsToSend
+                        } else {
+                            drafts[id] = body
+                        }
                     }
                     fileSendErrorMessage = error.localizedDescription
                 }
             }
             return
         }
-        let replyMessageSnapshot = replyingToMessage
         Task {
             do {
                 let result = try await api.send(body, thread: id, requestID: UUID().uuidString, replyTo: replyID, mentions: mentionsToSend)
@@ -421,6 +647,7 @@ extension ZaloStore {
                     if selectedThreadID == id, currentDraft.isEmpty {
                         currentDraft = body
                         replyingToMessage = replyMessageSnapshot
+                        pendingDraftMentions = mentionsToSend
                     } else {
                         drafts[id] = body
                     }
@@ -482,11 +709,21 @@ extension ZaloStore {
         }
     }
     func stop() {
+        cancelAccountMonitoring()
+        clearPendingFiles()
+        zaloCalls.stop()
         generation = UUID(); eventTask?.cancel(); searchTask?.cancel(); remoteSearchTask?.cancel(); process.stop()
     }
     func signOut() {
+        if let account { NotificationManager.shared.removeZaloReminders(account: account) }
+        cancelAccountMonitoring()
+        inactiveUnreadCounts = [:]
+        zaloCalls.stop()
+        clearPendingFiles()
         let oldAPI = api
         generation = UUID(); eventTask?.cancel(); searchTask?.cancel(); remoteSearchTask?.cancel()
+        typingExpiryTask?.cancel()
+        hiddenThreadsUnlocked = false; hiddenZaloThreads = []; visibleZaloThreads = []
         ZaloMediaLoader.shared.clear()
         phoneSyncStatus = nil; phoneSyncError = nil; phoneSyncBusy = false
         account = nil; profile = nil; draftThreads = []; threads = []; messageCache = [:]; groupIDs = []
@@ -582,7 +819,8 @@ extension ZaloStore {
             previewImageURL = attachment.url
             return
         }
-        if let local = URL(string: attachment.url), local.isFileURL, FileManager.default.fileExists(atPath: local.path) {
+        if let local = URL(string: attachment.url), ZaloMediaLoader.shared.isImportedFile(local),
+           FileManager.default.fileExists(atPath: local.path) {
             ZaloQuickLookController.shared.show(local)
             return
         }

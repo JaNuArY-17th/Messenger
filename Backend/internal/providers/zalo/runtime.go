@@ -29,33 +29,39 @@ func (Runtime) ID() provider.ID                     { return provider.Zalo }
 func (Runtime) Capabilities() []provider.Capability { return nil }
 
 type state struct {
-	connection     string
-	authMu         sync.Mutex
-	preloadWake    chan struct{}
-	cloudWake      chan struct{}
-	diagnostics    syncDiagnostics
-	attempt        int64
-	mu             sync.RWMutex
-	db             *sql.DB
-	ctx            context.Context
-	client         zcago.API
-	listener       listener.Listener
-	cancel         context.CancelFunc
-	qrCancel       context.CancelFunc
-	qrImage        string
-	qrState        string
-	account        string
-	name           string
-	avatar         string
-	revision       atomic.Int64
-	listenerErrors atomic.Int64
-	history        *historySync
-	phone          *phoneSync
-	phoneResult    phoneStatus
-	syncStatus     string
-	mobileTempKey  string
-	hydrated       sync.Map
-	typing         map[string]map[string]time.Time
+	importMu        sync.Mutex
+	backupJobMu     sync.Mutex
+	backupJob       *backupImportJob
+	importMediaRoot string
+	monitorOnly     bool
+	connection      string
+	authMu          sync.Mutex
+	preloadWake     chan struct{}
+	cloudWake       chan struct{}
+	diagnostics     syncDiagnostics
+	attempt         int64
+	mu              sync.RWMutex
+	db              *sql.DB
+	ctx             context.Context
+	client          zcago.API
+	listener        listener.Listener
+	cancel          context.CancelFunc
+	qrCancel        context.CancelFunc
+	qrImage         string
+	qrState         string
+	authFailure     string
+	account         string
+	name            string
+	avatar          string
+	revision        atomic.Int64
+	listenerErrors  atomic.Int64
+	history         *historySync
+	phone           *phoneSync
+	phoneResult     phoneStatus
+	syncStatus      string
+	mobileTempKey   string
+	hydrated        sync.Map
+	typing          map[string]map[string]time.Time
 }
 
 func (Runtime) Run(cfg provider.Config) {
@@ -112,7 +118,7 @@ func (Runtime) Run(cfg provider.Config) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	s := &state{db: db, ctx: ctx, qrState: "idle"}
+	s := &state{db: db, ctx: ctx, qrState: "idle", importMediaRoot: filepath.Join(dir, "ImportedMedia"), monitorOnly: os.Getenv("MESSENGER_ZALO_MONITOR") == "1"}
 	mux := http.NewServeMux()
 	s.routes(mux)
 	scoped := httpapi.AccountScope(mux, s.activeAccount, publicRequest)
@@ -158,6 +164,7 @@ func (s *state) disconnect() {
 	s.connection = ""
 	s.qrImage = ""
 	s.qrState = "idle"
+	s.authFailure = ""
 	s.mu.Unlock()
 	if phone != nil {
 		phone.cancel()
@@ -178,7 +185,7 @@ func publicRequest(r *http.Request) bool {
 		return r.URL.Path == "/v1/health" || r.URL.Path == "/v1/login/status"
 	case http.MethodPost:
 		switch r.URL.Path {
-		case "/v1/login/qr", "/v1/login/cancel", "/v1/login/restore", "/v1/logout":
+		case "/v1/login/qr", "/v1/login/password", "/v1/login/cancel", "/v1/login/restore", "/v1/logout":
 			return true
 		}
 	}

@@ -233,3 +233,16 @@ func TestZaloliteCardsNoticesAndVoiceVideoHosts(t *testing.T) {
 		t.Fatal("video host/ext detection failed")
 	}
 }
+
+func TestImportedVideoAndStickerPayloads(t *testing.T) {
+	cases := []struct{ raw, kind string }{
+		{`{"action":"","description":"","childnumber":0,"duration":140000,"params":"{\"fileSize\":37406367,\"video_height\":3840,\"video_width\":2160,\"isHD\":1,\"video_rotation\":0,\"duration\":140000}","oriUrl":"https://video-stal-41.dlmd.me/no/clip","thumbUrl":"https://photo-stal-37.zdn.vn/no/thumb.jpg","type":""}`, "video"},
+		{`{"type":"7","catId":12676,"id":50753,"childNumber":-1}`, "sticker"},
+	}
+	for _, tc := range cases {
+		title, cards, ok := parseZaloRich(tc.raw)
+		if !ok || title != "" || len(cards) != 1 || cards[0].Kind != tc.kind || cards[0].URL == "" {
+			t.Fatalf("unexpected %s result: %q %+v %v", tc.kind, title, cards, ok)
+		}
+	}
+}

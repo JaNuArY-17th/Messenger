@@ -1,6 +1,23 @@
 import AppKit
 import SwiftUI
 
+enum MessageSearchHighlight {
+    static func ranges(in text: String, query: String?) -> [NSRange] {
+        guard let query, !query.isEmpty else { return [] }
+        let source = text as NSString
+        var result: [NSRange] = []
+        var start = 0
+        while start < source.length {
+            let match = source.range(of: query, options: [.caseInsensitive, .diacriticInsensitive],
+                                     range: NSRange(location: start, length: source.length - start))
+            guard match.location != NSNotFound, match.length > 0 else { break }
+            result.append(match)
+            start = NSMaxRange(match)
+        }
+        return result
+    }
+}
+
 enum MetaEmojiText {
     enum Segment: Equatable, Sendable {
         case text(String)
@@ -65,6 +82,7 @@ enum MetaEmojiText {
         mentions: [MessageMention]? = nil,
         mentionFont: NSFont? = nil,
         mentionBackground: NSColor? = nil,
+        searchQuery: String? = nil,
         store: MetaEmojiStore = .shared
     ) -> NSAttributedString {
         // First apply mention styling on the raw UTF-16 string so offsets match exactly.
@@ -84,6 +102,9 @@ enum MetaEmojiText {
                     base.addAttributes(attrs, range: r)
                 }
             }
+        }
+        for range in MessageSearchHighlight.ranges(in: text, query: searchQuery) {
+            base.addAttributes([.backgroundColor: NSColor.systemYellow, .foregroundColor: NSColor.black], range: range)
         }
 
         guard containsMetaEmoji(text, store: store) else {
@@ -128,6 +149,7 @@ enum MetaEmojiText {
         isOutgoing: Bool = false,
         includeLinks: Bool = false,
         mentionLinkScheme: String? = nil,
+        searchQuery: String? = nil,
         store: MetaEmojiStore = .shared
     ) -> Text {
         var styled = AttributedString(text)
@@ -157,6 +179,13 @@ enum MetaEmojiText {
                       let upper = AttributedString.Index(range.upperBound, within: styled) else { continue }
                 styled[lower..<upper].link = url
             }
+        }
+        for range in MessageSearchHighlight.ranges(in: text, query: searchQuery) {
+            guard let stringRange = Range(range, in: text),
+                  let lower = AttributedString.Index(stringRange.lowerBound, within: styled),
+                  let upper = AttributedString.Index(stringRange.upperBound, within: styled) else { continue }
+            styled[lower..<upper].backgroundColor = .yellow
+            styled[lower..<upper].foregroundColor = .black
         }
 
         guard containsMetaEmoji(text, store: store) else {

@@ -3,8 +3,43 @@ import Observation
 
 @MainActor @Observable
 final class ZaloStore: MessagingSession {
-    @ObservationIgnored let process = BackendProcess(provider: .zalo)
+    let zaloCalls = ZaloCallController()
+    @ObservationIgnored var process = BackendProcess(provider: .zalo)
+    var accountSlots: [ZaloAccountSlot] = []
+    var selectedAccountSlot = "default"
+    var inactiveUnreadCounts: [String: Int] = [:]
+    @ObservationIgnored var accountMonitorTask: Task<Void, Never>?
+    @ObservationIgnored var accountMonitorProcess: BackendProcess?
+    @ObservationIgnored var switchingAccount = false
+    var hiddenThreadsUnlocked = false
+    @ObservationIgnored var hiddenZaloThreads: [Conversation] = []
+    var visibleZaloThreads: [Conversation] = []
+    var categories: [ZaloCategory] = []
+    var threadCategories: [String: [ZaloCategory]] = [:]
+    var selectedZaloCategoryIDs: Set<String> = []
+    var strangerFilterAvailable = false
+    var strangerFilterEnabled = false
+    var strangerThreadIDs: Set<String> = []
+    var showCategoryManagement = false
+    var zaloThemePalette: ZaloThemePalette? = {
+        guard let data = UserDefaults.standard.data(forKey: "zalo.themePalette") else { return nil }
+        return try? ZaloThemePalette.read(data)
+    }()
+
+    func setZaloThemePalette(_ palette: ZaloThemePalette?) {
+        zaloThemePalette = palette
+        if let palette, let data = try? JSONEncoder().encode(palette) {
+            UserDefaults.standard.set(data, forKey: "zalo.themePalette")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "zalo.themePalette")
+        }
+    }
+
+    var zaloWallpaper: String?
+    var zaloWallpaperDim = 0.15
+    var moderationThreadID: String?
     @ObservationIgnored var eventTask: Task<Void, Never>?
+    @ObservationIgnored var typingExpiryTask: Task<Void, Never>?
     var messageCache: [String: [Message]] = [:]
     @ObservationIgnored var groupingByThread: [String: MessageGroupingCache] = [:]
     var groupingRevisionByThread: [String: Int] = [:]
@@ -30,6 +65,8 @@ final class ZaloStore: MessagingSession {
     var isE2EEPinChallengeActive: Bool { false }
     var canCreatePollInActiveThread: Bool { activeThreadIsGroup }
     var pastedImagesByThread: [String: [PastedChatImage]] = [:]
+    var pendingFilesByThread: [String: [ZaloPendingFile]] = [:]
+    var pendingFiles: [ZaloPendingFile] { selectedThreadID.flatMap { pendingFilesByThread[$0] } ?? [] }
     var sendingPastedThreadID: String?
     var pastedImages: [PastedChatImage] { selectedThreadID.flatMap { pastedImagesByThread[$0] } ?? [] }
     var isSendingPastedImages: Bool { sendingPastedThreadID != nil && sendingPastedThreadID == selectedThreadID }
@@ -39,7 +76,21 @@ final class ZaloStore: MessagingSession {
     var activeHeader: ActiveThreadHeader? = nil
     var authState: AuthState = .loading
     var composerFocusTrigger: Int = 0
-    var currentDraft: String = ""
+    @ObservationIgnored var lastTypingSentAt: Date?
+    @ObservationIgnored var lastTypingThread: String?
+    var currentDraft: String = "" {
+        didSet {
+            if let thread = selectedThreadID {
+                drafts[thread] = currentDraft
+            }
+            guard !currentDraft.isEmpty, let thread = selectedThreadID, let api else { return }
+            let now = Date()
+            guard lastTypingThread != thread || lastTypingSentAt.map({ now.timeIntervalSince($0) >= 4 }) != false else { return }
+            lastTypingThread = thread
+            lastTypingSentAt = now
+            Task { await api.sendTyping(thread: thread) }
+        }
+    }
     var editingMessageID: String? = nil
     var fileSendErrorMessage: String? = nil
     var forwardingMessage: Message? = nil
@@ -106,10 +157,21 @@ final class ZaloStore: MessagingSession {
     var recoveryState: SessionConnectionState = .online
     var pinnedThreadIDs: [String] = []
     var unreadBadgeCount: Int? { unreadTotalCount }
-    var filteredThreads: [Conversation] { threads.filter { (!showUnreadOnly || $0.isUnread) && (searchQuery.isEmpty || $0.title.localizedCaseInsensitiveContains(searchQuery)) } }
+    var filteredThreads: [Conversation] {
+        threads.filter {
+            (!showUnreadOnly || $0.isUnread) &&
+            (selectedZaloCategoryIDs.isEmpty || !(Set(threadCategories[$0.id, default: []].map(\.id)).isDisjoint(with: selectedZaloCategoryIDs))) &&
+            (!strangerFilterEnabled || strangerThreadIDs.contains($0.id)) &&
+            (searchQuery.isEmpty || $0.title.localizedCaseInsensitiveContains(searchQuery))
+        }
+    }
     var activeThread: Conversation? { threads.first { $0.id == selectedThreadID } }
     var activeThreadIsGroup: Bool { selectedThreadID.map { groupIDs.contains($0) } ?? false }
     var activeMessages: [Message] { renderedMessages }
     var hasHiddenCachedOlderMessages: Bool { hasMoreCachedHistory }
     var historyReachedBeginning: Bool { !hasMoreCachedHistory && historyHasMoreBefore == false }
+
+    func savedDraftText(for threadID: String) -> String? {
+        DraftPreviewFormatter.normalize(drafts[threadID])
+    }
 }

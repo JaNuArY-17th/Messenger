@@ -13,6 +13,8 @@ final class ChatRowHeightCache {
         let fontSize: Int
         let fontID: String
         let isCompact: Bool
+        let isZalo: Bool
+        let showZaloTime: Bool
         let hasSectionTimestamp: Bool
         let showSenderLabel: Bool
         let topSpacing: Int
@@ -44,6 +46,7 @@ final class ChatRowHeightCache {
             let topSpacing: CGFloat = isFirstMessage ? 0 : (grouping.samePrev ? 2 : 10)
             let hasDeliveryOrReceipts = (msg.isOutgoing && grouping.isThreadFinal && (!(msg.deliveryStatus ?? "").isEmpty || msg.isOptimistic))
                 || !msg.readReceipts.isEmpty
+            let showZaloTime = config.isZaloReactionStyle && (grouping.position == .single || grouping.position == .bottom)
             let key = Key(
                 messageID: msg.id,
                 textHash: msg.text.hashValue,
@@ -51,6 +54,8 @@ final class ChatRowHeightCache {
                 fontSize: Int((config.fontSize * 10).rounded()),
                 fontID: config.fontID,
                 isCompact: config.isCompact,
+                isZalo: config.isZaloReactionStyle,
+                showZaloTime: showZaloTime,
                 hasSectionTimestamp: !(msg.sectionTimestamp ?? "").isEmpty,
                 showSenderLabel: showSender,
                 topSpacing: Int(topSpacing),
@@ -69,6 +74,7 @@ final class ChatRowHeightCache {
                 showSenderLabel: showSender,
                 topSpacing: topSpacing,
                 hasDeliveryOrReceipts: hasDeliveryOrReceipts,
+                showZaloTime: showZaloTime,
                 config: config
             )
             if cache.count >= maxEntries {
@@ -84,6 +90,7 @@ final class ChatRowHeightCache {
         showSenderLabel: Bool,
         topSpacing: CGFloat,
         hasDeliveryOrReceipts: Bool,
+        showZaloTime: Bool = false,
         config: ChatTableRenderConfig
     ) -> CGFloat {
         var total: CGFloat = topSpacing
@@ -122,7 +129,11 @@ final class ChatRowHeightCache {
                 let h = min(112, max(56, 96 / ratio))
                 total += ceil(h) + 4
             case "video":
-                total += 184
+                if config.isZaloReactionStyle {
+                    total += ceil(ZaloInlineVideoView.size(for: att, maxWidth: min(280, config.maxBubbleWidth)).height) + 4
+                } else {
+                    total += 184
+                }
             case "audio":
                 total += 56
             case "zalo_contact":
@@ -193,7 +204,7 @@ final class ChatRowHeightCache {
                     let minLine = ceil(MetaEmojiText.inlineEmojiSize(for: config.fontSize))
                     textHeight = max(textHeight, ceil(emojiRect.height), minLine)
                 }
-                total += max(config.isCompact ? 30 : 34, textHeight + (config.isZaloReactionStyle ? 17 : 0) + vPad)
+                total += max(config.isCompact ? 30 : 34, textHeight + (showZaloTime ? 17 : 0) + vPad)
             }
         }
 

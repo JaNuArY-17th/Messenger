@@ -44,6 +44,19 @@ protocol ComposerSession: AnyObject {
     func startReply(to message: Message)
     func submitPoll(question: String, options: [String])
     func unsendMessage(_ message: Message)
+    func savedDraftText(for threadID: String) -> String?
+}
+
+enum DraftPreviewFormatter {
+    static func normalize(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let singleLine = raw
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return singleLine.isEmpty ? nil : singleLine
+    }
 }
 
 extension ComposerSession {
@@ -52,4 +65,5 @@ extension ComposerSession {
         set {}
     }
     func resolveUncertainSendAsNotSent(_ item: UncertainSend) {}
+    func savedDraftText(for threadID: String) -> String? { nil }
 }

@@ -3,6 +3,7 @@ package messenger
 import (
 	"context"
 	"database/sql"
+	"log"
 	"messenger-native/backend/internal/providers/messenger/mapping"
 	"messenger-native/backend/internal/providers/messenger/storage/schema"
 	syncdata "messenger-native/backend/internal/providers/messenger/syncdata"
@@ -147,12 +148,17 @@ func persistSyncThreads(ctx context.Context, tx *sql.Tx, batch *table.LSTable, s
 		}
 		threadID := strconv.FormatInt(mapThreadKey(receipt.ThreadKey), 10)
 		touchedThreads[threadID] = struct{}{}
+		watermark := receipt.ReadWatermarkTimestampMs
+		if watermark <= 0 {
+			watermark = receipt.ReadActionTimestampMs
+		}
 		if selfUserID != 0 && receipt.ContactId == selfUserID {
-			if _, err = tx.ExecContext(ctx, `UPDATE threads SET unread=0, last_read_at=MAX(last_read_at, ?) WHERE id=?`, receipt.ReadWatermarkTimestampMs, threadID); err != nil {
+			if _, err = tx.ExecContext(ctx, `UPDATE threads SET unread=0, last_read_at=MAX(last_read_at, ?) WHERE id=?`, watermark, threadID); err != nil {
 				return err
 			}
-		} else if receipt.ReadWatermarkTimestampMs > 0 {
-			if _, err = tx.ExecContext(ctx, `INSERT INTO thread_read_receipts (thread_id, contact_id, read_at) VALUES (?, ?, ?) ON CONFLICT(thread_id, contact_id) DO UPDATE SET read_at=MAX(thread_read_receipts.read_at, excluded.read_at)`, threadID, strconv.FormatInt(receipt.ContactId, 10), receipt.ReadWatermarkTimestampMs); err != nil {
+		} else if watermark > 0 {
+			log.Printf("messenger_read_receipt source=lightspeed thread=%s read_at=%d", threadID, watermark)
+			if _, err = tx.ExecContext(ctx, `INSERT INTO thread_read_receipts (thread_id, contact_id, read_at) VALUES (?, ?, ?) ON CONFLICT(thread_id, contact_id) DO UPDATE SET read_at=MAX(thread_read_receipts.read_at, excluded.read_at)`, threadID, strconv.FormatInt(receipt.ContactId, 10), watermark); err != nil {
 				return err
 			}
 		}

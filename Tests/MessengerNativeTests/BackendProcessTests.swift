@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import XCTest
 @testable import MessengerNative
 
@@ -9,6 +10,13 @@ final class BackendProcessTests: XCTestCase {
         XCTAssertEqual((0..<7).map { _ in backoff.nextDelay() }, [1, 2, 4, 8, 16, 30, 30])
         backoff.reset()
         XCTAssertEqual(backoff.nextDelay(), 1)
+    }
+
+    func testZaloAccountSocketPathFitsUnixSocketLimit() throws {
+        let root = URL(fileURLWithPath: "/Users/example/Library/Application Support/MessengerNative/Zalo/Accounts/12345678-1234-1234-1234-123456789012", isDirectory: true)
+        let path = BackendProcess.socketURL(for: root, provider: .zalo).path
+        XCTAssertLessThan(path.utf8.count, MemoryLayout.size(ofValue: sockaddr_un().sun_path))
+        XCTAssertTrue(path.hasSuffix(".sock"))
     }
 
     func testRestartStopsPreviousHelperAndStartsReplacement() async throws {

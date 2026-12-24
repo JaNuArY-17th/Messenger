@@ -5,11 +5,31 @@ import UniformTypeIdentifiers
 struct ComposerView: View {
     @Bindable var store: WorkspaceStore
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.colorScheme) private var colorScheme
     @State private var composerHeight: CGFloat = 30
     @State private var isEmojiPickerPresented = false
     @State private var isStickerPickerPresented = false
     @State private var isGifPickerPresented = false
     @State private var isPollComposerPresented = false
+    @State private var showZaloQuickMessages = false
+    @State private var showZaloContacts = false
+    @State private var zaloQuickMessages: [ZaloQuickMessage] = []
+    @State private var zaloLocalSlashSuggestions: [ZaloLocalQuickReply] = []
+    @State private var zaloStickerSuggestions: [PackSticker] = []
+    @State private var zaloSlashSuggestions: [ZaloQuickMessage] = []
+    private var zaloSlashQuery: String? {
+        guard store.activeProviderID == .zalo,
+              let word = store.currentDraft.split(whereSeparator: \.isWhitespace).last,
+              word.first == "/", store.currentDraft.last?.isWhitespace == false else { return nil }
+        return String(word.dropFirst())
+    }
+    private var zaloSuggestionQuery: String {
+        guard store.activeProviderID == .zalo,
+              let word = store.currentDraft.split(whereSeparator: \.isWhitespace).last,
+              word.first == ":", word.count >= 3,
+              store.currentDraft.last?.isWhitespace == false else { return "" }
+        return String(word.dropFirst())
+    }
     @State private var composerMentions: [ComposerMention] = []
     @State private var mentionQuery: MentionQueryContext? = nil
     @State private var selectedMentionIndex: Int = 0
@@ -19,9 +39,16 @@ struct ComposerView: View {
     private var visiblePastedImages: [PastedChatImage] {
         store.editingMessageID == nil ? store.pastedImages : []
     }
+    private var visibleZaloFiles: [ZaloPendingFile] {
+        store.activeProviderID == .zalo && store.editingMessageID == nil ? (store.zaloSession?.pendingFiles ?? []) : []
+    }
 
     private var theme: ConversationTheme? {
-        store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader?.theme : nil
+        let nativeTheme = store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader?.theme : nil
+        if store.activeProviderID == .zalo, let palette = store.zaloSession?.zaloThemePalette {
+            return palette.conversationTheme(darkMode: colorScheme == .dark) ?? nativeTheme
+        }
+        return nativeTheme
     }
 
     private var accent: Color {
@@ -96,6 +123,49 @@ struct ComposerView: View {
 
     var body: some View {
         VStack(spacing: 8) {
+            if let query = zaloSlashQuery, !zaloSlashSuggestions.isEmpty || !zaloLocalSlashSuggestions.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(zaloLocalSlashSuggestions.prefix(6)) { item in
+                        Button("/" + item.shortcut) {
+                            if let range = store.currentDraft.range(of: "/" + query, options: .backwards),
+                               range.upperBound == store.currentDraft.endIndex {
+                                store.currentDraft.replaceSubrange(range, with: item.text)
+                            }
+                            zaloLocalSlashSuggestions = []
+                            zaloSlashSuggestions = []
+                        }.buttonStyle(.plain)
+                    }
+                    ForEach(zaloSlashSuggestions.prefix(max(0, 6 - zaloLocalSlashSuggestions.count))) { item in
+                        Button(item.keyword.isEmpty ? item.message.title : item.keyword) {
+                            if let range = store.currentDraft.range(of: "/" + query, options: .backwards),
+                               range.upperBound == store.currentDraft.endIndex {
+                                store.currentDraft.replaceSubrange(range, with: item.type == 0 ? item.message.title : "")
+                                if item.type == 1 { store.zaloSession?.sendQuickMedia(item) }
+                            }
+                            zaloSlashSuggestions = []
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
+            if !zaloSuggestionQuery.isEmpty, !zaloStickerSuggestions.isEmpty, let zalo = store.zaloSession {
+                ScrollView(.horizontal) {
+                    HStack {
+                        ForEach(zaloStickerSuggestions.prefix(8)) { item in
+                            Button {
+                                if let range = store.currentDraft.range(of: ":" + zaloSuggestionQuery, options: .backwards),
+                                   range.upperBound == store.currentDraft.endIndex {
+                                    store.currentDraft.removeSubrange(range)
+                                }
+                                zaloStickerSuggestions = []
+                                zalo.sendPackSticker(item)
+                            } label: {
+                                Text(item.label.isEmpty ? item.stickerID : item.label)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                }
+            }
             if let error = store.fileSendErrorMessage {
                 Text(error)
                     .font(.googleSans(size: 12, weight: .medium))
@@ -226,6 +296,28 @@ struct ComposerView: View {
             // Web-Matched Liquid Glass Composer Bar
             HStack(alignment: .bottom, spacing: 10) {
                 HStack(spacing: 8) {
+                    if store.activeProviderID == .zalo, let api = store.zaloSession?.api {
+                        Button { showZaloQuickMessages.toggle() } label: {
+                            SolarIcon(name: .chatRoundDots, size: 18)
+                                .foregroundStyle(accent)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Tin nhắn nhanh")
+                        .accessibilityLabel("Tin nhắn nhanh")
+                        .popover(isPresented: $showZaloQuickMessages, arrowEdge: .bottom) {
+                            ZaloQuickMessagesPicker(api: api) { item in
+                                if item.type == 1 {
+                                    store.zaloSession?.sendQuickMedia(item)
+                                } else {
+                                    store.currentDraft += item.message.title
+                                }
+                                showZaloQuickMessages = false
+                            } onSelectLocal: { item in
+                                store.currentDraft += item.text
+                                showZaloQuickMessages = false
+                            }
+                        }
+                    }
                     if store.capabilities.contains(.attachments) {
                         Button {
                             pickAndSendFile()
@@ -249,6 +341,23 @@ struct ComposerView: View {
                         .accessibilityLabel(store.l10n.sendPhoto)
                         .disabled(store.isSendingFile)
 
+                    }
+
+                    if store.activeProviderID == .zalo, let zalo = store.zaloSession, let api = zalo.api {
+                        Button { showZaloContacts.toggle() } label: {
+                            SolarIcon(name: .userID, size: 18)
+                                .foregroundStyle(accent)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Gửi danh thiếp Zalo")
+                        .accessibilityLabel("Gửi danh thiếp Zalo")
+                        .disabled(zalo.isSendingFile || store.selectedThreadID == nil)
+                        .popover(isPresented: $showZaloContacts, arrowEdge: .bottom) {
+                            ZaloContactPicker(api: api) { contact in
+                                showZaloContacts = false
+                                zalo.sendContactCard(contact)
+                            }
+                        }
                     }
 
                     if store.capabilities.contains(.stickers) {
@@ -349,6 +458,29 @@ struct ComposerView: View {
 
                 // Native macOS text input (full Telex/VNI IME + Enter to send + Shift+Enter newline + auto-focus)
                 VStack(alignment: .leading, spacing: 0) {
+                    if !visibleZaloFiles.isEmpty {
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 8) {
+                                ForEach(visibleZaloFiles) { file in
+                                    HStack {
+                                        Image(systemName: "doc")
+                                        Text(file.name).lineLimit(1)
+                                        if file.uncertain {
+                                            Button("Đã gửi") { store.zaloSession?.removePendingFile(file.id, delivered: true) }
+                                            Button("Chưa gửi") { store.zaloSession?.confirmPendingFileNotSent(file.id) }
+                                        } else {
+                                            Button { store.zaloSession?.removePendingFile(file.id) } label: {
+                                                Image(systemName: "xmark.circle.fill")
+                                            }.buttonStyle(.plain)
+                                        }
+                                    }
+                                    .font(.caption)
+                                    .padding(7)
+                                    .background(.quaternary, in: Capsule())
+                                }
+                            }.padding(.horizontal, 12).padding(.vertical, 4)
+                        }.scrollIndicators(.hidden)
+                    }
                     if !visiblePastedImages.isEmpty {
                         ScrollView(.horizontal) {
                             HStack(spacing: 0) {
@@ -356,6 +488,12 @@ struct ComposerView: View {
                                     PastedImageThumbnail(image: image, canRemove: !store.isSendingPastedImages,
                                         removeLabel: store.l10n.text("Xóa ảnh", "Remove image")) {
                                         store.removePastedImage(image.id)
+                                    }
+                                    if store.activeProviderID == .zalo && image.state == .uncertain {
+                                        VStack {
+                                            Button("Đã gửi") { store.removePastedImage(image.id) }
+                                            Button("Chưa gửi") { store.zaloSession?.confirmPastedImageNotSent(image.id) }
+                                        }.font(.caption)
                                     }
                                 }
                             }
@@ -417,7 +555,8 @@ struct ComposerView: View {
                                     store.cancelReply()
                                 }
                             },
-                            onPasteImages: { images in store.addPastedImages(images) }
+                            onPasteImages: { images in store.addPastedImages(images) },
+                            onPasteFiles: store.activeProviderID == .zalo ? { urls in store.zaloSession?.stageFiles(urls) } : nil
                         )
                         .frame(height: composerHeight)
                     }
@@ -465,7 +604,7 @@ struct ComposerView: View {
                 }
 
                 // Send or Quick Reaction button
-                if store.currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && visiblePastedImages.isEmpty {
+                if store.currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && visiblePastedImages.isEmpty && visibleZaloFiles.isEmpty {
                     Button {
                         store.sendQuickReaction()
                     } label: {
@@ -483,7 +622,7 @@ struct ComposerView: View {
                             .foregroundStyle(accent)
                     }
                     .buttonStyle(.plain)
-                    .disabled(store.isSendingPastedImages || (!visiblePastedImages.isEmpty &&
+                    .disabled(store.isSendingPastedImages || visibleZaloFiles.contains(where: { $0.uncertain }) || (!visiblePastedImages.isEmpty &&
                         (!store.hasSendablePastedImages || store.isSendingFile || store.isSendingPickerMedia)))
                     .help(store.l10n.sendShortcut)
                     .accessibilityLabel(store.l10n.sendShortcut)
@@ -504,6 +643,32 @@ struct ComposerView: View {
                 }
             }
         }
+        .task(id: zaloSuggestionQuery) {
+            let query = zaloSuggestionQuery
+            zaloStickerSuggestions = []
+            guard !query.isEmpty, let api = store.zaloSession?.api else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(350))
+                let result = try await api.searchStickers(query)
+                guard !Task.isCancelled, zaloSuggestionQuery == query else { return }
+                zaloStickerSuggestions = result.items
+            } catch {}
+        }
+        .task(id: zaloSlashQuery) {
+            zaloSlashSuggestions = []
+            zaloLocalSlashSuggestions = []
+            guard let query = zaloSlashQuery, let api = store.zaloSession?.api else { return }
+            async let local = try? api.localQuickReplies()
+            async let remote = try? api.quickMessages()
+            let (localItems, remoteItems) = await (local, remote)
+            guard !Task.isCancelled, zaloSlashQuery == query else { return }
+            zaloLocalSlashSuggestions = (localItems ?? []).filter {
+                query.isEmpty || $0.shortcut.localizedCaseInsensitiveContains(query)
+            }
+            zaloSlashSuggestions = (remoteItems ?? []).filter {
+                    ($0.type == 0 || $0.type == 1) && (query.isEmpty || $0.keyword.localizedCaseInsensitiveContains(query))
+            }
+        }
         .animation(.easeOut(duration: 0.18), value: store.replyingToMessage?.id)
     }
 
@@ -515,11 +680,12 @@ struct ComposerView: View {
 
     private func pickAndSendFile() {
         let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = false
+        panel.allowsMultipleSelection = store.activeProviderID == .zalo
         panel.canChooseDirectories = false
         panel.allowedContentTypes = store.activeProviderID == .instagram ? [.image, .movie, .audio] : [.image, .pdf, .data]
-        if panel.runModal() == .OK, let url = panel.url {
-            store.sendFile(at: url)
+        if panel.runModal() == .OK {
+            if store.activeProviderID == .zalo { store.zaloSession?.stageFiles(panel.urls) }
+            else if let url = panel.url { store.sendFile(at: url) }
         }
     }
 }

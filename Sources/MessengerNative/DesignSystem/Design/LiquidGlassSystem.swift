@@ -445,6 +445,44 @@ struct LiquidGlassSecondaryButtonStyle: ButtonStyle {
     }
 }
 
+struct LiquidGlassCompactButtonStyle: ButtonStyle {
+    var accent: Color? = nil
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        configuration.label
+            .font(.googleSans(size: 12.5, weight: .medium))
+            .foregroundStyle(accent == nil ? Color.primary : Color.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background {
+                if liquidGlassEnabled {
+                    ZStack {
+                        shape.fill(.thinMaterial)
+                        if let accent { shape.fill(accent.opacity(colorScheme == .dark ? 0.72 : 0.84)) }
+                    }
+                } else {
+                    shape.fill(accent ?? Color(nsColor: .controlBackgroundColor))
+                }
+            }
+            .overlay {
+                if liquidGlassEnabled {
+                    shape.strokeBorder(
+                        Color.white.opacity(accent == nil ? (colorScheme == .dark ? 0.18 : 0.44) : 0.58),
+                        lineWidth: 0.75
+                    )
+                    .allowsHitTesting(false)
+                }
+            }
+            .opacity(isEnabled ? 1 : 0.52)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .animation(.easeOut(duration: 0.13), value: configuration.isPressed)
+    }
+}
+
 // MARK: - View Extensions
 
 extension View {

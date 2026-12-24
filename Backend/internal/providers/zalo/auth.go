@@ -8,14 +8,32 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/amrakk/zcago"
 	"github.com/amrakk/zcago/config"
+	"github.com/amrakk/zcago/model"
 	"github.com/amrakk/zcago/session/auth"
 	"messenger-native/backend/internal/infrastructure/httpapi"
 )
+
+func zaloImageMetadata(path string) (model.AttachmentMetadata, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return model.AttachmentMetadata{}, err
+	}
+	w, h := 800, 600
+	if raw, err := os.ReadFile(path); err == nil {
+		w, h = decodeImageDimensions(raw)
+	}
+	return model.AttachmentMetadata{
+		Size:   info.Size(),
+		Width:  w,
+		Height: h,
+	}, nil
+}
 
 func newSDK() (zcago.Zalo, *trackingCookieJar) {
 	jar := newTrackingCookieJar()
@@ -23,6 +41,7 @@ func newSDK() (zcago.Zalo, *trackingCookieJar) {
 		zcago.WithLogging(false),
 		zcago.WithCheckUpdate(false),
 		zcago.WithSelfListen(true),
+		zcago.WithImageMetadataGetter(zaloImageMetadata),
 		zcago.WithHTTPClient(&http.Client{Jar: jar}),
 	)
 	return z, jar
@@ -71,6 +90,7 @@ func (s *state) startQR(w http.ResponseWriter, r *http.Request) {
 	s.qrCancel = cancel
 	s.qrState = "starting"
 	s.qrImage = ""
+	s.authFailure = ""
 	s.mu.Unlock()
 	go func() {
 		defer cancel()
@@ -197,7 +217,9 @@ func (s *state) activate(ctx context.Context, client zcago.API, raw []byte) erro
 	go s.listen(sessionCtx, client, account)
 	go s.syncContacts(sessionCtx, client, account)
 	go s.syncGroupCloud(sessionCtx, client, account, cloudWake)
-	go s.runScheduler(sessionCtx, account)
+	if !s.monitorOnly {
+		go s.runScheduler(sessionCtx, account)
+	}
 	return nil
 }
 
@@ -265,5 +287,5 @@ func (s *state) restore(w http.ResponseWriter, r *http.Request) {
 func (s *state) loginResult(w http.ResponseWriter) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	httpapi.WriteJSON(w, map[string]string{"state": s.qrState, "userID": s.account, "name": s.name, "avatarURL": s.avatar, "image": s.qrImage})
+	httpapi.WriteJSON(w, map[string]string{"state": s.qrState, "userID": s.account, "name": s.name, "avatarURL": s.avatar, "image": s.qrImage, "error": s.authFailure})
 }

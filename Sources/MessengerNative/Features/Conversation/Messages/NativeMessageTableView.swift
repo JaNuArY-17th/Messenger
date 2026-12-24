@@ -46,6 +46,9 @@ struct ChatTableRenderConfig: Equatable {
     let colorScheme: ColorScheme
     let liquidGlassEnabled: Bool
     var isZaloReactionStyle: Bool = false
+    var zaloSearchQuery: String? = nil
+    var zaloCanModerate: Bool = false
+    var themeChatBackground: Color? = nil
 }
 
 struct ChatTableActions {
@@ -65,6 +68,9 @@ struct ChatTableActions {
     let onVotePoll: (Message, PollOptionContent) -> Void
     let onUserScrolled: () -> Void
     let onVisibleTopIndexChanged: (Int) -> Void
+    var onZaloSave: ((Message) -> Void)? = nil
+    var onZaloPin: ((Message) -> Void)? = nil
+    var onZaloModerateDelete: ((Message) -> Void)? = nil
 }
 
 // MARK: - AppKit Views
@@ -655,6 +661,7 @@ struct NativeMessageTableView: NSViewRepresentable {
                 oldConfig?.cornerRadius != newConfig.cornerRadius ||
                 oldConfig?.isCompact != newConfig.isCompact ||
                 oldConfig?.accentColor != newConfig.accentColor ||
+                oldConfig?.themeChatBackground != newConfig.themeChatBackground ||
                 oldConfig?.themeGradient != newConfig.themeGradient ||
                 oldConfig?.themeIncoming != newConfig.themeIncoming ||
                 oldConfig?.themeOutgoingText != newConfig.themeOutgoingText ||
@@ -662,7 +669,9 @@ struct NativeMessageTableView: NSViewRepresentable {
                 oldConfig?.colorScheme != newConfig.colorScheme ||
                 oldConfig?.liquidGlassEnabled != newConfig.liquidGlassEnabled ||
                 oldConfig?.isGroup != newConfig.isGroup ||
-                oldConfig?.isVietnamese != newConfig.isVietnamese
+                oldConfig?.isVietnamese != newConfig.isVietnamese ||
+                oldConfig?.zaloSearchQuery != newConfig.zaloSearchQuery ||
+                oldConfig?.zaloCanModerate != newConfig.zaloCanModerate
             )
 
             let onlyWidthChanged = oldConfig != nil &&
@@ -672,6 +681,7 @@ struct NativeMessageTableView: NSViewRepresentable {
                 oldConfig?.cornerRadius == newConfig.cornerRadius &&
                 oldConfig?.isCompact == newConfig.isCompact &&
                 oldConfig?.accentColor == newConfig.accentColor &&
+                oldConfig?.themeChatBackground == newConfig.themeChatBackground &&
                 oldConfig?.themeGradient == newConfig.themeGradient &&
                 oldConfig?.themeIncoming == newConfig.themeIncoming &&
                 oldConfig?.themeOutgoingText == newConfig.themeOutgoingText &&
@@ -679,7 +689,9 @@ struct NativeMessageTableView: NSViewRepresentable {
                 oldConfig?.colorScheme == newConfig.colorScheme &&
                 oldConfig?.liquidGlassEnabled == newConfig.liquidGlassEnabled &&
                 oldConfig?.isGroup == newConfig.isGroup &&
-                oldConfig?.isVietnamese == newConfig.isVietnamese
+                oldConfig?.isVietnamese == newConfig.isVietnamese &&
+                oldConfig?.zaloSearchQuery == newConfig.zaloSearchQuery &&
+                oldConfig?.zaloCanModerate == newConfig.zaloCanModerate
 
             if threadChanged || oldRows.isEmpty || newRows.isEmpty {
                 stopScrollAnimation()
@@ -1287,6 +1299,7 @@ struct NativeMessageTableView: NSViewRepresentable {
                     accentColor: config.accentColor,
                     themeGradient: config.themeGradient,
                     themeIncoming: config.themeIncoming,
+                    themeChatBackground: config.themeChatBackground,
                     themeOutgoingText: config.themeOutgoingText,
                     themeIncomingText: config.themeIncomingText,
                     fontSize: config.fontSize,
@@ -1296,6 +1309,7 @@ struct NativeMessageTableView: NSViewRepresentable {
                     l10n: actions.l10n,
                     capabilities: config.capabilities,
                     isReplyHighlighted: isHighlighted,
+                    zaloSearchQuery: config.zaloSearchQuery,
                     containerWidth: tableView.bounds.width,
                     onNavigateToReply: { id, unavailable in actions.onNavigateToReply(id, unavailable) },
                     onReply: { actions.onReply(msg) },
@@ -1308,7 +1322,11 @@ struct NativeMessageTableView: NSViewRepresentable {
                     onEdit: (config.capabilities.contains(.editing) && msg.isOutgoing && !msg.text.isEmpty) ? { actions.onEdit(msg) } : nil,
                     onUnsend: (config.capabilities.contains(.unsending) && msg.isOutgoing) ? { actions.onUnsend(msg) } : nil,
                     onForward: (config.capabilities.contains(.forwarding) && msg.canForward) ? { actions.onForward(msg) } : nil,
-                    onVotePoll: (config.capabilities.contains(.polls) && msg.poll != nil) ? { option in actions.onVotePoll(msg, option) } : nil
+                    onVotePoll: (config.capabilities.contains(.polls) && msg.poll != nil) ? { option in actions.onVotePoll(msg, option) } : nil,
+                    onZaloSave: actions.onZaloSave.map { save in { save(msg) } },
+                    onZaloPin: actions.onZaloPin.map { pin in { pin(msg) } },
+                    onZaloModerateDelete: config.zaloCanModerate && !msg.isOutgoing
+                        ? actions.onZaloModerateDelete.map { delete in { delete(msg) } } : nil
                 )
                 .padding(.horizontal, 16)
                 cell.configure(with: ChatCellMotionBridge(

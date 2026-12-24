@@ -3,6 +3,7 @@ package zalo
 import (
 	"encoding/json"
 	"net/http"
+	"sort"
 	"strings"
 	"unicode"
 
@@ -32,11 +33,45 @@ func (s *state) listFriends(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer rows.Close()
-	out := []map[string]string{}
+	type friend struct {
+		UserID      string `json:"userID"`
+		Title       string `json:"title"`
+		AvatarURL   string `json:"avatarURL"`
+		PhoneNumber string `json:"phoneNumber,omitempty"`
+	}
+	out := []friend{}
+	ids := []string{}
 	for rows.Next() {
 		var id, title, avatar string
 		if rows.Scan(&id, &title, &avatar) == nil {
-			out = append(out, map[string]string{"userID": id, "title": title, "avatarURL": avatar})
+			out = append(out, friend{UserID: id, Title: title, AvatarURL: avatar})
+			ids = append(ids, id)
+		}
+	}
+	_ = rows.Close()
+	// The local contact cache stores Zalo user IDs, which are not phone numbers.
+	// Ask Zalo profiles for the real phone number when privacy settings expose it.
+	s.mu.RLock()
+	c := s.client
+	s.mu.RUnlock()
+	if c != nil && c.GetOwnID() == account {
+		byID := make(map[string]int, len(out))
+		for i := range out {
+			byID[out[i].UserID] = i
+		}
+		for len(ids) > 0 {
+			n := min(50, len(ids))
+			batch := ids[:n]
+			ids = ids[n:]
+			profiles, e := c.GetUserInfo(r.Context(), batch...)
+			if e != nil || profiles == nil {
+				continue
+			}
+			for id, profile := range profiles.ChangedProfiles {
+				if i, ok := byID[id]; ok {
+					out[i].PhoneNumber = strings.TrimSpace(profile.PhoneNumber)
+				}
+			}
 		}
 	}
 	httpapi.WriteJSON(w, out)
@@ -74,16 +109,74 @@ func (s *state) friendRequests(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sent, sentErr := c.GetSentFriendRequest(r.Context())
-	var received json.RawMessage
+	var received []map[string]string
+	receivedOK := false
 	if sc, err := c.GetContext(); err == nil {
-		received, _ = serviceRequest(r.Context(), sc, "friend", "/api/friend/requested/list", map[string]any{"imei": sc.IMEI()})
+		if raw, e := serviceRequest(r.Context(), sc, "friend", "/api/friend/recommendsv2/list", map[string]any{"imei": sc.IMEI()}); e == nil {
+			received, receivedOK = receivedFriendRequests(raw)
+		}
 	}
+	sentRows := []map[string]string{}
+	if sent != nil {
+		for _, item := range *sent {
+			if item.UserID != "" {
+				sentRows = append(sentRows, map[string]string{"userId": item.UserID, "displayName": item.DisplayName, "zaloName": item.ZaloName, "avatar": item.Avatar})
+			}
+		}
+	}
+	sort.Slice(sentRows, func(i, j int) bool { return sentRows[i]["userId"] < sentRows[j]["userId"] })
 	out := map[string]any{
-		"sent":     sent,
+		"sent":     sentRows,
 		"received": received,
-		"partial":  sentErr != nil || len(received) == 0,
+		"partial":  sentErr != nil || !receivedOK,
 	}
 	httpapi.WriteJSON(w, out)
+}
+
+// The recommendations endpoint also includes suggestions. Only type 2 is an
+// incoming friend request. requested/list contains outgoing requests.
+func receivedFriendRequests(raw json.RawMessage) ([]map[string]string, bool) {
+	var data struct {
+		Items []struct {
+			Info struct {
+				UserID      json.RawMessage `json:"userId"`
+				UID         json.RawMessage `json:"uid"`
+				Type        int             `json:"recommType"`
+				DisplayName string          `json:"displayName"`
+				ZaloName    string          `json:"zaloName"`
+				Avatar      string          `json:"avatar"`
+				Time        int64           `json:"recommTime"`
+			} `json:"dataInfo"`
+		} `json:"recommItems"`
+	}
+	if json.Unmarshal(raw, &data) != nil || data.Items == nil {
+		return nil, false
+	}
+	type row struct {
+		value map[string]string
+		time  int64
+	}
+	rows := []row{}
+	for _, item := range data.Items {
+		info := item.Info
+		if info.Type != 2 {
+			continue
+		}
+		id := strings.Trim(string(info.UserID), `" `)
+		if id == "" || id == "null" {
+			id = strings.Trim(string(info.UID), `" `)
+		}
+		if id == "" || id == "null" {
+			continue
+		}
+		rows = append(rows, row{map[string]string{"userId": id, "displayName": info.DisplayName, "zaloName": info.ZaloName, "avatar": info.Avatar}, info.Time})
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].time > rows[j].time })
+	out := make([]map[string]string, 0, len(rows))
+	for _, item := range rows {
+		out = append(out, item.value)
+	}
+	return out, true
 }
 
 func (s *state) friendAction(w http.ResponseWriter, r *http.Request) {

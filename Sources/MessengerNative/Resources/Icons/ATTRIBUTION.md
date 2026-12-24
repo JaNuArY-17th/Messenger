@@ -12,6 +12,7 @@ The icon assets have been recolored at display time; the Dock app icon uses the 
 ## Sticker Icon
 
 - `sticker.svg` is hand-drawn for MessengerNative in the same 24x24 Solar Bold visual style (rounded sticker with folded corner and smile); it is not part of the Solar icon collection and carries no third-party license.
+- `tag-horizontal.svg` is from Solar Bold by 480 Design, licensed CC-BY-4.0; source: https://iconsdb.app/icon/solar/tag-horizontal-bold.
 
 ## Send Icon
 

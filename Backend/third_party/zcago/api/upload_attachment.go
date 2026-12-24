@@ -241,10 +241,11 @@ var uploadAttachmentFactory = apiFactory[UploadAttachmentResponse, UploadAttachm
 				typeParam = "11"
 			}
 
+			targetServiceURL := serviceURL
 			if isGroup {
-				serviceURL += "/group"
+				targetServiceURL += "/group"
 			} else {
-				serviceURL += "/message"
+				targetServiceURL += "/message"
 			}
 
 			var (
@@ -271,7 +272,7 @@ var uploadAttachmentFactory = apiFactory[UploadAttachmentResponse, UploadAttachm
 						}
 
 						url := u.MakeURL(
-							serviceURL+pathMap[a.FileType],
+							targetServiceURL+pathMap[a.FileType],
 							map[string]any{"type": typeParam, "params": enc},
 							true,
 						)

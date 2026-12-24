@@ -182,6 +182,14 @@ func parseZaloRich(raw string) (string, []attachment, bool) {
 		action := richString(obj["action"])
 		params := richObject(obj["params"])
 
+		// Some imported histories store sticker payloads without a message type.
+		// Require the category and type fields to avoid treating arbitrary IDs as stickers.
+		if obj["catId"] != nil && obj["type"] != nil {
+			if info, ok := parseStickerMap(obj); ok {
+				return "", []attachment{stickerAttachment("zalo-sticker-0", info)}, true
+			}
+		}
+
 		// 0a) Zalo contact card: action == "recommened.user" (note Zalo's typo).
 		if action == "recommened.user" {
 			name := richString(obj["title"])
@@ -354,7 +362,7 @@ func parseZaloRich(raw string) (string, []attachment, bool) {
 		}
 
 		// 2) Zalo photo/video/media JSON object (from .zl.zip backup or sync, both top-level & params).
-		if (params == nil || (params["fileSize"] == nil && params["fileUrl"] == nil)) && !isZaloFileCard(obj, params) {
+		if (params == nil || (params["fileUrl"] == nil && params["fileExt"] == nil)) && (!isZaloFileCard(obj, params) || isZaloVideoURL(richTrustedMediaURL(richString(obj["oriUrl"]))) || isZaloVideoURL(richTrustedMediaURL(richString(params["oriUrl"])))) {
 			var full, preview string
 			candidates := []string{
 				richString(obj["oriUrl"]),
@@ -522,7 +530,7 @@ func repairRichMessage(tx *sql.Tx, account, thread, id, raw string) (bool, error
 		return false, nil
 	}
 	if outgoing {
-		allowOutgoing := len(cards) == 1 && (cards[0].ID == "zalo-photo-0" || cards[0].ID == "zalo-link-0" || cards[0].Kind == "zalo_contact" || cards[0].Kind == "zalo_call")
+		allowOutgoing := len(cards) == 1 && (cards[0].ID == "zalo-photo-0" || cards[0].ID == "zalo-link-0" || cards[0].Kind == "zalo_contact" || cards[0].Kind == "zalo_call" || cards[0].Kind == "sticker")
 		if !allowOutgoing {
 			return false, nil
 		}

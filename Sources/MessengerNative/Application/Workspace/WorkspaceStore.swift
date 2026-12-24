@@ -30,6 +30,8 @@ final class WorkspaceStore {
 
     var showQuickSwitcher = false
     var threadInfoSearchRequestID: UUID?
+    var zaloSearchHighlightThreadID: String?
+    var zaloSearchHighlightQuery = ""
     var unifiedSearch = ""
     var unifiedUnreadOnly = false {
         didSet {
@@ -44,6 +46,10 @@ final class WorkspaceStore {
     func openInThreadSearch() {
         showThreadInfo = true
         threadInfoSearchRequestID = UUID()
+    }
+
+    func savedDraftText(for provider: MessagingProviderID, threadID: String) -> String? {
+        providers[provider]?.session.savedDraftText(for: threadID)
     }
 
     private static let unifiedPinsKey = "unified.inbox.pins"
@@ -63,6 +69,9 @@ final class WorkspaceStore {
         precondition(Set(providers.map(\.id)).count == providers.count)
         self.providers = Dictionary(uniqueKeysWithValues: providers.map { ($0.id, $0) })
         self.activeProviderID = providers[0].id
+        NotificationManager.shared.onOpenProviderThread = { [weak self] provider, conversationID, accountID in
+            self?.openExternalConversation(provider: provider, id: conversationID, accountID: accountID)
+        }
         for provider in providers {
             let id = provider.id
             provider.setOpenConversationHandler { [weak self] conversationID, accountID in

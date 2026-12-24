@@ -6,6 +6,9 @@ struct ThreadInfoView: View {
     var onCustomizeNicknames: (ThreadParticipant?) -> Void = { _ in }
     @State private var library: SharedTab?
     @State private var showSearchPage = false
+    @State private var zaloSubpage: ZaloToolPage?
+    @State private var zaloProfileThread: String?
+    @State private var showZaloBatchForward = false
 
     @State var expandedSections: Set<InfoSection> = []
     @State private var hoveredSection: InfoSection?
@@ -71,9 +74,9 @@ struct ThreadInfoView: View {
 
     var body: some View {
         ZStack {
-            info.opacity((library == nil && !showSearchPage) ? 1 : 0)
-                .allowsHitTesting(library == nil && !showSearchPage)
-                .accessibilityHidden(library != nil || showSearchPage)
+            info.opacity((library == nil && !showSearchPage && zaloSubpage == nil) ? 1 : 0)
+                .allowsHitTesting(library == nil && !showSearchPage && zaloSubpage == nil)
+                .accessibilityHidden(library != nil || showSearchPage || zaloSubpage != nil)
             if let library {
                 SharedLibrary(store: store, tab: library) { self.library = nil }
             } else if showSearchPage, let threadID = store.selectedThreadID {
@@ -81,22 +84,39 @@ struct ThreadInfoView: View {
                     showSearchPage = false
                     store.threadInfoSearchRequestID = nil
                 }
+            } else if let zaloSubpage, let threadID = store.selectedThreadID {
+                ZaloInfoSubpage(store: store, threadID: threadID, page: zaloSubpage) {
+                    self.zaloSubpage = nil
+                }
+            }
+        }
+        .sheet(isPresented: $showZaloBatchForward) {
+            if let zalo = store.zaloSession, let threadID = store.selectedThreadID {
+                ZaloBatchForwardView(store: zalo, threadID: threadID)
+            }
+        }
+        .sheet(isPresented: Binding(get: { zaloProfileThread != nil }, set: { if !$0 { zaloProfileThread = nil } })) {
+            if let threadID = zaloProfileThread, let api = store.zaloSession?.api {
+                ZaloProfileView(threadID: threadID, fallbackName: title, api: api)
             }
         }
         .onAppear {
             if store.threadInfoSearchRequestID != nil {
                 library = nil
+                zaloSubpage = nil
                 showSearchPage = true
             }
         }
         .onChange(of: store.threadInfoSearchRequestID) { _, newValue in
             if newValue != nil {
                 library = nil
+                zaloSubpage = nil
                 showSearchPage = true
             }
         }
         .onChange(of: store.selectedThreadID) { _, _ in
             library = nil
+            zaloSubpage = nil
             showSearchPage = false
             store.threadInfoSearchRequestID = nil
         }
@@ -141,6 +161,11 @@ struct ThreadInfoView: View {
 
                 // 3 Circular Quick Action Buttons
                 HStack(spacing: 4) {
+                    if store.activeProviderID == .zalo, let threadID = store.selectedThreadID, threadID.hasPrefix("u-") {
+                        quickActionButton(icon: .userCircle, label: store.l10n.text("Hồ sơ Zalo", "Zalo Profile")) {
+                            zaloProfileThread = threadID
+                        }
+                    }
                     if let href = store.activeHeader?.href,
                        store.conversationURL(for: href) != nil {
                         quickActionButton(
@@ -167,6 +192,7 @@ struct ThreadInfoView: View {
                         label: store.l10n.search
                     ) {
                         library = nil
+                        zaloSubpage = nil
                         showSearchPage = true
                         store.threadInfoSearchRequestID = UUID()
                     }
@@ -176,9 +202,12 @@ struct ThreadInfoView: View {
 
                 Divider().padding(.horizontal, 20)
 
-                // 4 Collapsible Accordion Sections
+                // Collapsible Accordion Sections
                 VStack(spacing: 2) {
-                    ForEach(InfoSection.allCases.filter { ($0 != .members || store.activeThreadIsGroup) && ($0 != .manage || store.capabilities.contains(.conversationManagement) || isPendingMessageRequest || (store.activeThreadIsGroup && store.capabilities.contains(.groupManagement))) }) { section in
+                    ForEach(InfoSection.allCases.filter {
+                        ($0 != .members || store.activeThreadIsGroup) &&
+                        ($0 != .manage || store.activeProviderID == .zalo || store.capabilities.contains(.conversationManagement) || isPendingMessageRequest || (store.activeThreadIsGroup && store.capabilities.contains(.groupManagement)))
+                    }) { section in
                         accordionSection(section)
                     }
                 }
@@ -272,12 +301,27 @@ struct ThreadInfoView: View {
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(.tertiary).modifier(InfoRow())
                 }
+                if store.activeProviderID == .zalo, store.selectedThreadID != nil {
+                    if store.zaloSession != nil {
+                        zaloToolRow(icon: .pin, title: store.l10n.text("Tin đã lưu trên máy", "Saved messages")) {
+                            zaloSubpage = .savedMessages
+                        }
+                    }
+                    if store.zaloSession?.api != nil {
+                        zaloToolRow(icon: .layersMinimalistic, title: store.l10n.text("Phân loại hội thoại", "Conversation category")) {
+                            zaloSubpage = .category
+                        }
+                    }
+                }
             }
 
         case .mediaAndFiles:
             VStack(spacing: 2) {
                 ForEach(SharedTab.allCases, id: \.self) { tab in
-                    Button { library = tab } label: {
+                    Button {
+                        zaloSubpage = nil
+                        library = tab
+                    } label: {
                         HStack(spacing: 10) {
                             SolarIcon(name: tab.solarIcon, size: Self.rowIconSize)
                             Text(tab.rawValue)
@@ -293,6 +337,27 @@ struct ThreadInfoView: View {
 
         case .manage:
             VStack(alignment: .leading, spacing: 2) {
+                if store.activeProviderID == .zalo, store.selectedThreadID != nil {
+                    if store.zaloSession != nil {
+                        zaloToolRow(icon: .paintBrush, title: store.l10n.text("Hình nền hội thoại", "Chat wallpaper")) {
+                            zaloSubpage = .wallpaper
+                        }
+                        zaloToolRow(icon: .arrowToTopRight, title: store.l10n.text("Chuyển tiếp nhiều tin", "Batch forward")) {
+                            showZaloBatchForward = true
+                        }
+                    }
+                    if store.zaloSession?.api != nil {
+                        zaloToolRow(icon: .letter, title: store.l10n.text("Tin nhắn hẹn giờ", "Scheduled messages")) {
+                            zaloSubpage = .scheduledMessages
+                        }
+                        zaloToolRow(icon: .bell, title: store.l10n.text("Nhắc hẹn", "Reminders")) {
+                            zaloSubpage = .reminders
+                        }
+                        zaloToolRow(icon: .checkCircle, title: store.l10n.text("Nhắc hẹn trên máy", "Local reminders")) {
+                            zaloSubpage = .localReminders
+                        }
+                    }
+                }
                 if store.activeProviderID == .messenger {
                     Button(action: onCustomizeEmoji) {
                         HStack(spacing: 10) {
@@ -401,6 +466,21 @@ struct ThreadInfoView: View {
                     .buttonStyle(InfoButtonStyle())
                 }
 
+                if store.activeProviderID == .zalo,
+                   let zalo = store.zaloSession,
+                   let threadID = store.selectedThreadID {
+                    let isHidden = zalo.hiddenThreadsUnlocked && zalo.hiddenZaloThreads.contains(where: { $0.id == threadID })
+                    zaloToolRow(
+                        icon: isHidden ? .eye : .eyeOff,
+                        title: isHidden
+                            ? store.l10n.text("Hiện hội thoại", "Unhide chat")
+                            : store.l10n.text("Ẩn hội thoại trên máy", "Hide chat locally")
+                    ) {
+                        let nextHidden = !zalo.hiddenZaloThreads.contains(where: { $0.id == threadID })
+                        Task { await zalo.setThreadHidden(threadID, hidden: nextHidden) }
+                    }
+                }
+
                 Button {
                     store.forceSync()
                 } label: {
@@ -471,6 +551,12 @@ struct ThreadInfoView: View {
             if store.threadParticipants.first?.partial == true {
                 Text(store.l10n.text("Chỉ hiển thị một phần danh sách.", "Only some members are available.")).font(.caption).foregroundStyle(.secondary)
             }
+            if store.activeProviderID == .zalo,
+               store.zaloSession?.api != nil, store.selectedThreadID != nil {
+                zaloToolRow(icon: .link, title: store.l10n.text("Công cụ nhóm Zalo", "Zalo group tools")) {
+                    zaloSubpage = .groupTools
+                }
+            }
             if let error = store.participantActionErrorMessage {
                 Text(error)
                     .font(.googleSans(size: 11, weight: .medium))
@@ -507,6 +593,19 @@ struct ThreadInfoView: View {
         case .zalo: return member.canEditNickname == true && !member.isSelf
         case .instagram: return false
         }
+    }
+
+    private func zaloToolRow(icon: SolarIconName, title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                SolarIcon(name: icon, size: Self.rowIconSize)
+                Text(title)
+                    .font(.googleSans(size: 12.5, weight: .medium))
+            }
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(InfoButtonStyle())
     }
 
     private func memberBadge(_ text: String) -> some View {

@@ -18,19 +18,24 @@ import (
 )
 
 type thread struct {
-	Members     []avatarMember `json:"members,omitempty"`
-	MemberCount int            `json:"memberCount,omitempty"`
-	ID          string         `json:"id"`
+	Categories          []zaloCategory `json:"categories,omitempty"`
+	IsStranger          *bool          `json:"isStranger,omitempty"`
+	Category            string         `json:"category"`
+	Priority            int            `json:"priority"`
+	HiddenLocal         bool           `json:"hiddenLocal"`
+	Members             []avatarMember `json:"members,omitempty"`
+	MemberCount         int            `json:"memberCount,omitempty"`
+	ID                  string         `json:"id"`
 	Title               string         `json:"title"`
 	AvatarURL           string         `json:"avatarURL"`
 	Snippet             string         `json:"snippet"`
 	LastMessageOutgoing bool           `json:"lastMessageOutgoing,omitempty"`
 	LastSenderName      string         `json:"lastSenderName,omitempty"`
 	UpdatedAt           int64          `json:"updatedAt"`
-	Unread    bool           `json:"unread"`
-	IsGroup   bool           `json:"isGroup"`
-	Muted     bool           `json:"muted"`
-	Pinned    bool           `json:"pinned"`
+	Unread              bool           `json:"unread"`
+	IsGroup             bool           `json:"isGroup"`
+	Muted               bool           `json:"muted"`
+	Pinned              bool           `json:"pinned"`
 }
 type avatarMember struct {
 	ID        string `json:"id"`
@@ -76,29 +81,40 @@ type pollContent struct {
 	Question string              `json:"question"`
 	Options  []pollOptionContent `json:"options"`
 }
+type readReceipt struct {
+	UserID          string `json:"userID"`
+	Name            string `json:"name,omitempty"`
+	ReadTimestampMs int64  `json:"readTimestampMs,omitempty"`
+	AvatarURL       string `json:"avatarURL,omitempty"`
+}
 type message struct {
-	ReplyTo     *reply            `json:"replyTo,omitempty"`
-	Attachments []attachment      `json:"attachments"`
-	Mentions    []textMention     `json:"mentions,omitempty"`
-	Reactions   []reactionSummary `json:"reactions,omitempty"`
-	Poll        *pollContent      `json:"poll,omitempty"`
-	MsgType     string            `json:"msgType,omitempty"`
-	Recalled    bool              `json:"recalled,omitempty"`
+	ReplyTo         *reply            `json:"replyTo,omitempty"`
+	Attachments     []attachment      `json:"attachments"`
+	Mentions        []textMention     `json:"mentions,omitempty"`
+	Reactions       []reactionSummary `json:"reactions,omitempty"`
+	ReadReceipts    []readReceipt     `json:"readReceipts,omitempty"`
+	Poll            *pollContent      `json:"poll,omitempty"`
+	MsgType         string            `json:"msgType,omitempty"`
+	Recalled        bool              `json:"recalled,omitempty"`
 	ID              string            `json:"id"`
 	SenderID        string            `json:"senderID"`
 	SenderName      string            `json:"senderName"`
 	SenderAvatarURL string            `json:"senderAvatarURL,omitempty"`
 	Body            string            `json:"body"`
-	Timestamp   int64             `json:"timestamp"`
-	Outgoing    bool              `json:"outgoing"`
+	Timestamp       int64             `json:"timestamp"`
+	Outgoing        bool              `json:"outgoing"`
 }
 
 func initSchema(db *sql.DB) error {
 	_, err := db.Exec(`
+ CREATE TABLE IF NOT EXISTS zalo_assistant_settings(account TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS zalo_assistant_threads(account TEXT NOT NULL, thread TEXT NOT NULL, PRIMARY KEY(account,thread));
  CREATE TABLE IF NOT EXISTS zalo_session(id INTEGER PRIMARY KEY,credentials TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS zalo_threads(account TEXT NOT NULL,id TEXT NOT NULL,title TEXT NOT NULL DEFAULT '',avatar TEXT NOT NULL DEFAULT '',snippet TEXT NOT NULL DEFAULT '',updated INTEGER NOT NULL DEFAULT 0,unread INTEGER NOT NULL DEFAULT 0,is_group INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(account,id));
  CREATE TABLE IF NOT EXISTS zalo_flags(account TEXT NOT NULL,id TEXT NOT NULL,muted INTEGER NOT NULL DEFAULT 0,pinned INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,id));
  CREATE TABLE IF NOT EXISTS zalo_contacts(account TEXT NOT NULL,id TEXT NOT NULL,title TEXT NOT NULL,avatar TEXT NOT NULL,PRIMARY KEY(account,id));
+ CREATE TABLE IF NOT EXISTS zalo_friend_ids(account TEXT NOT NULL,user_id TEXT NOT NULL,PRIMARY KEY(account,user_id));
+ CREATE TABLE IF NOT EXISTS zalo_friend_sync(account TEXT PRIMARY KEY,completed INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS zalo_group_avatars(account TEXT NOT NULL,id TEXT NOT NULL,members TEXT NOT NULL,member_count INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,id));
  CREATE TABLE IF NOT EXISTS zalo_messages(account TEXT NOT NULL,thread TEXT NOT NULL,id TEXT NOT NULL,sender TEXT NOT NULL,name TEXT NOT NULL,body TEXT NOT NULL,ts INTEGER NOT NULL,outgoing INTEGER NOT NULL,PRIMARY KEY(account,thread,id));
  CREATE INDEX IF NOT EXISTS zalo_message_time ON zalo_messages(account,thread,ts);
@@ -107,9 +123,21 @@ func initSchema(db *sql.DB) error {
  CREATE TABLE IF NOT EXISTS zalo_message_replies(account TEXT NOT NULL,thread TEXT NOT NULL,message TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(account,thread,message));
  CREATE TABLE IF NOT EXISTS zalo_message_media(account TEXT NOT NULL,thread TEXT NOT NULL,message TEXT NOT NULL,attachments TEXT NOT NULL,PRIMARY KEY(account,thread,message));
  CREATE TABLE IF NOT EXISTS zalo_message_reactions(account TEXT NOT NULL,thread TEXT NOT NULL,message TEXT NOT NULL,reactor_id TEXT NOT NULL,icon TEXT NOT NULL,updated_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,thread,message,reactor_id));
+ CREATE TABLE IF NOT EXISTS zalo_read_receipts(account TEXT NOT NULL,thread TEXT NOT NULL,contact_id TEXT NOT NULL,read_at INTEGER NOT NULL,PRIMARY KEY(account,thread,contact_id));
+ CREATE INDEX IF NOT EXISTS zalo_read_receipts_thread ON zalo_read_receipts(account,thread,read_at DESC);
  CREATE TABLE IF NOT EXISTS zalo_thread_prefs(account TEXT NOT NULL,id TEXT NOT NULL,category TEXT NOT NULL DEFAULT '',priority INTEGER NOT NULL DEFAULT 0,wallpaper_json TEXT NOT NULL DEFAULT '',hidden_local INTEGER NOT NULL DEFAULT 0,draft TEXT NOT NULL DEFAULT '',PRIMARY KEY(account,id));
+ CREATE TABLE IF NOT EXISTS zalo_categories(account TEXT NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,color TEXT NOT NULL,position INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,id),UNIQUE(account,name));
+ CREATE TABLE IF NOT EXISTS zalo_thread_categories(account TEXT NOT NULL,thread TEXT NOT NULL,category_id TEXT NOT NULL,PRIMARY KEY(account,thread,category_id));
+ CREATE INDEX IF NOT EXISTS zalo_thread_categories_by_category ON zalo_thread_categories(account,category_id,thread);
+ CREATE TABLE IF NOT EXISTS zalo_category_bootstrap(account TEXT PRIMARY KEY,defaults_seeded INTEGER NOT NULL DEFAULT 0,legacy_migrated INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS zalo_message_flags(account TEXT NOT NULL,thread TEXT NOT NULL,message TEXT NOT NULL,starred INTEGER NOT NULL DEFAULT 0,local_pinned INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,thread,message));
  CREATE TABLE IF NOT EXISTS zalo_keyword_rules(account TEXT NOT NULL,id TEXT NOT NULL,pattern TEXT NOT NULL,match_mode TEXT NOT NULL DEFAULT 'contains',reply_text TEXT NOT NULL,scope TEXT NOT NULL DEFAULT 'direct',enabled INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(account,id));
+ CREATE TABLE IF NOT EXISTS zalo_quick_replies(account TEXT NOT NULL,id TEXT NOT NULL,shortcut TEXT NOT NULL,text TEXT NOT NULL,PRIMARY KEY(account,id),UNIQUE(account,shortcut));
+ CREATE TABLE IF NOT EXISTS zalo_keyword_settings(account TEXT PRIMARY KEY,settings TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS zalo_keyword_cooldowns(account TEXT NOT NULL,thread TEXT NOT NULL,sent_at INTEGER NOT NULL,PRIMARY KEY(account,thread));
+ CREATE TABLE IF NOT EXISTS zalo_keyword_status(account TEXT PRIMARY KEY,attempt_at INTEGER NOT NULL,state TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS zalo_custom_sticker_packs(account TEXT PRIMARY KEY,packs TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS zalo_local_reminders(account TEXT NOT NULL,id TEXT NOT NULL,thread TEXT NOT NULL,title TEXT NOT NULL,remind_at INTEGER NOT NULL,completed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,id));
  CREATE TABLE IF NOT EXISTS zalo_scheduled_messages(account TEXT NOT NULL,id TEXT NOT NULL,thread TEXT NOT NULL,body TEXT NOT NULL,send_at INTEGER NOT NULL,state TEXT NOT NULL DEFAULT 'pending',error TEXT NOT NULL DEFAULT '',PRIMARY KEY(account,id));
  CREATE TABLE IF NOT EXISTS zalo_sends(account TEXT NOT NULL,request_id TEXT NOT NULL,thread TEXT NOT NULL,body TEXT NOT NULL,state TEXT NOT NULL,message_id TEXT NOT NULL DEFAULT '',reply_to TEXT NOT NULL DEFAULT '',PRIMARY KEY(account,request_id));
  CREATE TABLE IF NOT EXISTS zalo_sticker_cache(id INTEGER PRIMARY KEY,cate_id INTEGER NOT NULL DEFAULT 0,sticker_type INTEGER NOT NULL DEFAULT 7,static_url TEXT NOT NULL,sprite_url TEXT NOT NULL DEFAULT '',total_frames INTEGER NOT NULL DEFAULT 0,duration_ms INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL DEFAULT 0);
@@ -123,6 +151,15 @@ func initSchema(db *sql.DB) error {
 	}
 	if hasReply == 0 {
 		if _, err = db.Exec("ALTER TABLE zalo_sends ADD COLUMN reply_to TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
+	var hasCreated int
+	if err = db.QueryRow("SELECT count(*) FROM pragma_table_info('zalo_sends') WHERE name='created_at'").Scan(&hasCreated); err != nil {
+		return err
+	}
+	if hasCreated == 0 {
+		if _, err = db.Exec("ALTER TABLE zalo_sends ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0"); err != nil {
 			return err
 		}
 	}
@@ -550,6 +587,17 @@ func (s *state) saveMessage(account string, m model.Message, group bool, histori
 	if group || v.Outgoing {
 		title = strings.TrimPrefix(strings.TrimPrefix(key, "g-"), "u-")
 	}
+	unread := n > 0 && !v.Outgoing && !historical
+	if s.monitorOnly && historical && n > 0 && !v.Outgoing && !v.Recalled {
+		var previous int64
+		err := tx.QueryRow("SELECT updated FROM zalo_threads WHERE account=? AND id=?", account, key).Scan(&previous)
+		if err == nil {
+			unread = v.Timestamp > previous
+		} else if errors.Is(err, sql.ErrNoRows) {
+			// A newly discovered conversation may have no local baseline yet.
+			unread = v.Timestamp > time.Now().Add(-24*time.Hour).UnixMilli()
+		}
+	}
 	if !group {
 		var contactName, contactAvatar string
 		if tx.QueryRow("SELECT title,avatar FROM zalo_contacts WHERE account=? AND id=?", account, strings.TrimPrefix(key, "u-")).Scan(&contactName, &contactAvatar) == nil {
@@ -563,7 +611,11 @@ func (s *state) saveMessage(account string, m model.Message, group bool, histori
 			return "Attachment"
 		}
 		return v.Body
-	}(), v.Timestamp, n > 0 && !v.Outgoing && !historical, group)
+	}(), v.Timestamp, unread, group)
+	if err == nil && !historical && !v.Outgoing && v.SenderID != "" && v.SenderID != account && v.Timestamp > 0 {
+		_, _ = tx.Exec(`INSERT INTO zalo_read_receipts(account,thread,contact_id,read_at) VALUES(?,?,?,?)
+ ON CONFLICT(account,thread,contact_id) DO UPDATE SET read_at=MAX(zalo_read_receipts.read_at,excluded.read_at)`, account, key, v.SenderID, v.Timestamp)
+	}
 	if err != nil {
 		return false, fmt.Errorf("save thread: %w", err)
 	}
@@ -576,6 +628,9 @@ func (s *state) saveMessage(account string, m model.Message, group bool, histori
 	return n > 0, nil
 }
 func (s *state) syncContacts(ctx context.Context, c zcago.API, account string) {
+	_, _ = s.db.ExecContext(ctx, `INSERT INTO zalo_friend_sync(account,completed) VALUES(?,0) ON CONFLICT(account) DO UPDATE SET completed=0`, account)
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM zalo_friend_ids WHERE account=?`, account)
+	complete := false
 	for page := 1; page <= 200 && ctx.Err() == nil; page++ {
 		users, err := c.GetAllFriends(ctx, model.OffsetPaginationOptions{Count: 200, Page: page})
 		if err != nil || users == nil {
@@ -587,6 +642,7 @@ func (s *state) syncContacts(ctx context.Context, c zcago.API, account string) {
 		}
 		for _, u := range *users {
 			if u.UserId != "" {
+				_, _ = tx.ExecContext(ctx, `INSERT OR IGNORE INTO zalo_friend_ids(account,user_id) VALUES(?,?)`, account, u.UserId)
 				_, _ = tx.ExecContext(ctx, "INSERT OR REPLACE INTO zalo_contacts VALUES(?,?,?,?)", account, u.UserId, display(u), u.Avatar)
 				_, _ = tx.ExecContext(ctx, "UPDATE zalo_threads SET title=?,avatar=? WHERE account=? AND id=?", display(u), u.Avatar, account, threadKey(u.UserId, false))
 			}
@@ -594,8 +650,13 @@ func (s *state) syncContacts(ctx context.Context, c zcago.API, account string) {
 		_ = tx.Commit()
 		s.revision.Add(1)
 		if len(*users) < 200 {
+			complete = true
 			break
 		}
+	}
+	if complete && ctx.Err() == nil {
+		_, _ = s.db.ExecContext(ctx, `INSERT INTO zalo_friend_sync(account,completed) VALUES(?,1) ON CONFLICT(account) DO UPDATE SET completed=1`, account)
+		s.revision.Add(1)
 	}
 	groups, err := c.GetAllGroups(ctx)
 	if err != nil || groups == nil {
@@ -799,8 +860,10 @@ func (s *state) listen(ctx context.Context, c zcago.API, account string) {
 				}
 			case ty := <-ln.Typing():
 				s.handleTypingEvent(account, ty)
-			case <-ln.DeliveredMessages():
-			case <-ln.SeenMessages():
+			case delivered := <-ln.DeliveredMessages():
+				s.handleDeliveredEvents(ctx, c, account, delivered)
+			case seen := <-ln.SeenMessages():
+				s.handleSeenEvents(ctx, c, account, seen)
 			case u := <-ln.Undo():
 				s.handleUndoEvent(account, u)
 			case <-ln.UploadAttachment():

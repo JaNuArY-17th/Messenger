@@ -10,6 +10,8 @@ struct InboxRowModel: Equatable {
     let isCompact: Bool
     let tapToOpenText: String
     var youLabel: String = "You"
+    var draftPreview: String? = nil
+    var draftStatusText: String = "Draft"
     let hasUncertainSend: Bool
     let uncertainSendHelp: String
     let isPinned: Bool
@@ -17,6 +19,38 @@ struct InboxRowModel: Equatable {
     let isChecked: Bool
     let isMenuOpen: Bool
     let provider: MessagingProviderID?
+    var categoryBadges: [InboxCategoryBadge] = []
+}
+
+struct InboxCategoryBadge: Equatable {
+    let name: String
+    let color: String
+}
+
+private extension NSColor {
+    convenience init?(hexColor: String) {
+        let digits = hexColor.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        guard digits.count == 6, let value = UInt64(digits, radix: 16) else { return nil }
+        self.init(srgbRed: CGFloat((value >> 16) & 0xff) / 255, green: CGFloat((value >> 8) & 0xff) / 255, blue: CGFloat(value & 0xff) / 255, alpha: 1)
+    }
+}
+
+private func categoryTagAttachment(colorHex: String) -> NSAttributedString {
+    let image = NSImage(size: NSSize(width: 13, height: 13), flipped: false) { rect in
+        guard let url = Bundle.module.url(forResource: "tag-horizontal", withExtension: "svg", subdirectory: "Icons"),
+              let source = NSImage(contentsOf: url) else { return false }
+        NSGraphicsContext.saveGraphicsState()
+        source.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+        NSGraphicsContext.current?.compositingOperation = .sourceAtop
+        (NSColor(hexColor: colorHex) ?? .secondaryLabelColor).set()
+        NSBezierPath(rect: rect).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        return true
+    }
+    let attachment = NSTextAttachment()
+    attachment.image = image
+    attachment.bounds = CGRect(x: 0, y: -2, width: 13, height: 13)
+    return NSAttributedString(attachment: attachment)
 }
 
 enum InboxTableRow: Equatable {
@@ -288,7 +322,13 @@ final class FastInboxRowCellView: NSTableCellView {
         warningImageView.isHidden = !model.hasUncertainSend
         warningImageView.toolTip = model.hasUncertainSend ? model.uncertainSendHelp : nil
 
-        if !thread.timestampText.isEmpty {
+        let hasDraft = (model.draftPreview?.isEmpty == false)
+        if hasDraft {
+            timestampLabel.isHidden = false
+            timestampLabel.stringValue = model.draftStatusText
+            timestampLabel.font = GoogleSansFont.nsFont(size: 11, weight: .medium)
+            timestampLabel.textColor = selectedTextWhite ? .white : .systemRed
+        } else if !thread.timestampText.isEmpty {
             timestampLabel.isHidden = false
             timestampLabel.stringValue = thread.timestampText
             timestampLabel.font = GoogleSansFont.nsFont(size: 11, weight: thread.isUnread ? .semibold : .regular)
@@ -299,11 +339,36 @@ final class FastInboxRowCellView: NSTableCellView {
             timestampLabel.isHidden = true
         }
 
-        snippetLabel.stringValue = thread.formattedSnippet(youLabel: model.youLabel, fallback: model.tapToOpenText)
         snippetLabel.font = GoogleSansFont.nsFont(size: 12, weight: thread.isUnread ? .medium : .regular)
         snippetLabel.textColor = selectedTextWhite
             ? NSColor.white.withAlphaComponent(0.84)
             : (selectedTextBlack ? NSColor.black.withAlphaComponent(0.84) : (thread.isUnread ? .labelColor : .secondaryLabelColor))
+        let snippet: String
+        if let draft = model.draftPreview, !draft.isEmpty {
+            snippet = draft
+        } else {
+            snippet = thread.formattedSnippet(youLabel: model.youLabel, fallback: model.tapToOpenText)
+        }
+        if model.categoryBadges.isEmpty {
+            snippetLabel.stringValue = snippet
+        } else {
+            let value = NSMutableAttributedString(string: "")
+            for badge in model.categoryBadges.prefix(2) {
+                value.append(categoryTagAttachment(colorHex: badge.color))
+                value.append(NSAttributedString(string: " "))
+            }
+            if model.categoryBadges.count > 2 {
+                value.append(NSAttributedString(string: "+\(model.categoryBadges.count - 2)  ", attributes: [
+                    .font: GoogleSansFont.nsFont(size: 11, weight: .medium),
+                    .foregroundColor: NSColor.secondaryLabelColor
+                ]))
+            }
+            value.append(NSAttributedString(string: snippet, attributes: [
+                .font: snippetLabel.font ?? GoogleSansFont.nsFont(size: 12),
+                .foregroundColor: selectedTextWhite ? NSColor.white.withAlphaComponent(0.78) : .secondaryLabelColor
+            ]))
+            snippetLabel.attributedStringValue = value
+        }
 
         mutedImageView.isHidden = !thread.isMuted
         unreadDotLayer.isHidden = !thread.isUnread

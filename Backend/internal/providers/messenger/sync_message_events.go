@@ -91,12 +91,20 @@ func persistSyncMessages(ctx context.Context, tx *sql.Tx, batch *table.LSTable, 
 			return err
 		}
 	}
+	hasReadReceipts := schema.TxTableExists(ctx, tx, "thread_read_receipts")
 	for _, reaction := range batch.LSUpsertReaction {
 		if err := schema.TouchMessageThread(ctx, tx, touchedThreads, reaction.MessageId); err != nil {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO reactions (message_id, actor_id, emoji, count) VALUES (?, ?, ?, 1) ON CONFLICT(message_id, actor_id) DO UPDATE SET emoji=excluded.emoji`, reaction.MessageId, strconv.FormatInt(reaction.ActorId, 10), reaction.Reaction); err != nil {
 			return err
+		}
+		if hasReadReceipts && reaction.ActorId > 0 && (selfUserID == 0 || reaction.ActorId != selfUserID) {
+			var msgThreadID string
+			var msgTs int64
+			if err := tx.QueryRowContext(ctx, `SELECT thread_id, timestamp FROM messages WHERE id=? LIMIT 1`, reaction.MessageId).Scan(&msgThreadID, &msgTs); err == nil && msgThreadID != "" && msgTs > 0 {
+				_, _ = tx.ExecContext(ctx, `INSERT INTO thread_read_receipts (thread_id, contact_id, read_at) VALUES (?, ?, ?) ON CONFLICT(thread_id, contact_id) DO UPDATE SET read_at=MAX(thread_read_receipts.read_at, excluded.read_at)`, msgThreadID, strconv.FormatInt(reaction.ActorId, 10), msgTs)
+			}
 		}
 	}
 	return nil

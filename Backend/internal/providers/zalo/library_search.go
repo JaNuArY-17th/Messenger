@@ -4,14 +4,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"messenger-native/backend/internal/infrastructure/httpapi"
 )
 
 type libraryItem struct {
-	MessageID  string `json:"messageID"`
-	Timestamp  int64  `json:"timestamp"`
-	SenderName string `json:"senderName"`
+	MessageID  string     `json:"messageID"`
+	Timestamp  int64      `json:"timestamp"`
+	SenderName string     `json:"senderName"`
 	Attachment attachment `json:"attachment"`
 }
 
@@ -73,57 +74,68 @@ func (s *state) threadLibrary(w http.ResponseWriter, r *http.Request) {
 func (s *state) searchMessages(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	threadFilter := strings.TrimSpace(r.URL.Query().Get("thread"))
-	if len(q) < 2 || len(q) > 200 {
+	runes := utf8.RuneCountInString(q)
+	if runes < 1 || len(q) > 200 {
 		httpapi.WriteJSON(w, []any{})
 		return
 	}
 	account := httpapi.AccountID(r.Context())
 	type hit struct {
-		ThreadID   string `json:"threadID"`
-		MessageID  string `json:"messageID"`
-		SenderName string `json:"senderName"`
-		Body       string `json:"body"`
-		Timestamp  int64  `json:"timestamp"`
+		ThreadID        string `json:"threadID"`
+		MessageID       string `json:"messageID"`
+		SenderID        string `json:"senderID"`
+		SenderName      string `json:"senderName"`
+		SenderAvatarURL string `json:"senderAvatarURL,omitempty"`
+		Body            string `json:"body"`
+		Timestamp       int64  `json:"timestamp"`
+		Outgoing        bool   `json:"outgoing"`
 	}
 	results := []hit{}
 	var err error
-	queryFTS := `SELECT m.thread, m.id, m.name, m.body, m.ts FROM zalo_messages_fts f JOIN zalo_messages m ON m.account=f.account AND m.thread=f.thread AND m.id=f.id WHERE f.account=? AND zalo_messages_fts MATCH ? AND m.recalled=0`
-	args := []any{account, `"` + strings.ReplaceAll(q, `"`, `""`) + `"`}
-	if threadFilter != "" {
-		queryFTS += " AND m.thread=?"
-		args = append(args, threadFilter)
-	}
-	queryFTS += " ORDER BY m.ts DESC LIMIT 300"
-	rows, qErr := s.db.QueryContext(r.Context(), queryFTS, args...)
-	if qErr == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var h hit
-			if rows.Scan(&h.ThreadID, &h.MessageID, &h.SenderName, &h.Body, &h.Timestamp) == nil {
-				results = append(results, h)
-			}
+	if runes >= 2 {
+		queryFTS := `SELECT m.thread, m.id, m.sender, COALESCE(NULLIF(c.title,''), NULLIF(m.name,''), m.sender), COALESCE(c.avatar,''), m.body, m.ts, m.outgoing FROM zalo_messages_fts f JOIN zalo_messages m ON m.account=f.account AND m.thread=f.thread AND m.id=f.id LEFT JOIN zalo_contacts c ON c.account=m.account AND c.id=m.sender WHERE f.account=? AND zalo_messages_fts MATCH ? AND m.recalled=0`
+		args := []any{account, `"` + strings.ReplaceAll(q, `"`, `""`) + `"`}
+		if threadFilter != "" {
+			queryFTS += " AND m.thread=?"
+			args = append(args, threadFilter)
 		}
-		err = rows.Err()
-	} else {
-		queryLike := `SELECT thread, id, name, body, ts FROM zalo_messages WHERE account=? AND recalled=0 AND instr(lower(body), lower(?))>0`
+		queryFTS += " ORDER BY m.ts DESC LIMIT 300"
+		if rows, qErr := s.db.QueryContext(r.Context(), queryFTS, args...); qErr == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var h hit
+				var outgoing int
+				if rows.Scan(&h.ThreadID, &h.MessageID, &h.SenderID, &h.SenderName, &h.SenderAvatarURL, &h.Body, &h.Timestamp, &outgoing) == nil {
+					h.Outgoing = outgoing != 0
+					results = append(results, h)
+				}
+			}
+			err = rows.Err()
+		}
+	}
+	if err == nil && len(results) == 0 {
+		queryLike := `SELECT m.thread, m.id, m.sender, COALESCE(NULLIF(c.title,''), NULLIF(m.name,''), m.sender), COALESCE(c.avatar,''), m.body, m.ts, m.outgoing FROM zalo_messages m LEFT JOIN zalo_contacts c ON c.account=m.account AND c.id=m.sender WHERE m.account=? AND m.recalled=0 AND instr(lower(m.body), lower(?))>0`
 		likeArgs := []any{account, q}
 		if threadFilter != "" {
-			queryLike += " AND thread=?"
+			queryLike += " AND m.thread=?"
 			likeArgs = append(likeArgs, threadFilter)
 		}
-		queryLike += " ORDER BY ts DESC LIMIT 300"
-		rows, err = s.db.QueryContext(r.Context(), queryLike, likeArgs...)
-		if err != nil {
+		queryLike += " ORDER BY m.ts DESC LIMIT 300"
+		rows, lErr := s.db.QueryContext(r.Context(), queryLike, likeArgs...)
+		if lErr != nil {
 			http.Error(w, "Database unavailable", 500)
 			return
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var h hit
-			if rows.Scan(&h.ThreadID, &h.MessageID, &h.SenderName, &h.Body, &h.Timestamp) == nil {
+			var outgoing int
+			if rows.Scan(&h.ThreadID, &h.MessageID, &h.SenderID, &h.SenderName, &h.SenderAvatarURL, &h.Body, &h.Timestamp, &outgoing) == nil {
+				h.Outgoing = outgoing != 0
 				results = append(results, h)
 			}
 		}
+		err = rows.Err()
 	}
 	if err != nil {
 		http.Error(w, "Database unavailable", 500)
@@ -219,21 +231,59 @@ func (s *state) toggleMessageFlag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	account := httpapi.AccountID(r.Context())
+	// Update only the supplied flags in a single statement so concurrent save
+	// and pin actions cannot overwrite each other.
+	_, err := s.db.ExecContext(r.Context(), `INSERT INTO zalo_message_flags(account,thread,message,starred,local_pinned)
+		VALUES(?,?,?,coalesce(?,0),coalesce(?,0))
+		ON CONFLICT(account,thread,message) DO UPDATE SET
+		starred=coalesce(?,zalo_message_flags.starred),
+		local_pinned=coalesce(?,zalo_message_flags.local_pinned)`,
+		account, key, in.MessageID, in.Starred, in.LocalPinned, in.Starred, in.LocalPinned)
 	var starred, pinned bool
-	_ = s.db.QueryRowContext(r.Context(), "SELECT starred, local_pinned FROM zalo_message_flags WHERE account=? AND thread=? AND message=?", account, key, in.MessageID).Scan(&starred, &pinned)
-	if in.Starred != nil {
-		starred = *in.Starred
-	}
-	if in.LocalPinned != nil {
-		pinned = *in.LocalPinned
-	}
-	_, err := s.db.ExecContext(r.Context(), `INSERT INTO zalo_message_flags(account,thread,message,starred,local_pinned) VALUES(?,?,?,?,?)
- ON CONFLICT(account,thread,message) DO UPDATE SET starred=excluded.starred, local_pinned=excluded.local_pinned`,
-		account, key, in.MessageID, starred, pinned)
+
 	if err != nil {
 		http.Error(w, "Database unavailable", 500)
 		return
 	}
+	_ = s.db.QueryRowContext(r.Context(), "SELECT starred,local_pinned FROM zalo_message_flags WHERE account=? AND thread=? AND message=?", account, key, in.MessageID).Scan(&starred, &pinned)
 	s.revision.Add(1)
 	httpapi.WriteJSON(w, map[string]any{"state": "updated", "starred": starred, "localPinned": pinned})
+}
+
+func (s *state) savedMessages(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("id")
+	if _, _, ok := parseThread(key); !ok {
+		http.Error(w, "Invalid thread", 400)
+		return
+	}
+	rows, err := s.db.QueryContext(r.Context(), `SELECT m.id,m.body,m.ts,f.starred,f.local_pinned
+		FROM zalo_message_flags f JOIN zalo_messages m ON m.account=f.account AND m.thread=f.thread AND m.id=f.message
+		WHERE f.account=? AND f.thread=? AND (f.starred=1 OR f.local_pinned=1) AND m.recalled=0 ORDER BY m.ts DESC`,
+		httpapi.AccountID(r.Context()), key)
+	if err != nil {
+		http.Error(w, "Database unavailable", 500)
+		return
+	}
+	defer rows.Close()
+	type saved struct {
+		ID        string `json:"id"`
+		Body      string `json:"body"`
+		Timestamp int64  `json:"timestamp"`
+		Starred   bool   `json:"starred"`
+		Pinned    bool   `json:"pinned"`
+	}
+	out := []saved{}
+	for rows.Next() {
+		var item saved
+		if rows.Scan(&item.ID, &item.Body, &item.Timestamp, &item.Starred, &item.Pinned) != nil {
+			http.Error(w, "Database unavailable", 500)
+			return
+		}
+		out = append(out, item)
+	}
+	if rows.Err() != nil {
+		http.Error(w, "Database unavailable", 500)
+		return
+	}
+	httpapi.WriteJSON(w, out)
 }

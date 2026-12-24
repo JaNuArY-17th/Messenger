@@ -245,7 +245,8 @@ final class FastTextMessageCellView: NSTableCellView {
             }
         }
 
-        if config.isZaloReactionStyle {
+        let showBubbleTime = config.isZaloReactionStyle && (grouping.position == .single || grouping.position == .bottom)
+        if showBubbleTime {
             let shortTime = Self.shortTimeText(for: message)
             timeLabel.stringValue = shortTime
             timeLabel.isHidden = shortTime.isEmpty
@@ -261,14 +262,16 @@ final class FastTextMessageCellView: NSTableCellView {
         let pillColor = message.isOutgoing
             ? NSColor.white.withAlphaComponent(0.18)
             : NSColor.systemBlue.withAlphaComponent(isDark ? 0.28 : 0.16)
-        if (message.mentions?.isEmpty == false) || MetaEmojiText.containsMetaEmoji(message.text) {
+        if (message.mentions?.isEmpty == false) || MetaEmojiText.containsMetaEmoji(message.text)
+            || config.zaloSearchQuery?.isEmpty == false {
             messageLabel.attributedStringValue = MetaEmojiText.makeNSAttributedString(
                 text: message.text,
                 font: font,
                 textColor: textColor,
                 mentions: message.mentions,
                 mentionFont: boldFont,
-                mentionBackground: pillColor
+                mentionBackground: pillColor,
+                searchQuery: config.zaloSearchQuery
             )
         } else {
             messageLabel.stringValue = message.text
@@ -621,6 +624,16 @@ final class FastTextMessageCellView: NSTableCellView {
         let copyItem = NSMenuItem(title: actions.l10n.text("Sao chép", "Copy"), action: #selector(handleCopy), keyEquivalent: "")
         copyItem.target = self
         menu.addItem(copyItem)
+        if actions.onZaloPin != nil && !msg.isOptimistic {
+            let item = NSMenuItem(title: "Ghim trên máy", action: #selector(handleZaloPin), keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+        if actions.onZaloSave != nil && !msg.isOptimistic {
+            let item = NSMenuItem(title: "Lưu trên máy", action: #selector(handleZaloSave), keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
 
         if config.capabilities.contains(.replies) {
             let replyItem = NSMenuItem(title: actions.l10n.text("Trả lời", "Reply"), action: #selector(handleReply), keyEquivalent: "")
@@ -655,6 +668,12 @@ final class FastTextMessageCellView: NSTableCellView {
             unsendItem.target = self
             menu.addItem(unsendItem)
         }
+        if config.zaloCanModerate && !msg.isOutgoing && !msg.isOptimistic {
+            menu.addItem(.separator())
+            let item = NSMenuItem(title: "Xóa cho cả nhóm", action: #selector(handleZaloModerateDelete), keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
         return menu
     }
 
@@ -662,6 +681,16 @@ final class FastTextMessageCellView: NSTableCellView {
         guard let text = currentMessage?.text else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+    @objc private func handleZaloPin() {
+        if let msg = currentMessage { currentActions?.onZaloPin?(msg) }
+    }
+
+    @objc private func handleZaloSave() {
+        if let msg = currentMessage { currentActions?.onZaloSave?(msg) }
+    }
+    @objc private func handleZaloModerateDelete() {
+        if let msg = currentMessage { currentActions?.onZaloModerateDelete?(msg) }
     }
 
     @objc private func handleReply() {

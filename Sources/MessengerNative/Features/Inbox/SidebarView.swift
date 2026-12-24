@@ -7,6 +7,7 @@ struct SidebarView: View {
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
     @Environment(\.colorScheme) private var colorScheme
     @Environment(AppActionMenuController.self) private var actionMenu
+    @AppStorage("zalo.accountBar.enabled") private var showZaloAccountBar = false
     @FocusState private var isSearchFocused: Bool
     @State private var scrollMetrics = ScrollMetricsModel()
     @State private var searchDebounceTask: Task<Void, Never>?
@@ -35,6 +36,9 @@ struct SidebarView: View {
         VStack(spacing: 0) {
             // Liquid Glass Sidebar Header
             VStack(spacing: 10) {
+                if store.activeProviderID == .zalo, showZaloAccountBar, let zalo = store.zaloSession {
+                    ZaloAccountBar(store: zalo)
+                }
                 HStack(alignment: .center, spacing: 8) {
                     InboxFolderTitle(store: store)
                     Spacer()
@@ -107,7 +111,7 @@ struct SidebarView: View {
                     }
                     .buttonStyle(.borderless)
                 } else {
-                HStack(spacing: 7) {
+                HStack(spacing: 3) {
                     SolarIcon(name: .magnifier, size: 13)
                         .foregroundStyle(.secondary)
 
@@ -176,6 +180,10 @@ struct SidebarView: View {
                         store.setUnreadFilter(true)
                     }
                     Spacer()
+                    if store.activeProviderID == .zalo, let zalo = store.zaloSession {
+                        ZaloCategoryFilterButton(store: zalo)
+                            .layoutPriority(1)
+                    }
                 }
                 }
             }
@@ -312,6 +320,15 @@ struct SidebarView: View {
         } message: {
             Text(store.threadActionErrorMessage ?? "")
         }
+        .sheet(isPresented: Binding(
+            get: { store.zaloSession?.showCategoryManagement ?? false },
+            set: { store.zaloSession?.showCategoryManagement = $0 }
+        )) {
+            if let zalo = store.zaloSession {
+                ZaloCategoryManagementView(store: zalo)
+                    .frame(minWidth: 390, minHeight: 462)
+            }
+        }
     }
 
     private func buildInboxRows(
@@ -335,6 +352,9 @@ struct SidebarView: View {
         }
         let selColor = store.activeProviderID.inboxThemeColor
         for thread in filteredThreads {
+            let categoryBadges = store.activeProviderID == .zalo
+                ? (store.zaloSession?.threadCategories[thread.id] ?? []).map { InboxCategoryBadge(name: $0.name, color: $0.color) }
+                : []
             rows.append(.thread(InboxRowModel(
                 stableID: thread.id,
                 thread: thread,
@@ -344,13 +364,16 @@ struct SidebarView: View {
                 isCompact: isCompact,
                 tapToOpenText: store.l10n.tapToOpen,
                 youLabel: store.l10n.selfBadgeLabel,
+                draftPreview: thread.id == store.selectedThreadID ? nil : store.session.savedDraftText(for: thread.id),
+                draftStatusText: store.l10n.unsentDraftLabel,
                 hasUncertainSend: store.hasUncertainSend(threadID: thread.id),
                 uncertainSendHelp: store.l10n.uncertainSendBadge,
                 isPinned: pinnedSet.contains(thread.id),
                 isSelecting: isSelecting,
                 isChecked: selectedIDs.contains(thread.id),
                 isMenuOpen: menuThreadID == thread.id,
-                provider: nil
+                provider: nil,
+                categoryBadges: categoryBadges
             )))
         }
         if store.isLoadingMoreThreads && store.selectedFolder == .chats {
@@ -398,6 +421,20 @@ struct SidebarView: View {
             actions.append(AppMenuAction(title: pinned ? l.text("Bỏ ghim chat", "Unpin chat") : l.text("Ghim chat", "Pin chat"), icon: .pin, startsSection: true) {
                 store.setThreadsPinned([thread.id], pinned: !pinned)
             })
+        }
+        if store.activeProviderID == .zalo, let zalo = store.zaloSession {
+            let assigned = Set(zalo.threadCategories[thread.id, default: []].map(\.id))
+            let categoryActions = zalo.categories.map { category in
+                AppMenuAction(title: category.name, icon: .tagHorizontal, iconColor: Color(categoryHex: category.color), showsCheckmark: assigned.contains(category.id)) {
+                    var updated = Set(zalo.threadCategories[thread.id, default: []].map(\.id))
+                    if updated.contains(category.id) { updated.remove(category.id) }
+                    else { updated.insert(category.id) }
+                    Task { await zalo.assignCategories(Array(updated), to: thread.id) }
+                }
+            } + [AppMenuAction(title: "Quản lý thẻ phân loại", icon: .settings, startsSection: true) {
+                zalo.showCategoryManagement = true
+            }]
+            actions.append(AppMenuAction(title: "Phân loại", icon: .layersMinimalistic, isSelected: !assigned.isEmpty, children: categoryActions))
         }
         if store.capabilities.contains(.conversationManagement) {
             actions.append(AppMenuAction(title: l.text("Chọn đoạn chat", "Select chats"), icon: .checkCircle) {
@@ -524,6 +561,8 @@ struct ThreadRowView: View, @MainActor Equatable {
     let isCompact: Bool
     var tapToOpenText: String = "Tap to open"
     var youLabel: String = "You"
+    var draftPreview: String? = nil
+    var draftStatusText: String = "Draft"
     var hasUncertainSend: Bool = false
     var uncertainSendHelp: String = "Send status needs checking"
     var isPinned: Bool = false
@@ -610,7 +649,11 @@ struct ThreadRowView: View, @MainActor Equatable {
 
                     Spacer(minLength: 4)
 
-                    if !thread.timestampText.isEmpty {
+                    if let draft = draftPreview, !draft.isEmpty {
+                        Text(draftStatusText)
+                            .font(.googleSans(size: 11, weight: .medium))
+                            .foregroundStyle(selectedTextIsWhite ? Color.white : Color.red)
+                    } else if !thread.timestampText.isEmpty {
                         Text(thread.timestampText)
                             .font(.googleSans(size: 11, weight: thread.isUnread ? .semibold : .regular))
                             .foregroundStyle(selectedTextIsWhite ? Color.white : (selectedTextIsBlack ? Color.black.opacity(0.75) : (thread.isUnread ? accentColor : .secondary)))
@@ -618,7 +661,7 @@ struct ThreadRowView: View, @MainActor Equatable {
                 }
 
                 HStack(spacing: 5) {
-                    Text(thread.formattedSnippet(youLabel: youLabel, fallback: tapToOpenText))
+                    Text((draftPreview?.isEmpty == false ? draftPreview! : thread.formattedSnippet(youLabel: youLabel, fallback: tapToOpenText)))
                         .font(.googleSans(size: 12, weight: thread.isUnread ? .medium : .regular))
                         .foregroundStyle(selectedTextIsWhite ? Color.white.opacity(0.84) : (selectedTextIsBlack ? Color.black.opacity(0.84) : (thread.isUnread ? Color.primary : Color.secondary)))
                         .lineLimit(1)

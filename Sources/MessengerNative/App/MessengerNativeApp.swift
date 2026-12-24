@@ -6,8 +6,10 @@ struct MessengerApp: App {
     @State private var store = WorkspaceStore()
     @State private var calls = CallCoordinator()
     @State private var backendProcess = BackendProcess.shared
+    @State private var zaloFloatingChat = ZaloFloatingChatController()
+    @AppStorage("zalo.floatingChat.enabled") private var zaloFloatingChatEnabled = false
     @AppStorage("messenger.appearance.colorScheme") private var appearanceColorScheme = AppearanceColorScheme.system.rawValue
-    @AppStorage("messenger.appearance.liquidGlassEnabled") private var liquidGlassEnabled = true
+    @AppStorage("messenger.appearance.liquidGlassEnabled") private var liquidGlassEnabled = false
 
     private var preferredColorScheme: ColorScheme? {
         AppearanceColorScheme(rawValue: appearanceColorScheme)?.preferredColorScheme
@@ -38,7 +40,10 @@ struct MessengerApp: App {
                 .task {
                     await store.startSession()
                     NotificationManager.shared.updateDockBadge(unreadCount: store.totalUnreadCount)
+                    updateZaloFloatingChat()
                 }
+                .onChange(of: zaloFloatingChatEnabled) { _, _ in updateZaloFloatingChat() }
+                .onChange(of: store.zaloSession?.account) { _, _ in updateZaloFloatingChat() }
                 .onChange(of: store.callAccounts, initial: true) { _, accounts in
                     calls.reconcile(accounts: accounts)
                 }
@@ -50,6 +55,7 @@ struct MessengerApp: App {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     calls.stop()
+                    zaloFloatingChat.close()
                     store.stopProviders()
                     backendProcess.stop()
                 }
@@ -128,5 +134,9 @@ struct MessengerApp: App {
             }
         }
         .menuBarExtraStyle(.window)
+    }
+
+    private func updateZaloFloatingChat() {
+        zaloFloatingChat.update(enabled: zaloFloatingChatEnabled, store: store, calls: calls, liquidGlass: liquidGlassEnabled)
     }
 }

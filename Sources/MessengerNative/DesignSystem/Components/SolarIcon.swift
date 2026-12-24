@@ -50,6 +50,7 @@ enum SolarIconName: String {
     case shield
     case shieldLock = "shield-lock"
     case sticker
+    case tagHorizontal = "tag-horizontal"
     case trash
     case shop
     case smileCircle = "smile-circle"

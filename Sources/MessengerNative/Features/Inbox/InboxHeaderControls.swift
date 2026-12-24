@@ -41,7 +41,7 @@ struct InboxFolderTitle: View {
                     store.switchFolder(folder)
                 }
             }
-            menu.show(at: CGPoint(x: anchor.minX, y: anchor.maxY + 5), actions: actions, width: 180)
+            menu.show(at: CGPoint(x: anchor.minX, y: anchor.maxY + 5), actions: actions, width: 200)
         } label: {
             HStack(spacing: 5) {
                 Text(store.l10n.folderTitle(store.selectedFolder))
@@ -80,9 +80,10 @@ struct InboxFilterPill: View {
             Text(title)
                 .font(.googleSans(size: 11.5, weight: isSelected ? .semibold : .medium))
                 .foregroundStyle(isSelected ? accent : .secondary)
-                .padding(.horizontal, 11)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 5)
                 .liquidGlassPill(selected: isSelected, accent: accent)
+                .fixedSize(horizontal: true, vertical: true)
         }
         .buttonStyle(.plain)
     }

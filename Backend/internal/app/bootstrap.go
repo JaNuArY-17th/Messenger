@@ -20,6 +20,20 @@ func registeredProviders() map[provider.ID]provider.Runtime {
 }
 
 func Run(args []string) int {
+	if len(args) > 0 && args[0] == "zalo-mcp" {
+		flags := flag.NewFlagSet("zalo-mcp", flag.ContinueOnError)
+		flags.SetOutput(os.Stderr)
+		socket := flags.String("socket", "", "Running Zalo backend socket")
+		account := flags.String("account", "", "Selected Zalo account")
+		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 {
+			return 2
+		}
+		if err := zaloMCP(*socket, *account, os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
 	if len(args) > 0 && args[0] == "instagram-cookie-login" {
 		if len(args) != 1 {
 			fmt.Fprintln(os.Stderr, "instagram-cookie-login takes no arguments")

@@ -8,8 +8,11 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
 
     private let isBundledApp: Bool
     private var permissionRequested = false
-    public var isEnabled: Bool = true
+    public var isEnabled: Bool = true {
+        didSet { if !isEnabled { removeZaloReminders() } }
+    }
     public var onOpenThread: (@MainActor (String, String?) -> Void)?
+    var onOpenProviderThread: (@MainActor (MessagingProviderID, String, String?) -> Void)?
     var onOpenCall: (@MainActor (MessagingAccountID) -> Void)?
 
     private override init() {
@@ -75,6 +78,52 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
         UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
     }
 
+    func notifyZaloMessage(_ thread: Conversation, account: String) {
+        guard isBundledApp, isEnabled, !NSApp.isActive else { return }
+        let content = UNMutableNotificationContent()
+        content.title = thread.title
+        content.body = thread.snippet.isEmpty ? "Tin nhắn Zalo mới" : thread.snippet
+        content.sound = .default
+        content.threadIdentifier = thread.id
+        content.userInfo = ["provider": MessagingProviderID.zalo.rawValue, "threadId": thread.id, "accountID": account]
+        let request = UNNotificationRequest(identifier: "zalo_msg_\(UUID().uuidString)", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+    }
+
+    func scheduleZaloReminder(_ reminder: ZaloLocalReminder, account: String) async throws -> Bool {
+        guard isBundledApp else { return false }
+        let identifier = "zalo_reminder_\(account)_\(reminder.id)"
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [identifier])
+        let delay = Double(reminder.remindAt) / 1000 - Date().timeIntervalSince1970
+        guard isEnabled, !reminder.completed, delay > 0 else { return false }
+        let settings = await center.notificationSettings()
+        guard isEnabled, settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return false }
+        let content = UNMutableNotificationContent()
+        content.title = "Nhắc hẹn Zalo"
+        content.body = reminder.title
+        content.sound = .default
+        content.userInfo = ["provider": MessagingProviderID.zalo.rawValue, "threadId": reminder.threadID, "accountID": account]
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, delay), repeats: false)
+        try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: trigger))
+        return true
+    }
+
+    func removeZaloReminder(_ id: String, account: String) {
+        guard isBundledApp else { return }
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["zalo_reminder_\(account)_\(id)"])
+    }
+
+    func removeZaloReminders(account: String? = nil) {
+        guard isBundledApp else { return }
+        let prefix = account.map { "zalo_reminder_\($0)_" } ?? "zalo_reminder_"
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let requests = await center.pendingNotificationRequests()
+            center.removePendingNotificationRequests(withIdentifiers: requests.map(\.identifier).filter { $0.hasPrefix(prefix) })
+        }
+    }
+
     public nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse,
@@ -85,20 +134,27 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
            let id = MessagingProviderID(rawValue: provider),
            let account = userInfo["callAccount"] as? String {
             Task { @MainActor in
-                self.onOpenCall?(MessagingAccountID(provider: id, value: account))
+                if id == .zalo {
+                    NSApp.activate(ignoringOtherApps: true)
+                    NSApp.windows.first(where: { $0.canBecomeMain })?.makeKeyAndOrderFront(nil)
+                } else {
+                    self.onOpenCall?(MessagingAccountID(provider: id, value: account))
+                }
             }
             completionHandler()
             return
         }
         let threadId = (userInfo["threadId"] as? String) ?? response.notification.request.content.threadIdentifier
         let accountID = userInfo["accountID"] as? String
+        let provider = (userInfo["provider"] as? String).flatMap(MessagingProviderID.init(rawValue:))
         Task { @MainActor in
             NSApp.activate(ignoringOtherApps: true)
             if let win = NSApp.windows.first(where: { $0.canBecomeMain }) {
                 win.makeKeyAndOrderFront(nil)
             }
             if !threadId.isEmpty {
-                self.onOpenThread?(threadId, accountID)
+                if let provider { self.onOpenProviderThread?(provider, threadId, accountID) }
+                else { self.onOpenThread?(threadId, accountID) }
             }
         }
         completionHandler()
