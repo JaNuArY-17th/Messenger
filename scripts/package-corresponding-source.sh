@@ -19,6 +19,10 @@ for path in Package.swift Package.resolved LICENSE RELEASING.md Resources Source
         cp -R "$ROOT_DIR/$path" "$SOURCE_DIR/"
     fi
 done
+# The Windows app, without its multi-gigabyte build output and local tool files.
+if [[ -d "$ROOT_DIR/windows" ]]; then
+    tar -C "$ROOT_DIR" --exclude='windows/target' --exclude='windows/.tokenade' -cf - windows | tar -C "$SOURCE_DIR" -xf -
+fi
 
 echo "==> Vendoring Go source and dependency licenses..."
 # poly1305's source headers identify the Go Authors BSD-style license, but the
@@ -36,6 +40,11 @@ cp "$CRYPTO_MODULE_DIR/LICENSE" "$SOURCE_DIR/Backend/vendor/github.com/beeper/po
 echo "==> Verifying the source archive builds from vendored dependencies..."
 (cd "$SOURCE_DIR/Backend" && GOEXPERIMENT=jsonv2 go build -mod=vendor -tags sqlite_fts5 -trimpath -o "$STAGE_DIR/MessengerBackend" .)
 
-ditto -c -k --norsrc --keepParent "$SOURCE_DIR" "$ARCHIVE_PATH"
+if command -v ditto >/dev/null; then
+    ditto -c -k --norsrc --keepParent "$SOURCE_DIR" "$ARCHIVE_PATH"
+else
+    # Windows: the bsdtar that ships with the system writes zip archives.
+    (cd "$STAGE_DIR" && "$(cygpath -S)/tar.exe" -a -cf "$(cygpath -w "$ARCHIVE_PATH")" MessengerNative)
+fi
 unzip -t "$ARCHIVE_PATH" >/dev/null
 echo "Corresponding source archive created: $ARCHIVE_PATH"

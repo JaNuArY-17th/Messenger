@@ -112,6 +112,9 @@ func readInstagramChromiumCookies(path, service string) ([]browserCookie, error)
 
 // RunInstagramBrowserLogin opens an isolated browser profile for an explicit sign-in.
 func RunInstagramBrowserLogin(ctx context.Context, stdout io.Writer) error {
+	if runtime.GOOS == "windows" {
+		return errBrowserLoginWindows
+	}
 	if runtime.GOOS != "darwin" {
 		return errors.New("browser login is supported on macOS only")
 	}

@@ -25,6 +25,7 @@ import (
 
 	"github.com/amrakk/zcago/model"
 	"github.com/ulikunitz/xz"
+	"messenger-native/backend/internal/infrastructure/database"
 )
 
 const maxPhoneBackup int64 = 1 << 30
@@ -402,12 +403,10 @@ func (s *state) importPhoneThread(job *phoneSync, path, target string) (int, int
 	if !ok {
 		return 0, 1, nil
 	}
-	u := url.URL{Scheme: "file", Path: path}
-	q := u.Query()
+	q := url.Values{}
 	q.Set("mode", "ro")
 	q.Set("immutable", "1")
-	u.RawQuery = q.Encode()
-	db, err := sql.Open("sqlite3", u.String())
+	db, err := sql.Open("sqlite3", database.FileURI(path, q))
 	if err != nil {
 		return 0, 0, err
 	}

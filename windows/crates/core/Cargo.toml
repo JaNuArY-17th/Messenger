@@ -1,0 +1,37 @@
+[package]
+name = "messenger-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../../LICENSE"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+async-channel = "2.5"
+base64 = "0.23"
+bitflags = "2.13"
+blocking = "1.7"
+jiff = "1.1"
+socket2 = "0.6"
+unicode-normalization = "0.1"
+unicode-properties = "0.1"
+unicode-segmentation = "1.14"
+uuid = { version = "1", features = ["v4"] }
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+futures-lite = "2"
+
+[[test]]
+name = "process"
+harness = false

@@ -1,0 +1,197 @@
+//! UI-facing state shared by every provider.
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use messenger_core::api::Health;
+use messenger_core::api::messenger::ThreadBackfillSettings;
+use messenger_core::l10n::{Language, language};
+use messenger_core::model::*;
+
+pub use messenger_core::usecase::grouping::MessageGroupInfo;
+pub use messenger_core::usecase::shared_page::{SharedCursor, SharedPage};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ConnectionState {
+    #[default]
+    Online,
+    Offline,
+    Reconnecting,
+    Syncing,
+    Failed,
+    Expired,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ThreadLoadState {
+    #[default]
+    Idle,
+    Loading,
+    Recovering,
+    EmptyTimeout,
+}
+
+#[derive(Clone, Debug)]
+pub enum SessionEvent {
+    /// A new incoming message in a conversation that is not being viewed.
+    Incoming { thread_id: String, title: String, body: String },
+    /// The composer should take focus (thread opened, reply or edit started).
+    FocusComposer,
+    /// `draft` was replaced by the store, so the input must reload it.
+    DraftReplaced,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadAction {
+    MarkRead,
+    Mute(bool),
+    Pin(bool),
+    Archive,
+    Delete,
+    Block(bool),
+    OpenProfile,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForwardOutcome {
+    Sent,
+    Failed,
+    /// Delivery is unknown: do not offer a retry.
+    Uncertain,
+}
+
+#[derive(Clone, Debug)]
+pub enum GroupAction {
+    Add(String),
+    Remove(String),
+    Rename(String),
+    SetAdmin(String, bool),
+}
+
+#[derive(Clone, Debug)]
+pub enum MediaPick {
+    Sticker(StickerItem),
+    PackSticker(PackSticker),
+    RecentGif(RecentGif),
+    RemoteGif(RemoteGif),
+}
+
+/// Holds secrets: deliberately not `Debug`.
+#[derive(Clone)]
+pub enum LoginRequest {
+    /// Cookies captured by the in-app WebView or parsed from pasted text.
+    Cookies(BTreeMap<String, String>),
+    /// Fields of the current native sign-in step (Messenger).
+    NativeStep(BTreeMap<String, String>),
+    NativeBack,
+    /// Start or refresh QR sign-in (Zalo).
+    Qr,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LoginField {
+    pub id: String,
+    pub label: String,
+    pub secret: bool,
+    pub hint: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LoginUi {
+    pub busy: bool,
+    pub error: Option<String>,
+    pub instructions: Option<String>,
+    /// Fields requested by the current native step; empty on the first screen.
+    pub fields: Vec<LoginField>,
+    pub can_go_back: bool,
+    /// Encoded image bytes of the QR code (Zalo).
+    pub qr_image: Option<Arc<Vec<u8>>>,
+    /// Name shown once the QR code was scanned.
+    pub scanned_name: Option<String>,
+}
+
+/// Holds secrets: deliberately not `Debug`.
+#[derive(Clone)]
+pub enum RestoreRequest {
+    Open,
+    Pin(String),
+    RecoveryCode(String),
+    Dismiss,
+    /// Zalo: pull history from the phone.
+    StartPhoneSync,
+    CancelPhoneSync,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RestoreUi {
+    /// The banner asking for the E2EE PIN should show.
+    pub needed: bool,
+    pub open: bool,
+    pub busy: bool,
+    pub status: Option<String>,
+    pub error: Option<String>,
+    pub completed: bool,
+}
+
+/// Result of the latest backend health check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EngineHealth {
+    Available(Health),
+    Unavailable,
+}
+
+/// Messenger local backend: history backfill settings, status and health.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EngineUi {
+    pub settings: Option<ThreadBackfillSettings>,
+    pub is_loading: bool,
+    pub is_checking: bool,
+    pub error: Option<String>,
+    pub health: Option<EngineHealth>,
+}
+
+impl EngineUi {
+    pub fn is_busy(&self) -> bool {
+        self.is_loading || self.is_checking
+    }
+
+    /// Subtitle of the Thread Backfill Pages row.
+    pub fn backfill_status(&self) -> String {
+        match &self.settings {
+            Some(settings) => backfill_status_text(settings, language()),
+            None => language().pick("Chưa có trạng thái.", "Status unavailable.").to_owned(),
+        }
+    }
+
+    /// Result of the latest health check, or its prompt before one runs.
+    pub fn health_text(&self) -> String {
+        engine_health_text(self.health.as_ref(), self.is_checking, language())
+    }
+}
+
+/// Status line under Thread Backfill Pages, with the loaded page count when there is one.
+pub fn backfill_status_text(settings: &ThreadBackfillSettings, language: Language) -> String {
+    let pages = settings.regular_pages_loaded + settings.e2ee_pages_loaded;
+    let status = format!("{}{}", language.pick("Trạng thái: ", "Status: "), settings.status);
+    if pages > 0 {
+        format!("{status} ({pages} {})", language.pick("trang", "pages"))
+    } else {
+        status
+    }
+}
+
+/// Text of the Connection row.
+pub fn engine_health_text(health: Option<&EngineHealth>, checking: bool, language: Language) -> String {
+    if checking {
+        return language.pick("Đang kiểm tra…", "Checking…").to_owned();
+    }
+    match health {
+        None => language.pick("Chưa kiểm tra", "Not checked").to_owned(),
+        Some(EngineHealth::Unavailable) => {
+            language.pick("Không kết nối được backend", "Backend unavailable").to_owned()
+        }
+        Some(EngineHealth::Available(health)) => {
+            format!("API {} · Messenger {} · v{}", health.status, health.connection_status, health.protocol_version)
+        }
+    }
+}
+

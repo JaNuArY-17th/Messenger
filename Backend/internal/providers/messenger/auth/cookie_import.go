@@ -38,11 +38,22 @@ var chromiumProfiles = []browserProfile{
 	{"Arc", "Arc Safe Storage", "Library/Application Support/Arc/User Data", "/Applications/Arc.app/Contents/MacOS/Arc"},
 }
 
+// Chromium on Windows keeps the cookie database locked while the browser runs
+// and protects its contents, so a sign-in there cannot be observed from outside.
+// The app signs in through its own window and posts to /v1/login/cookies.
+var errBrowserLoginWindows = errors.New("browser login is not supported on Windows, use in-app login")
+
 var cookieNames = []string{"c_user", "xs", "datr", "sb", "fr", "wd", "ps_l", "ps_n"}
 
 func RunCookieImport(ctx context.Context, mode string, stdout, stderr io.Writer) error {
-	if runtime.GOOS != "darwin" {
-		return errors.New("browser cookie import is supported on macOS only")
+	switch runtime.GOOS {
+	case "darwin":
+	case "windows":
+		if mode == "--login" {
+			return errBrowserLoginWindows
+		}
+	default:
+		return errors.New("browser cookie import is supported on macOS and Windows only")
 	}
 	var cookies []browserCookie
 	var err error
@@ -58,6 +69,9 @@ func RunCookieImport(ctx context.Context, mode string, stdout, stderr io.Writer)
 		return err
 	}
 	if len(cookies) < 2 || !hasCookie(cookies, "c_user") || !hasCookie(cookies, "xs") {
+		if runtime.GOOS == "windows" {
+			return errors.New("no active Messenger session was found in Firefox; other browsers are not supported on Windows, use in-app login")
+		}
 		return errors.New("no active Messenger browser session was found")
 	}
 	enc := json.NewEncoder(stdout)
@@ -69,6 +83,17 @@ func RunCookieImport(ctx context.Context, mode string, stdout, stderr io.Writer)
 }
 
 func findExistingBrowserCookies() ([]browserCookie, string, error) {
+	if runtime.GOOS == "windows" { // Firefox only: Chromium cookies are protected by the browser.
+		config, err := os.UserConfigDir()
+		if err != nil {
+			return nil, "", err
+		}
+		cookies, err := readFirefoxCookies(filepath.Join(config, "Mozilla", "Firefox", "Profiles"))
+		if err == nil && hasCookie(cookies, "c_user") && hasCookie(cookies, "xs") {
+			return cookies, "Firefox", nil
+		}
+		return nil, "", nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, "", err

@@ -1,0 +1,197 @@
+//! The General and Appearance sections.
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{Sizable as _, h_flex};
+use gpui_kit::*;
+use messenger_core::l10n::{AppLanguage, Key, language, tr};
+use messenger_store::{ACCENTS, Appearance, BUBBLE_DENSITIES, LanguagePref, Settings};
+use messenger_ui::{AccentTheme, palette};
+
+use super::SettingsView;
+use super::widgets::{card, row, segments};
+use crate::widgets::text;
+
+const LICENSE_URL: &str = "https://creativecommons.org/licenses/by/4.0/";
+const EMOJI_URL: &str = "https://github.com/iamcal/emoji-data";
+
+/// A slider that writes its value to the settings while it moves.
+pub(super) fn slider(
+    min: f32,
+    max: f32,
+    step: f32,
+    value: f32,
+    apply: fn(&mut Settings, f32),
+    cx: &mut Context<SettingsView>,
+) -> (Entity<SliderState>, Subscription) {
+    let state = cx.new(|_| SliderState::new().min(min).max(max).step(step).default_value(value.clamp(min, max)));
+    let subscription = cx.subscribe(&state, move |_, _, event: &SliderEvent, cx| {
+        let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
+        let value = value.end();
+        Settings::update(cx, |settings| apply(settings, value));
+    });
+    (state, subscription)
+}
+
+fn switch(id: &'static str, label: &'static str, on: bool, set: fn(&mut Settings, bool)) -> Switch {
+    Switch::new(id)
+        .checked(on)
+        .accessibility_label(label)
+        .on_click(move |on, _, cx| Settings::update(cx, |settings| set(settings, *on)))
+}
+
+fn accent_name(theme: AccentTheme) -> &'static str {
+    match theme {
+        AccentTheme::MessengerBlue => text("Xanh Messenger", "Messenger blue"),
+        AccentTheme::System => text("Theo Windows", "Windows accent"),
+        AccentTheme::Indigo => text("Chàm", "Indigo"),
+        AccentTheme::Emerald => text("Ngọc lục bảo", "Emerald"),
+        AccentTheme::Rose => text("Hồng", "Rose"),
+        AccentTheme::Graphite => text("Than chì", "Graphite"),
+    }
+}
+
+fn accent_swatches(selected: &str, cx: &App) -> Div {
+    let colors = palette(cx);
+    h_flex().gap(px(4.)).children(ACCENTS.iter().enumerate().map(|(index, &id)| {
+        let theme = AccentTheme::from_id(id);
+        let ring = if id == selected { colors.text } else { transparent_black() };
+        Button::new(("accent", index))
+            .ghost()
+            .size(px(28.))
+            .rounded_full()
+            .tooltip(accent_name(theme))
+            .accessibility_label(accent_name(theme))
+            .child(div().size(px(20.)).rounded_full().border_2().border_color(ring).bg(theme.color()))
+            .on_click(move |_, _, cx| Settings::update(cx, |settings| settings.accent = id.into()))
+    }))
+}
+
+fn sized_slider(state: &Entity<SliderState>, label: &'static str) -> Div {
+    div().w(px(200.)).child(Slider::new(state).accessibility_label(label))
+}
+
+fn link(id: &'static str, label: &'static str, url: &'static str) -> impl IntoElement {
+    Button::new(id).link().small().label(label).on_click(move |_, _, cx| cx.open_url(url))
+}
+
+impl SettingsView {
+    pub(super) fn general(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let settings = Settings::get(cx);
+        let launch = switch("launch-at-login", tr(Key::StartAtLoginLabel), settings.launch_at_login, |s, on| {
+            s.launch_at_login = on;
+        });
+        let enabled = settings.notifications_enabled;
+        let notify = switch("notifications", tr(Key::EnableNotificationsLabel), enabled, |s, on| {
+            s.notifications_enabled = on;
+        });
+        let language_pills = segments(
+            "language",
+            &[
+                (LanguagePref::System, AppLanguage::System.title(language())),
+                (LanguagePref::Vietnamese, AppLanguage::Vietnamese.title(language())),
+                (LanguagePref::English, AppLanguage::English.title(language())),
+            ],
+            settings.language,
+            |value, cx| Settings::update(cx, |s| s.language = value),
+            cx,
+        );
+        vec![
+            card(
+                tr(Key::GeneralTitle),
+                vec![
+                    row(tr(Key::StartAtLoginLabel), Some(tr(Key::StartAtLoginHint).into()), launch, cx),
+                    row(tr(Key::LanguageLabel), None, language_pills, cx),
+                ],
+                cx,
+            ),
+            card(
+                tr(Key::NotificationsSection),
+                vec![row(tr(Key::EnableNotificationsLabel), Some(tr(Key::NotificationsHint).into()), notify, cx)],
+                cx,
+            ),
+        ]
+    }
+
+    pub(super) fn appearance(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let settings = Settings::get(cx).clone();
+        let translucent_label = text("Hiệu ứng trong suốt", "Translucent window");
+        let translucent_hint = if settings.translucent {
+            text("Nền cửa sổ xuyên mờ theo Windows.", "The window uses the Windows backdrop material.")
+        } else {
+            text("Nền đặc, không xuyên mờ.", "Solid surfaces without transparency.")
+        };
+        let rail_label = text("Mở rộng thanh điều hướng", "Expanded navigation rail");
+        let translucent = switch("translucent", translucent_label, settings.translucent, |s, on| s.translucent = on);
+        let rail = switch("nav-rail", rail_label, settings.nav_rail_expanded, |s, on| s.nav_rail_expanded = on);
+        let scheme = segments(
+            "appearance",
+            &[
+                (Appearance::System, text("Hệ thống", "System")),
+                (Appearance::Light, text("Sáng", "Light")),
+                (Appearance::Dark, text("Tối", "Dark")),
+            ],
+            settings.appearance,
+            |value, cx| Settings::update(cx, |s| s.appearance = value),
+            cx,
+        );
+        let density = segments(
+            "density",
+            &[(0, text("Thoải mái", "Comfortable")), (1, text("Gọn", "Compact"))],
+            BUBBLE_DENSITIES.iter().position(|id| *id == settings.bubble_density).unwrap_or(0),
+            |index, cx| Settings::update(cx, |s| s.bubble_density = BUBBLE_DENSITIES[index].into()),
+            cx,
+        );
+        let size_label = text("Cỡ chữ tin nhắn", "Message text size");
+        let radius_label = text("Độ bo tròn bong bóng", "Bubble roundness");
+        let size_value = format!("{:.1} pt", settings.message_font_size);
+        let radius_value = format!("{:.0} pt", settings.bubble_corner_radius);
+
+        vec![
+            card(
+                tr(Key::AppearanceTitle),
+                vec![
+                    row(text("Chế độ màu", "Color scheme"), None, scheme, cx),
+                    row(translucent_label, Some(translucent_hint.into()), translucent, cx),
+                    row(rail_label, None, rail, cx),
+                ],
+                cx,
+            ),
+            card(
+                text("Giao diện đoạn chat", "Chat appearance"),
+                vec![
+                    row(text("Màu nhấn", "Accent color"), None, accent_swatches(&settings.accent, cx), cx),
+                    row(text("Mật độ tin nhắn", "Bubble density"), None, density, cx),
+                    row(size_label, Some(size_value.into()), sized_slider(&self.font_size, size_label), cx),
+                    row(radius_label, Some(radius_value.into()), sized_slider(&self.roundness, radius_label), cx),
+                ],
+                cx,
+            ),
+            self.font_card(cx),
+            card(
+                text("Ghi công", "Credits"),
+                vec![
+                    row(
+                        text("Biểu tượng Solar của 480 Design", "Solar Icons by 480 Design"),
+                        Some(text("Giấy phép CC BY 4.0", "Licensed under CC BY 4.0").into()),
+                        link("icon-license", "CC BY 4.0", LICENSE_URL),
+                        cx,
+                    ),
+                    row(
+                        text("Emoji của Meta (Facebook)", "Meta (Facebook) emoji"),
+                        Some(
+                            text(
+                                "Hình emoji © Meta, đóng gói bởi dự án emoji-data.",
+                                "Emoji artwork © Meta, packaged by the emoji-data project.",
+                            )
+                            .into(),
+                        ),
+                        link("emoji-source", "emoji-data", EMOJI_URL),
+                        cx,
+                    ),
+                ],
+                cx,
+            ),
+        ]
+    }
+}
