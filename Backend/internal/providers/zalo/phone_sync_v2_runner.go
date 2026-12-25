@@ -272,19 +272,20 @@ func (s *state) importOneSyncV2Batch(account, syncID, batchURL string) (int, err
 	if resp.StatusCode != 200 {
 		return 0, fmt.Errorf("http_%d", resp.StatusCode)
 	}
-	encBytes, err := io.ReadAll(io.LimitReader(resp.Body, (128<<20)+1))
-	if err != nil || len(encBytes) > 128<<20 {
-		return 0, errors.New("invalid_batch_size")
-	}
-
 	_, sessionStatErr := os.Stat(filepath.Join(dir, "sync_v2_session.bin"))
 	hadSession := sessionStatErr == nil
 	inPath := filepath.Join(dir, "batch_"+randomHex(6)+".bin")
 	outPath := inPath + ".plain"
 	defer os.Remove(inPath)
 	defer os.Remove(outPath)
-	if err := os.WriteFile(inPath, encBytes, 0600); err != nil {
+	inFile, err := os.OpenFile(inPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
 		return 0, err
+	}
+	written, copyErr := io.Copy(inFile, io.LimitReader(resp.Body, (128<<20)+1))
+	closeErr := inFile.Close()
+	if copyErr != nil || closeErr != nil || written > 128<<20 {
+		return 0, errors.New("invalid_batch_size")
 	}
 	runOut, err := runSyncV2Helper(ctx, dir, "decrypt-batch", inPath, outPath)
 	if err != nil {
@@ -344,6 +345,6 @@ func (s *state) importOneSyncV2Batch(account, syncID, batchURL string) (int, err
 		e.lastActivity = time.Now()
 	}
 	defaultSyncV2.mu.Unlock()
-	log.Printf("zalo sync_v2 batch sync=%s bytes=%d meta=%d records=%d imported=%d failed=%d", shortSyncID(syncID), len(encBytes), metaCount, len(records), imported, summary.Failed)
+	log.Printf("zalo sync_v2 batch sync=%s bytes=%d meta=%d records=%d imported=%d failed=%d", shortSyncID(syncID), written, metaCount, len(records), imported, summary.Failed)
 	return metaCount, nil
 }

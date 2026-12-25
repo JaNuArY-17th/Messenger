@@ -155,6 +155,9 @@ func registerNativeLoginRoute(mux *http.ServeMux, state *messengerRuntime, db *s
 			loginClient.Disconnect()
 			state.mu.Lock()
 			state.client = nil
+			state.userID = 0
+			state.name = ""
+			state.avatarURL = ""
 			state.status = "error"
 			state.mu.Unlock()
 			http.Error(w, "Messenger connection failed", http.StatusBadGateway)
@@ -262,6 +265,9 @@ func registerCookieLoginRoute(mux *http.ServeMux, state *messengerRuntime, db *s
 			client.Disconnect()
 			state.mu.Lock()
 			state.client = nil
+			state.userID = 0
+			state.name = ""
+			state.avatarURL = ""
 			state.status = "error"
 			state.mu.Unlock()
 			http.Error(w, "Messenger connection failed", http.StatusBadGateway)

@@ -282,6 +282,7 @@ extension ZaloStore {
         let selfID = api.client.accountID ?? ""
         let payloadEmoji = ReactionToggle.sendEmoji(tapped: emoji, on: message, selfID: selfID)
         let previousMessages = messageCache[threadID]
+        let previousReactions = previousMessages?.first(where: { $0.id == message.id })?.reactions
         if var list = previousMessages, let idx = list.firstIndex(where: { $0.id == message.id }) {
             let updatedReactions = Self.optimisticallyToggledReactions(
                 list[idx].reactions,
@@ -309,8 +310,21 @@ extension ZaloStore {
                 await loadMessages(threadID, refresh: true)
             } catch {
                 guard generation == current else { return }
-                if let previousMessages {
-                    messageCache[threadID] = previousMessages
+                // Revert only the target message's reactions so newer messages are preserved.
+                if let previousReactions, var list = messageCache[threadID],
+                   let idx = list.firstIndex(where: { $0.id == message.id }) {
+                    let old = list[idx]
+                    list[idx] = Message(
+                        id: old.id, senderName: old.senderName, senderID: old.senderID,
+                        senderAvatarURL: old.senderAvatarURL,
+                        isOutgoing: old.isOutgoing, text: old.text, timestampText: old.timestampText,
+                        timestampMs: old.timestampMs, sectionTimestamp: old.sectionTimestamp,
+                        attachments: old.attachments, reactions: previousReactions,
+                        replyTo: old.replyTo, deliveryStatus: old.deliveryStatus,
+                        seenByAvatars: old.seenByAvatars, readReceipts: old.readReceipts,
+                        isOptimistic: old.isOptimistic, poll: old.poll, mentions: old.mentions
+                    )
+                    messageCache[threadID] = list
                 }
                 fileSendErrorMessage = error.localizedDescription
             }
@@ -483,9 +497,9 @@ extension ZaloStore {
         let current = generation
         Task {
             do {
-                let result = try await api.send(item.body, thread: item.threadID, requestID: UUID().uuidString)
+                let result = try await api.send(item.body, thread: item.threadID, requestID: item.clientRequestID)
                 guard result.state == "sent" else { throw ZaloError.uncertain }
-                try await api.resolve(item.clientRequestID, delivered: true)
+                try? await api.resolve(item.clientRequestID, delivered: true)
                 guard generation == current else { return }
                 await refreshOutbox()
                 await loadMessages(item.threadID, refresh: true)

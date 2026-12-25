@@ -55,16 +55,20 @@ func Run(args []string, socketPath, databasePath string) {
 		log.Fatalf("read local database key from parent process: %v", err)
 	}
 	if err := database.PrepareEncrypted(databasePath, databaseKey); err != nil {
+		database.ZeroKey(databaseKey)
 		log.Fatalf("prepare encrypted local database: %v", err)
 	}
 	stagingRoot := filepath.Join(filepath.Dir(databasePath), "Staging")
 	if err := os.MkdirAll(stagingRoot, 0o700); err != nil {
+		database.ZeroKey(databaseKey)
 		log.Fatalf("create staging directory: %v", err)
 	}
 	if err := os.Chmod(stagingRoot, 0o700); err != nil {
+		database.ZeroKey(databaseKey)
 		log.Fatalf("secure staging directory: %v", err)
 	}
 	dsn := database.EncryptedDSN(databasePath, databaseKey)
+	database.ZeroKey(databaseKey)
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		log.Fatalf("open database: %v", err)
@@ -99,13 +103,8 @@ func Run(args []string, socketPath, databasePath string) {
 	if err := waStore.Upgrade(context.Background()); err != nil {
 		log.Fatalf("upgrade E2EE device storage: %v", err)
 	}
-	if err := os.Chmod(databasePath, 0o600); err != nil {
-		log.Fatalf("secure database: %v", err)
-	}
-	for _, sidecar := range []string{"-wal", "-shm"} {
-		if err := os.Chmod(databasePath+sidecar, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
-			log.Fatalf("secure database sidecar %s: %v", sidecar, err)
-		}
+	if err := database.ConfigureConnection(db, databasePath); err != nil {
+		log.Fatalf("configure local database: %v", err)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(socketPath), 0o700); err != nil {

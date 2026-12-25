@@ -243,7 +243,9 @@ func registerMediaSendRoute(mux *http.ServeMux, state *messengerRuntime, db *sql
 			return
 		}
 		if !created {
-			writeJSON(w, map[string]string{"clientRequestID": command.ClientRequestID, "state": currentState})
+			var id string
+			_ = db.QueryRowContext(r.Context(), `SELECT message_id FROM outbox WHERE request_id=?`, command.ClientRequestID).Scan(&id)
+			writeJSON(w, map[string]string{"clientRequestID": command.ClientRequestID, "state": currentState, "messageID": id})
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
@@ -257,6 +259,13 @@ func registerMediaSendRoute(mux *http.ServeMux, state *messengerRuntime, db *sql
 				return
 			}
 			sentMsgID, attID, sendErr := sendE2EEMediaMessage(ctx, db, state.events, waClient, selfUserID, command.ThreadID, isGroup, command.Filename, command.MimeType, attKind, payload, imgW, imgH)
+			state.mu.RLock()
+			sameAccount := state.userID == selfUserID
+			state.mu.RUnlock()
+			if !sameAccount {
+				http.Error(w, "account changed", http.StatusConflict)
+				return
+			}
 			if sendErr != nil {
 				log.Print("media send: transport=e2ee outcome=uncertain")
 				_, _ = db.ExecContext(context.Background(), `UPDATE outbox SET state='uncertain' WHERE request_id=?`, command.ClientRequestID)
@@ -294,6 +303,13 @@ func registerMediaSendRoute(mux *http.ServeMux, state *messengerRuntime, db *sql
 			return
 		}
 		response, err := client.ExecuteTasks(ctx, &socket.SendMessageTask{ThreadId: threadID, Otid: otid, Source: table.MESSENGER_INBOX_IN_THREAD, SendType: table.MEDIA, AttachmentFBIds: []int64{upload.Payload.RealMetadata.GetFbId()}, SyncGroup: 1, InitiatingSource: table.FACEBOOK_INBOX})
+		state.mu.RLock()
+		sameAccount := state.userID == selfUserID
+		state.mu.RUnlock()
+		if !sameAccount {
+			http.Error(w, "account changed", http.StatusConflict)
+			return
+		}
 		if err != nil {
 			log.Print("media send: transport=lightspeed outcome=uncertain")
 			_, _ = db.ExecContext(context.Background(), `UPDATE outbox SET state='uncertain' WHERE request_id=?`, command.ClientRequestID)

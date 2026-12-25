@@ -1,8 +1,10 @@
 package zalo
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -239,11 +241,15 @@ func stickerAttachment(msgID string, info stickerInfo) attachment {
 	}
 }
 
-func (s *state) cacheStickerInfo(ctx context.Context, info stickerInfo) {
-	if s.db == nil || info.ID <= 0 || info.StaticURL == "" {
+type sqlExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func cacheStickerInfoExec(ctx context.Context, execer sqlExecer, info stickerInfo) {
+	if execer == nil || info.ID <= 0 || info.StaticURL == "" {
 		return
 	}
-	_, _ = s.db.ExecContext(ctx, `INSERT INTO zalo_sticker_cache(id,cate_id,sticker_type,static_url,sprite_url,total_frames,duration_ms,updated_at)
+	_, _ = execer.ExecContext(ctx, `INSERT INTO zalo_sticker_cache(id,cate_id,sticker_type,static_url,sprite_url,total_frames,duration_ms,updated_at)
 		VALUES(?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			cate_id=excluded.cate_id,
@@ -255,6 +261,13 @@ func (s *state) cacheStickerInfo(ctx context.Context, info stickerInfo) {
 			updated_at=excluded.updated_at`,
 		info.ID, info.CateID, info.Type, info.StaticURL, info.SpriteURL, info.TotalFrames, info.DurationMs, time.Now().UnixMilli(),
 	)
+}
+
+func (s *state) cacheStickerInfo(ctx context.Context, info stickerInfo) {
+	if s.db == nil {
+		return
+	}
+	cacheStickerInfoExec(ctx, s.db, info)
 }
 
 func (s *state) enrichStickerInfo(ctx context.Context, info stickerInfo) stickerInfo {
@@ -397,7 +410,10 @@ func fetchZaloStickerPacks(ctx context.Context, sc session.Context) ([]zaloStick
 		return nil, err
 	}
 	req.Header.Set("User-Agent", sc.UserAgent())
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := &http.Client{
+		Timeout:       20 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -412,7 +428,7 @@ func fetchZaloStickerPacks(ctx context.Context, sc session.Context) ([]zaloStick
 	}
 	var jsonBytes []byte
 	if len(rawBytes) >= 2 && rawBytes[0] == 0x1f && rawBytes[1] == 0x8b {
-		gz, err := gzip.NewReader(strings.NewReader(string(rawBytes)))
+		gz, err := gzip.NewReader(bytes.NewReader(rawBytes))
 		if err != nil {
 			return nil, err
 		}

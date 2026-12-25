@@ -134,6 +134,12 @@ func scheduleLinkPreviewRecovery(state *messengerRuntime, threadID string) {
 				}
 			}
 			messages := page.Decrypt(ctx, device, threadID, userID, group)
+			state.mu.RLock()
+			same := state.client == client && state.userID == userID
+			state.mu.RUnlock()
+			if !same {
+				return
+			}
 			_ = persistEncryptedHistoryPage(ctx, state.db, userID, threadID, messages, device, "", encryptedBackfillCursor{}, state.events)
 			return
 		}
@@ -145,9 +151,12 @@ func scheduleLinkPreviewRecovery(state *messengerRuntime, threadID string) {
 		if err != nil || response == nil {
 			return
 		}
+		state.clientEventMu.Lock()
+		defer state.clientEventMu.Unlock()
 		state.mu.RLock()
-		defer state.mu.RUnlock()
-		if state.client != client || state.userID != userID {
+		same := state.client == client && state.userID == userID
+		state.mu.RUnlock()
+		if !same {
 			return
 		}
 		_ = persistTableWithRemap(ctx, state.db, response, nil, state.events)

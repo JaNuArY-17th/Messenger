@@ -140,6 +140,14 @@ struct SidebarView: View {
                                 store.triggerRemoteSearch()
                             }
                         }
+                        .onChange(of: store.activeProviderID) { _, _ in
+                            searchDebounceTask?.cancel()
+                            searchDebounceTask = nil
+                        }
+                        .onDisappear {
+                            searchDebounceTask?.cancel()
+                            searchDebounceTask = nil
+                        }
                         .onSubmit {
                             searchDebounceTask?.cancel()
                             store.triggerRemoteSearch()
@@ -614,6 +622,9 @@ struct ThreadRowView: View, @MainActor Equatable {
         lhs.accentColor == rhs.accentColor &&
         lhs.isCompact == rhs.isCompact &&
         lhs.tapToOpenText == rhs.tapToOpenText &&
+        lhs.youLabel == rhs.youLabel &&
+        lhs.draftPreview == rhs.draftPreview &&
+        lhs.draftStatusText == rhs.draftStatusText &&
         lhs.hasUncertainSend == rhs.hasUncertainSend &&
         lhs.uncertainSendHelp == rhs.uncertainSendHelp &&
         lhs.isPinned == rhs.isPinned && lhs.trailingInset == rhs.trailingInset &&
@@ -698,7 +709,7 @@ struct ThreadRowView: View, @MainActor Equatable {
                 }
 
                 HStack(spacing: 5) {
-                    Text((draftPreview?.isEmpty == false ? draftPreview! : thread.formattedSnippet(youLabel: youLabel, fallback: tapToOpenText)))
+                    Text((draftPreview.flatMap { $0.isEmpty ? nil : $0 } ?? thread.formattedSnippet(youLabel: youLabel, fallback: tapToOpenText)))
                         .font(.googleSans(size: 12, weight: thread.isUnread ? .medium : .regular))
                         .foregroundStyle(selectedTextIsWhite ? Color.white.opacity(0.84) : (selectedTextIsBlack ? Color.black.opacity(0.84) : (thread.isUnread ? Color.primary : Color.secondary)))
                         .lineLimit(1)

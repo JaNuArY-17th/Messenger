@@ -62,6 +62,12 @@ func registerLogoutRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.DB
 		state.clientEventMu.Unlock()
 		cancelThreadBackfill(state)
 		resetHydrationCooldowns(state)
+		state.mediaRefreshMu.Lock()
+		state.mediaRefreshLocks = nil
+		state.mediaRefreshMu.Unlock()
+		if state.db != nil {
+			_ = clearHistoryAndBackfillState(context.Background(), state.db)
+		}
 		state.loginMu.Unlock()
 		if client != nil {
 			client.Disconnect()
@@ -71,9 +77,6 @@ func registerLogoutRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.DB
 		}
 		if pending != nil && pending != client {
 			pending.Disconnect()
-		}
-		if state.db != nil {
-			_ = clearHistoryAndBackfillState(context.Background(), state.db)
 		}
 		writeJSON(w, map[string]string{"state": "signed_out"})
 	})

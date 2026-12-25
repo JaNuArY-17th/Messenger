@@ -99,11 +99,11 @@ public final class NativeMediaCache {
         }
         inFlight[key] = task
         let image = await task.value
-        inFlight.removeValue(forKey: key)
 
         guard generation == cacheGeneration, accountID == BackendProcess.shared.activeAccountID else {
             return nil
         }
+        inFlight.removeValue(forKey: key)
         if let image {
             cache.setObject(image, forKey: key as NSString, cost: Self.estimatedCost(of: image))
         }
@@ -208,11 +208,11 @@ public final class NativeMediaCache {
         }
         inFlight[key] = task
         let image = await task.value
-        inFlight.removeValue(forKey: key)
 
         guard generation == cacheGeneration, accountID == BackendProcess.shared.activeAccountID else {
             return nil
         }
+        inFlight.removeValue(forKey: key)
         if let image {
             cache.setObject(image, forKey: key as NSString, cost: Self.estimatedCost(of: image))
         }
@@ -259,11 +259,11 @@ public final class NativeMediaCache {
         }
         inFlightAnimated[key] = task
         let decoded = await task.value
-        inFlightAnimated.removeValue(forKey: key)
 
         guard generation == cacheGeneration, accountID == BackendProcess.shared.activeAccountID else {
             return nil
         }
+        inFlightAnimated.removeValue(forKey: key)
         if let decoded {
             animatedCache.setObject(AnimatedImageBox(decoded), forKey: key as NSString, cost: decoded.estimatedByteCost)
         }
@@ -278,6 +278,9 @@ public final class NativeMediaCache {
         let key = cacheKey(for: "\(urlString)#sprite#\(totalFrames)#\(frameDurationMs)", accountID: accountID, generation: generation, maxPixelSize: nil)
         if let existing = animatedCache.object(forKey: key as NSString) {
             return existing.value
+        }
+        if let task = inFlightAnimated[key] {
+            return await task.value
         }
         guard let url = URL(string: urlString),
               ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
@@ -306,10 +309,10 @@ public final class NativeMediaCache {
         }
         inFlightAnimated[key] = task
         let decoded = await task.value
-        inFlightAnimated.removeValue(forKey: key)
         guard generation == cacheGeneration, accountID == BackendProcess.shared.activeAccountID else {
             return nil
         }
+        inFlightAnimated.removeValue(forKey: key)
         if let decoded {
             animatedCache.setObject(AnimatedImageBox(decoded), forKey: key as NSString, cost: decoded.estimatedByteCost)
         }

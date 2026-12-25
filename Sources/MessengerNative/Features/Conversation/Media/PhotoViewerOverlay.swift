@@ -460,8 +460,17 @@ struct PhotoViewerOverlay: View {
 
             if image == nil {
                 if let thumb = await NativeMediaCache.shared.loadVideoThumbnail(from: localFile, cacheKey: item.url, maxPixelSize: 560) {
+                    guard !Task.isCancelled, store.previewImageURL == item.url else {
+                        if !shouldKeepFile { try? FileManager.default.removeItem(at: localFile) }
+                        return
+                    }
                     image = thumb
                 }
+            }
+
+            guard !Task.isCancelled, store.previewImageURL == item.url else {
+                if !shouldKeepFile { try? FileManager.default.removeItem(at: localFile) }
+                return
             }
 
             videoIsImportedFile = shouldKeepFile
@@ -497,6 +506,7 @@ struct PhotoViewerOverlay: View {
     }
 
     private func saveCurrentVideo(_ item: MediaPreviewItem) {
+        let capturedLocalFile = videoLocalFile
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.mpeg4Movie]
         let defaultName = item.title.flatMap { $0.isEmpty ? nil : $0 } ?? "Messenger Video.mp4"
@@ -504,7 +514,7 @@ struct PhotoViewerOverlay: View {
         panel.canCreateDirectories = true
         panel.begin { response in
             guard response == .OK, let destination = panel.url else { return }
-            if let existing = videoLocalFile {
+            if let existing = capturedLocalFile, FileManager.default.fileExists(atPath: existing.path) {
                 Task.detached(priority: .userInitiated) {
                     do {
                         if FileManager.default.fileExists(atPath: destination.path) {

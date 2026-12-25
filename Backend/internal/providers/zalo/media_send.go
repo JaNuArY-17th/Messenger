@@ -224,11 +224,18 @@ func (s *state) forwardMessage(w http.ResponseWriter, r *http.Request) {
 					if sc, ctxErr := c.GetContext(); ctxErr == nil {
 						req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, atts[0].URL, nil)
 						if err == nil {
-							client := &http.Client{Timeout: 30 * time.Second}
-							if resp, err := client.Do(req); err == nil && resp.StatusCode == 200 {
-								data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxZaloPhotoBytes))
+							client := &http.Client{
+								Timeout:       30 * time.Second,
+								CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+							}
+							if resp, err := client.Do(req); err == nil {
+								var data []byte
+								var readErr error
+								if resp.StatusCode == 200 {
+									data, readErr = io.ReadAll(io.LimitReader(resp.Body, maxZaloPhotoBytes+1))
+								}
 								_ = resp.Body.Close()
-								if readErr == nil && len(data) > 0 {
+								if resp.StatusCode == 200 && readErr == nil && len(data) > 0 && len(data) <= maxZaloPhotoBytes {
 									ext := filepath.Ext(parsed.Path)
 									if !isSupportedZaloImageExt(ext) {
 										ext = ".jpg"

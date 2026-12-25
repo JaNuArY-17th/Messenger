@@ -65,40 +65,99 @@ struct ZaloQuickReplySettings: View {
     }
 }
 
-private struct ZaloQuickReplyEditor: View {
+struct ZaloQuickReplyEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var item: ZaloLocalQuickReply
+    var accent: Color = .accentColor
     let save: (ZaloLocalQuickReply) async throws -> Void
     @State private var error: String?
     @State private var busy = false
 
+    private var sanitizedShortcut: String {
+        let trimmed = item.shortcut.trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(trimmed.drop(while: { $0 == "/" }))
+    }
+
+    private var canSave: Bool {
+        !sanitizedShortcut.isEmpty &&
+            !sanitizedShortcut.contains(where: \.isWhitespace) &&
+            !sanitizedShortcut.contains("/") &&
+            !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !busy
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Tin nhắn nhanh").font(.headline)
-            TextField("Phím tắt", text: $item.shortcut)
-                .textFieldStyle(LiquidGlassTextFieldStyle())
-            TextEditor(text: $item.text).frame(height: 140)
-                .scrollContentBackground(.hidden)
-                .padding(8)
-                .liquidGlassInputContainer(cornerRadius: 10, isFocused: false)
-            if let error { Text(error).foregroundStyle(.red) }
+            HStack(spacing: 8) {
+                SolarIcon(name: .chatRoundDots, size: 18)
+                    .foregroundStyle(accent)
+                Text("Tin nhắn nhanh")
+                    .font(.googleSans(size: 15, weight: .semibold))
+                Spacer()
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Phím tắt")
+                    .font(.googleSans(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    Text("/")
+                        .font(.googleSans(size: 13.5, weight: .semibold))
+                        .foregroundStyle(accent)
+                        .padding(.leading, 10)
+                    TextField("vidu", text: $item.shortcut)
+                        .textFieldStyle(.plain)
+                        .font(.googleSans(size: 13))
+                        .padding(.vertical, 8)
+                        .padding(.trailing, 10)
+                }
+                .liquidGlassInputContainer(cornerRadius: 10, isFocused: false, accent: accent)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Nội dung")
+                    .font(.googleSans(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                TextEditor(text: $item.text)
+                    .font(.googleSans(size: 13))
+                    .frame(height: 140)
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+                    .liquidGlassInputContainer(cornerRadius: 10, isFocused: false, accent: accent)
+            }
+
+            if let error {
+                Text(error)
+                    .font(.googleSans(size: 11.5))
+                    .foregroundStyle(.red)
+            }
+
             HStack {
-                Button("Hủy") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Hủy") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .buttonStyle(LiquidGlassCompactButtonStyle())
                 Spacer()
                 Button("Lưu") {
                     Task {
                         busy = true
                         defer { busy = false }
-                        do { try await save(item); dismiss() }
-                        catch { self.error = error.localizedDescription }
+                        do {
+                            var payload = item
+                            payload.shortcut = sanitizedShortcut
+                            try await save(payload)
+                            dismiss()
+                        } catch {
+                            self.error = error.localizedDescription
+                        }
                     }
-                }.keyboardShortcut(.defaultAction)
-                    .disabled(item.shortcut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                              item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(LiquidGlassCompactButtonStyle(accent: accent))
+                .disabled(!canSave)
             }
         }
-        .padding(20).frame(width: 380)
+        .padding(20)
+        .frame(width: 380)
         .liquidGlassSurface(cornerRadius: 16, shadowRadius: 10, shadowY: 5)
-        .buttonStyle(LiquidGlassCompactButtonStyle())
     }
 }

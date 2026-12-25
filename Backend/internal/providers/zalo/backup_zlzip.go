@@ -271,13 +271,26 @@ func (s *state) importZlZipBackupContext(ctx context.Context, archivePath, keySt
 			return
 		}
 		defer tx.Rollback()
+		contacts := make(map[string][2]string)
+		if cRows, qErr := tx.Query("SELECT id, title, avatar FROM zalo_contacts WHERE account=?", account); qErr == nil {
+			for cRows.Next() {
+				var cid, ctitle, cavatar string
+				if cRows.Scan(&cid, &ctitle, &cavatar) == nil {
+					contacts[cid] = [2]string{ctitle, cavatar}
+				}
+			}
+			_ = cRows.Close()
+		}
 		for key, agg := range threadsAgg {
 			title := agg.title
 			var contactName, contactAvatar string
 			if !agg.isGroup {
 				cleanID := strings.TrimPrefix(key, "u-")
-				if tx.QueryRow("SELECT title, avatar FROM zalo_contacts WHERE account=? AND id=?", account, cleanID).Scan(&contactName, &contactAvatar) == nil && contactName != "" {
-					title = contactName
+				if info, ok := contacts[cleanID]; ok {
+					contactName, contactAvatar = info[0], info[1]
+					if contactName != "" {
+						title = contactName
+					}
 				}
 			}
 			_, execErr := tx.Exec(`INSERT INTO zalo_threads(account,id,title,avatar,snippet,updated,unread,is_group) VALUES(?,?,?,?,?,?,0,?)
@@ -398,7 +411,8 @@ func (s *state) importZlZipBackupContext(ctx context.Context, archivePath, keySt
 			var stickerAtt *attachment
 			if msgTypeRaw == "10" || strings.HasPrefix(msgTypeRaw, "chat.sticker") || mobileStickerCodeRe.MatchString(strings.TrimSpace(body)) {
 				if info, ok := parseZaloSticker(body, nil, ""); ok {
-					att := stickerAttachment(msgID, s.enrichStickerInfo(context.Background(), info))
+					// Avoid calling s.db inside an open tx (SetMaxOpenConns(1)).
+					att := stickerAttachment(msgID, info)
 					stickerAtt = &att
 					body = ""
 				}

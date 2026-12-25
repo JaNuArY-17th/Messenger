@@ -76,6 +76,12 @@ struct UnixHTTPTransport: Sendable {
         }
         guard connectResult == 0 else { throw BackendTransportError.connectionFailed }
 
+        let invalidHeaderChars = CharacterSet(charactersIn: "\r\n\0")
+        guard method.rangeOfCharacter(from: invalidHeaderChars) == nil,
+              path.rangeOfCharacter(from: invalidHeaderChars) == nil,
+              (accountID?.rangeOfCharacter(from: invalidHeaderChars) == nil) else {
+            throw BackendTransportError.requestFailed
+        }
         let requestID = UUID().uuidString
         var request = "\(method) \(path) HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nX-Request-ID: \(requestID)\r\n"
         if let accountID {
@@ -109,9 +115,12 @@ struct UnixHTTPTransport: Sendable {
         }
 
         guard let separator = response.range(of: Data("\r\n\r\n".utf8)),
-              let headerText = String(data: response[..<separator.lowerBound], encoding: .utf8),
+              let headerText = String(data: response[..<separator.lowerBound], encoding: .isoLatin1),
               let statusLine = headerText.components(separatedBy: "\r\n").first,
-              let status = statusLine.split(separator: " ").dropFirst().first.flatMap({ Int($0) }) else {
+              statusLine.hasPrefix("HTTP/1."),
+              let statusToken = statusLine.split(separator: " ").dropFirst().first,
+              statusToken.count == 3,
+              let status = Int(statusToken) else {
             throw BackendTransportError.invalidResponse
         }
         var responseHeaders: [String: String] = [:]
@@ -189,8 +198,19 @@ private func decodeChunkedBody(_ body: Data) throws -> Data {
 
 func backendHTTPErrorMessage(status: Int, body: Data) -> String {
     if let envelope = try? JSONDecoder().decode(BackendHTTPErrorEnvelope.self, from: body) {
-        let requestID = envelope.error.requestID.map { " (request ID: \($0))" } ?? ""
-        return "\(envelope.error.code): \(envelope.error.message)\(requestID)"
+        let code = envelope.error.code.trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = envelope.error.message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawReqID = envelope.error.requestID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let requestID = rawReqID.isEmpty ? "" : " (request ID: \(rawReqID))"
+        if !code.isEmpty && !message.isEmpty {
+            return "\(code): \(message)\(requestID)"
+        }
+        if !message.isEmpty {
+            return "\(message)\(requestID)"
+        }
+        if !code.isEmpty {
+            return "\(code)\(requestID)"
+        }
     }
     let legacyMessage = String(data: body, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     return legacyMessage.isEmpty ? "The local backend returned HTTP \(status)." : legacyMessage

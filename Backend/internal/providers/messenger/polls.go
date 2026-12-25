@@ -367,21 +367,26 @@ func loadPollsForMessages(ctx context.Context, db *sql.DB, messageIDs []string, 
 	if err != nil {
 		return nil, err
 	}
+	optionIndexByKey := make(map[[2]int64]int)
+	for pollID, options := range optionsByPoll {
+		for idx, opt := range options {
+			optionIndexByKey[[2]int64{pollID, opt.OptionID}] = idx
+		}
+	}
 	for voteRows.Next() {
 		var pollID, optionID, voterID int64
 		if err := voteRows.Scan(&pollID, &optionID, &voterID); err != nil {
 			voteRows.Close()
 			return nil, err
 		}
+		idx, ok := optionIndexByKey[[2]int64{pollID, optionID}]
+		if !ok {
+			continue
+		}
 		options := optionsByPoll[pollID]
-		for i := range options {
-			if options[i].OptionID != optionID {
-				continue
-			}
-			options[i].VoteCount++
-			if voterID == selfUserID {
-				options[i].Voted = true
-			}
+		options[idx].VoteCount++
+		if voterID == selfUserID {
+			options[idx].Voted = true
 		}
 	}
 	if err := voteRows.Err(); err != nil {

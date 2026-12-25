@@ -48,7 +48,37 @@ func EncryptedDSN(path string, key []byte) string {
 	query.Set("_pragma_key", "x'"+hex.EncodeToString(key)+"'")
 	query.Set("_pragma_cipher_page_size", "4096")
 	query.Set("_foreign_keys", "on")
+	query.Set("_busy_timeout", "5000")
 	return (&url.URL{Scheme: "file", Path: path, RawQuery: query.Encode()}).String()
+}
+
+// ConfigureConnection applies consistent SQLite durability, WAL, and file
+// permission settings across all backend providers.
+func ConfigureConnection(db *sql.DB, path string) error {
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;`); err != nil {
+		return fmt.Errorf("configure local database pragmas: %w", err)
+	}
+	return SecureSidecars(path)
+}
+
+// SecureSidecars restricts permissions on the database file and WAL/SHM sidecars.
+func SecureSidecars(path string) error {
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("secure database: %w", err)
+	}
+	for _, sidecar := range []string{"-wal", "-shm"} {
+		if err := os.Chmod(path+sidecar, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("secure database sidecar %s: %w", sidecar, err)
+		}
+	}
+	return nil
+}
+
+// ZeroKey wipes an in-memory encryption key slice after database initialization.
+func ZeroKey(key []byte) {
+	for i := range key {
+		key[i] = 0
+	}
 }
 
 func PrepareEncrypted(path string, key []byte) error {
@@ -144,33 +174,38 @@ func migratePlaintextDatabase(path string, key []byte) error {
 	if err != nil {
 		return fmt.Errorf("open plaintext database for migration: %w", err)
 	}
+	sourceClosed := false
+	defer func() {
+		if !sourceClosed {
+			_ = source.Close()
+		}
+	}()
 	source.SetMaxOpenConns(1)
 	if err := source.PingContext(context.Background()); err != nil {
-		source.Close()
 		return fmt.Errorf("read plaintext database for migration: %w", err)
 	}
 	var busy, walFrames, checkpointedFrames int
 	if err := source.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &walFrames, &checkpointedFrames); err != nil || busy != 0 {
-		source.Close()
 		if err != nil {
 			return fmt.Errorf("checkpoint plaintext database before migration: %w", err)
 		}
 		return errors.New("plaintext database is still in use; migration was stopped")
 	}
 	if _, err := source.ExecContext(context.Background(), `ATTACH DATABASE ? AS encrypted KEY ?`, tempPath, "x'"+hex.EncodeToString(key)+"'"); err != nil {
-		source.Close()
+		_ = os.Remove(tempPath)
 		return fmt.Errorf("create encrypted migration database: %w", err)
 	}
 	var exportStatus any
 	if err := source.QueryRow(`SELECT sqlcipher_export('encrypted')`).Scan(&exportStatus); err != nil {
 		_, _ = source.ExecContext(context.Background(), `DETACH DATABASE encrypted`)
-		source.Close()
+		_ = os.Remove(tempPath)
 		return fmt.Errorf("encrypt local database contents: %w", err)
 	}
 	if _, err := source.ExecContext(context.Background(), `DETACH DATABASE encrypted`); err != nil {
-		source.Close()
+		_ = os.Remove(tempPath)
 		return fmt.Errorf("close encrypted migration database: %w", err)
 	}
+	sourceClosed = true
 	if err := source.Close(); err != nil {
 		return fmt.Errorf("close plaintext database after migration: %w", err)
 	}

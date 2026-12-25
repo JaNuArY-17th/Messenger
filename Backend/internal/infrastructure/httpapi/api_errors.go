@@ -78,11 +78,23 @@ func WriteAPIErrorEnvelope(w http.ResponseWriter, status int, code, message stri
 	}})
 }
 
+const maxErrorEnvelopeBytes = 64 * 1024
+
 type errorEnvelopeWriter struct {
 	http.ResponseWriter
 	status int
 	body   bytes.Buffer
 	failed bool
+}
+
+func (w *errorEnvelopeWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *errorEnvelopeWriter) Flush() {
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
 }
 
 func (w *errorEnvelopeWriter) WriteHeader(status int) {
@@ -101,6 +113,14 @@ func (w *errorEnvelopeWriter) Write(data []byte) (int, error) {
 		w.WriteHeader(http.StatusOK)
 	}
 	if w.failed {
+		remaining := maxErrorEnvelopeBytes - w.body.Len()
+		if remaining <= 0 {
+			return len(data), nil
+		}
+		if len(data) > remaining {
+			_, _ = w.body.Write(data[:remaining])
+			return len(data), nil
+		}
 		return w.body.Write(data)
 	}
 	return w.ResponseWriter.Write(data)

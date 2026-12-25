@@ -16,10 +16,27 @@ struct ContinuousWindowBackground: NSViewRepresentable {
         view.updateWindowBackground()
     }
 
+    static func dismantleNSView(_ nsView: NSView, coordinator: ()) {
+        (nsView as? WindowView)?.removeWindowObservers()
+    }
+
     private final class WindowView: NSView {
         var isSolid = false
         private static let windowRadius: CGFloat = 26
-        private var isObservingWindow = false
+        private weak var observedWindow: NSWindow?
+        private var observerTokens: [NSObjectProtocol] = []
+
+        deinit {
+            removeWindowObservers()
+        }
+
+        func removeWindowObservers() {
+            for token in observerTokens {
+                NotificationCenter.default.removeObserver(token)
+            }
+            observerTokens.removeAll()
+            observedWindow = nil
+        }
 
         @discardableResult
         private static func applyCornerRadius(_ radius: CGFloat, to window: NSWindow) -> Bool {
@@ -41,7 +58,10 @@ struct ContinuousWindowBackground: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            guard let window else { return }
+            guard let window else {
+                removeWindowObservers()
+                return
+            }
             window.styleMask.insert(.fullSizeContentView)
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
@@ -62,14 +82,15 @@ struct ContinuousWindowBackground: NSViewRepresentable {
                 _ = Self.applyCornerRadius(Self.windowRadius, to: window)
             }
 
-            if !isObservingWindow {
-                isObservingWindow = true
+            if observedWindow !== window {
+                removeWindowObservers()
+                observedWindow = window
                 for name in [
                     NSWindow.didExitFullScreenNotification,
                     NSWindow.didEndLiveResizeNotification,
                     NSWindow.didBecomeKeyNotification
                 ] {
-                    NotificationCenter.default.addObserver(
+                    let token = NotificationCenter.default.addObserver(
                         forName: name,
                         object: window,
                         queue: .main
@@ -80,6 +101,7 @@ struct ContinuousWindowBackground: NSViewRepresentable {
                             }
                         }
                     }
+                    observerTokens.append(token)
                 }
             }
         }

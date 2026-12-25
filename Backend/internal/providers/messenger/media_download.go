@@ -181,6 +181,9 @@ func fetchMetaMedia(ctx context.Context, state *messengerRuntime, rawURL, mimeHi
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
 			return nil, "", mediaHTTPStatusError{StatusCode: response.StatusCode}
 		}
+		if len(body) > maxMediaDownloadBytes {
+			return nil, "", errors.New("Messenger media exceeded size limit")
+		}
 		return body, response.Header.Get("Content-Type"), nil
 	}
 	return nil, "", err

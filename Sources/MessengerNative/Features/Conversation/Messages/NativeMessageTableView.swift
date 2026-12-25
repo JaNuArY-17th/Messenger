@@ -569,7 +569,9 @@ struct NativeMessageTableView: NSViewRepresentable {
             if let existing = hoverOverlayHost {
                 host = existing
                 host.layer?.zPosition = 2000
-                tableView.addSubview(host, positioned: .above, relativeTo: nil)
+                if host.superview !== tableView {
+                    tableView.addSubview(host, positioned: .above, relativeTo: nil)
+                }
             } else {
                 let created = NSHostingView(rootView: AnyView(EmptyView()))
                 created.wantsLayer = true
@@ -1264,8 +1266,15 @@ struct NativeMessageTableView: NSViewRepresentable {
             return heightCache.height(for: rows[row], config: config)
         }
 
+        private static let rowViewID = NSUserInterfaceItemIdentifier("ChatRowView")
+
         func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+            if let reused = tableView.makeView(withIdentifier: Self.rowViewID, owner: self) as? NSTableRowView {
+                reused.layer?.zPosition = 0
+                return reused
+            }
             let rv = NSTableRowView()
+            rv.identifier = Self.rowViewID
             rv.wantsLayer = true
             rv.layer?.masksToBounds = false
             return rv

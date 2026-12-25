@@ -106,8 +106,8 @@ struct NativeComposerTextView: NSViewRepresentable {
 
         if context.coordinator.lastFocusTrigger != focusTrigger {
             context.coordinator.lastFocusTrigger = focusTrigger
-            DispatchQueue.main.async {
-                textView.window?.makeFirstResponder(textView)
+            DispatchQueue.main.async { [weak textView] in
+                textView?.window?.makeFirstResponder(textView)
             }
         }
     }
@@ -131,8 +131,8 @@ struct NativeComposerTextView: NSViewRepresentable {
                 queue: .main
             ) { [weak self] notification in
                 guard let emoji = notification.object as? String else { return }
-                Task { @MainActor in
-                    guard let self, let tv = self.textView else { return }
+                MainActor.assumeIsolated {
+                    guard let self, let tv = self.textView, tv.isEditable else { return }
                     tv.insertText(emoji, replacementRange: tv.selectedRange())
                     self.parent.text = tv.string
                     self.recalculateHeight(for: tv, in: tv.enclosingScrollView)

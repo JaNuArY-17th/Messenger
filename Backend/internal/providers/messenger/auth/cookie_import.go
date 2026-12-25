@@ -331,7 +331,15 @@ func copyCookieDB(source string) (string, func(), error) {
 	}
 	_ = os.Chmod(dir, 0o700)
 	dest := filepath.Join(dir, "cookies.sqlite")
+	const maxCookieDBBytes = 128 << 20
 	copyOne := func(src, dst string) error {
+		info, err := os.Lstat(src)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Size() > maxCookieDBBytes {
+			return errors.New("cookie database must be a regular file within size limit")
+		}
 		in, err := os.Open(src)
 		if err != nil {
 			return err
@@ -341,10 +349,13 @@ func copyCookieDB(source string) (string, func(), error) {
 		if err != nil {
 			return err
 		}
-		_, copyErr := io.Copy(out, in)
+		written, copyErr := io.Copy(out, io.LimitReader(in, maxCookieDBBytes+1))
 		closeErr := out.Close()
 		if copyErr != nil {
 			return copyErr
+		}
+		if written > maxCookieDBBytes {
+			return errors.New("cookie database exceeded size limit")
 		}
 		return closeErr
 	}

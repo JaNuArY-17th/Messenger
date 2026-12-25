@@ -469,7 +469,7 @@ extension MessengerStore {
                         let updatedOptions = existing.options.map { opt -> PollOptionContent in
                             if opt.optionID == option.optionID {
                                 return PollOptionContent(optionID: opt.optionID, text: opt.text,
-                                                         voteCount: opt.voteCount + (opt.voted ? -1 : 1), voted: true)
+                                                         voteCount: opt.voteCount + (opt.voted ? 0 : 1), voted: true)
                             }
                             return PollOptionContent(optionID: opt.optionID, text: opt.text,
                                                      voteCount: max(0, opt.voteCount - (opt.voted ? 1 : 0)), voted: false)

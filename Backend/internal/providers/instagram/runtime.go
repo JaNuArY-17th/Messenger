@@ -49,14 +49,19 @@ func (Runtime) Run(cfg provider.Config) {
 		log.Fatal("read database key: ", err)
 	}
 	if err = database.PrepareEncrypted(cfg.Database, key); err != nil {
+		database.ZeroKey(key)
 		log.Fatal(err)
 	}
 	db, err := sql.Open("sqlite3", database.EncryptedDSN(cfg.Database, key))
+	database.ZeroKey(key)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
+	if err = database.ConfigureConnection(db, cfg.Database); err != nil {
+		log.Fatal(err)
+	}
 	if _, err = db.Exec("CREATE TABLE IF NOT EXISTS instagram_sends (account TEXT NOT NULL, request_id TEXT NOT NULL, thread_id TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL, message_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(account,request_id))"); err != nil {
 		log.Fatal(err)
 	}
@@ -72,7 +77,7 @@ func (Runtime) Run(cfg provider.Config) {
 			log.Fatal(err)
 		}
 	}
-	if err = os.Chmod(cfg.Database, 0600); err != nil {
+	if err = database.SecureSidecars(cfg.Database); err != nil {
 		log.Fatal(err)
 	}
 	if err = os.MkdirAll(filepath.Dir(cfg.Socket), 0700); err != nil {
@@ -97,9 +102,14 @@ func (Runtime) Run(cfg provider.Config) {
 	scoped := httpapi.AccountScope(mux, state.account, func(r *http.Request) bool {
 		return r.URL.Path == "/v1/health" || r.URL.Path == "/v1/login/cookies"
 	})
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Keep account validation and the operation on the same session.
-		if r.URL.Path == "/v1/login/cookies" || r.URL.Path == "/v1/logout" {
+	handler := httpapi.ErrorEnvelopeHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Keep account validation and the operation on the same session without
+		// holding sessionMu across the network-bound cookie verification in login.
+		if r.URL.Path == "/v1/login/cookies" {
+			scoped.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == "/v1/logout" {
 			state.sessionMu.Lock()
 			defer state.sessionMu.Unlock()
 		} else {
@@ -107,7 +117,7 @@ func (Runtime) Run(cfg provider.Config) {
 			defer state.sessionMu.RUnlock()
 		}
 		scoped.ServeHTTP(w, r)
-	})
+	}))
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _, _ = io.Copy(io.Discard, os.Stdin); stop() }()
 	shutdownDone := make(chan struct{})
@@ -120,6 +130,7 @@ func (Runtime) Run(cfg provider.Config) {
 		state.sessionMu.Lock()
 		state.disconnect()
 		state.sessionMu.Unlock()
+		state.bgWG.Wait()
 	}()
 	if err = server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Print(err)
@@ -145,11 +156,13 @@ type runtimeState struct {
 	countMu       sync.Mutex
 	countClient   *instameow.Client
 	countAt       time.Time
-	countBaseline map[string]unreadSnapshot
-	typingUntil   map[string]map[int64]time.Time
-	historyCache  instagramHistoryCache
-	db            *sql.DB
-	ctx           context.Context
+	countBaseline     map[string]unreadSnapshot
+	resnapshotRunning bool
+	typingUntil       map[string]map[int64]time.Time
+	historyCache      instagramHistoryCache
+	bgWG              sync.WaitGroup
+	db                *sql.DB
+	ctx               context.Context
 }
 
 func (s *runtimeState) longThreadID(id string) string {
@@ -170,6 +183,27 @@ func (s *runtimeState) rememberThreadID(id, longID string) {
 	s.threadIDs[id] = longID
 }
 
+func (s *runtimeState) rememberThreadIDForClient(client *instameow.Client, id, longID string) {
+	if id == "" || longID == "" || client == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.client == client {
+		if s.threadIDs == nil {
+			s.threadIDs = make(map[string]string)
+		}
+		s.threadIDs[id] = longID
+	}
+	s.mu.Unlock()
+}
+
+func (s *runtimeState) sessionCtx() context.Context {
+	if s.ctx != nil {
+		return s.ctx
+	}
+	return context.Background()
+}
+
 func (s *runtimeState) account() string { s.mu.RLock(); defer s.mu.RUnlock(); return s.accountID }
 func (s *runtimeState) disconnect() {
 	s.mu.Lock()
@@ -185,7 +219,13 @@ func (s *runtimeState) disconnect() {
 	s.threadIDs = nil
 	s.unread = nil
 	s.typingUntil = nil
+	s.resnapshotRunning = false
 	s.mu.Unlock()
+	s.countMu.Lock()
+	s.countClient = nil
+	s.countBaseline = nil
+	s.countAt = time.Time{}
+	s.countMu.Unlock()
 	s.historyCache.Clear()
 	if cancel != nil {
 		cancel()

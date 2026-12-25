@@ -238,7 +238,7 @@ func EnsureTableColumn(db *sql.DB, table, column, alterStatement string) error {
 }
 
 func TableColumnExists(ctx context.Context, db *sql.DB, table, column string) bool {
-	rows, err := db.Query(fmt.Sprintf(`PRAGMA table_info("%s")`, table))
+	rows, err := db.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info("%s")`, table))
 	if err != nil {
 		return false
 	}

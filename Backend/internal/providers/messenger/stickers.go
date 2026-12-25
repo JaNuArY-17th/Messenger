@@ -163,15 +163,22 @@ func registerStickerRoutes(mux *http.ServeMux, state *messengerRuntime) {
 			writeJSON(w, map[string]string{"clientRequestID": command.ClientRequestID, "state": currentState})
 			return
 		}
-		if _, err := db.ExecContext(r.Context(), `UPDATE outbox SET state='sending' WHERE request_id=?`, command.ClientRequestID); err != nil {
-			http.Error(w, "failed to prepare send request", http.StatusInternalServerError)
-			return
-		}
 		if encrypted {
 			if waClient == nil || owner != self {
 				http.Error(w, "encrypted sticker send is unavailable for this session", http.StatusServiceUnavailable)
 				return
 			}
+		} else {
+			if client == nil || connectionState != "connected" {
+				http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
+				return
+			}
+		}
+		if _, err := db.ExecContext(r.Context(), `UPDATE outbox SET state='sending' WHERE request_id=?`, command.ClientRequestID); err != nil {
+			http.Error(w, "failed to prepare send request", http.StatusInternalServerError)
+			return
+		}
+		if encrypted {
 			sendCtx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 			defer cancel()
 			var payload []byte
@@ -196,15 +203,13 @@ func registerStickerRoutes(mux *http.ServeMux, state *messengerRuntime) {
 				http.Error(w, "encrypted sticker send failed: "+sendErr.Error(), http.StatusBadGateway)
 				return
 			}
-			if _, err := db.ExecContext(r.Context(), `UPDATE outbox SET state='sent' WHERE request_id=?`, command.ClientRequestID); err != nil {
+			saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer saveCancel()
+			if _, err := db.ExecContext(saveCtx, `UPDATE outbox SET state='sent' WHERE request_id=?`, command.ClientRequestID); err != nil {
 				http.Error(w, "sticker sent but local send status could not be saved", http.StatusInternalServerError)
 				return
 			}
 			writeJSON(w, map[string]string{"clientRequestID": command.ClientRequestID, "state": "sent"})
-			return
-		}
-		if client == nil || connectionState != "connected" {
-			http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
 			return
 		}
 		threadID, err := strconv.ParseInt(r.PathValue("threadID"), 10, 64)
@@ -216,6 +221,10 @@ func registerStickerRoutes(mux *http.ServeMux, state *messengerRuntime) {
 		sendCtx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		if err := client.WaitUntilCanSendMessages(sendCtx, 15*time.Second); err != nil {
+			failCtx, failCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer failCancel()
+			_, _ = db.ExecContext(failCtx, `UPDATE outbox SET state='failed' WHERE request_id=?`, command.ClientRequestID)
+			http.Error(w, "Messenger is not ready to send messages", http.StatusServiceUnavailable)
 			return
 		}
 		otid := methods.GenerateEpochID()
@@ -379,7 +388,9 @@ func registerStickerRoutes(mux *http.ServeMux, state *messengerRuntime) {
 				http.Error(w, "encrypted GIF send failed: "+sendErr.Error(), http.StatusBadGateway)
 				return
 			}
-			if _, err := db.ExecContext(ctx, `UPDATE outbox SET state='sent' WHERE request_id=?`, command.ClientRequestID); err != nil {
+			saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer saveCancel()
+			if _, err := db.ExecContext(saveCtx, `UPDATE outbox SET state='sent' WHERE request_id=?`, command.ClientRequestID); err != nil {
 				http.Error(w, "GIF sent but local send status could not be saved", http.StatusInternalServerError)
 				return
 			}
@@ -420,7 +431,9 @@ func registerStickerRoutes(mux *http.ServeMux, state *messengerRuntime) {
 			writeJSON(w, map[string]string{"clientRequestID": command.ClientRequestID, "state": "uncertain"})
 			return
 		}
-		if _, err := db.ExecContext(ctx, `UPDATE outbox SET state='sent' WHERE request_id=?`, command.ClientRequestID); err != nil {
+		saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer saveCancel()
+		if _, err := db.ExecContext(saveCtx, `UPDATE outbox SET state='sent' WHERE request_id=?`, command.ClientRequestID); err != nil {
 			http.Error(w, "GIF sent but local send status could not be saved", http.StatusInternalServerError)
 			return
 		}
@@ -473,11 +486,12 @@ func queryGifCatalog(ctx context.Context, db *sql.DB) ([]gifCatalogItem, error) 
 	rows, err := db.QueryContext(ctx, `
 		SELECT a.attachment_id, a.filename, a.mime_type, a.preview_width, a.preview_height, a.file_size,
 		       CASE WHEN a.local_data IS NOT NULL AND length(a.local_data) > 0 THEN 1 ELSE 0 END,
-		       m.timestamp
+		       MAX(m.timestamp) AS latest_ts
 		FROM message_attachments a
 		JOIN messages m ON m.id = a.message_id
 		WHERE a.mime_type = 'image/gif' OR a.server_media_type = 'gif'
-		ORDER BY m.timestamp DESC
+		GROUP BY a.attachment_id
+		ORDER BY latest_ts DESC
 		LIMIT 200`)
 	if err != nil {
 		return nil, err

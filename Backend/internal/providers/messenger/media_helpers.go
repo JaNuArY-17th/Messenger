@@ -238,8 +238,9 @@ func sendE2EEMediaMessage(ctx context.Context, db *sql.DB, notifier *eventstore.
 			return "", "", fmt.Errorf("attachment acknowledged; local reply unavailable: %w", err)
 		}
 	}
+	const maxCachedLocalDataBytes = 2 * 1024 * 1024
 	var localData []byte = payload
-	if attKind == "video" && (uploaded.URL != "" || uploaded.DirectPath != "") {
+	if (uploaded.URL != "" || uploaded.DirectPath != "") && (attKind == "video" || len(payload) > maxCachedLocalDataBytes) {
 		localData = nil
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO message_attachments (attachment_id, message_id, filename, mime_type, attachment_kind, playable_url, preview_width, preview_height, file_size, media_key, file_sha256, file_enc_sha256, direct_path, media_type, object_id, server_media_type, is_encrypted, local_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT(attachment_id) DO UPDATE SET message_id=excluded.message_id, local_data=excluded.local_data`,
@@ -277,8 +278,12 @@ func ensureSentLightspeedMediaPersisted(ctx context.Context, db *sql.DB, notifie
 	if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, send_status) VALUES (?, ?, ?, '', ?, 1, 2)`, sentMsgID, threadID, senderID, ts); err != nil {
 		return "", err
 	}
+	var localData []byte = payload
+	if len(payload) > 2*1024*1024 && attKind == "video" {
+		localData = nil
+	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO message_attachments (attachment_id, message_id, filename, mime_type, attachment_kind, preview_width, preview_height, file_size, local_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(attachment_id) DO UPDATE SET message_id=CASE WHEN message_attachments.message_id='' THEN excluded.message_id ELSE message_attachments.message_id END, attachment_kind=CASE WHEN message_attachments.attachment_kind='' THEN excluded.attachment_kind ELSE message_attachments.attachment_kind END, preview_width=CASE WHEN message_attachments.preview_width=0 THEN excluded.preview_width ELSE message_attachments.preview_width END, preview_height=CASE WHEN message_attachments.preview_height=0 THEN excluded.preview_height ELSE message_attachments.preview_height END, local_data=CASE WHEN message_attachments.playable_url='' AND message_attachments.preview_url='' THEN excluded.local_data ELSE message_attachments.local_data END`,
-		fbIDStr, sentMsgID, filename, mimeType, attKind, imgW, imgH, int64(len(payload)), payload); err != nil {
+		fbIDStr, sentMsgID, filename, mimeType, attKind, imgW, imgH, int64(len(payload)), localData); err != nil {
 		return "", err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID); err != nil {

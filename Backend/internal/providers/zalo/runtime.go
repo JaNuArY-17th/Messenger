@@ -95,7 +95,13 @@ type state struct {
 	phoneResult      phoneStatus
 	syncStatus       string
 	mobileTempKey    string
+	hydrating        sync.Map
 	hydrated         sync.Map
+	aliasMu          sync.Mutex
+	aliasAccount     string
+	aliasCache       map[string]string
+	aliasComplete    bool
+	aliasAt          time.Time
 	typing           map[string]map[string]time.Time
 	voipMu           sync.Mutex
 	voipAccount      string
@@ -124,21 +130,26 @@ func (Runtime) Run(cfg provider.Config) {
 		log.Fatal(err)
 	}
 	if err = database.PrepareEncrypted(cfg.Database, key); err != nil {
+		database.ZeroKey(key)
 		log.Fatal(err)
 	}
 	db, err := sql.Open("sqlite3", database.EncryptedDSN(cfg.Database, key))
+	database.ZeroKey(key)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
+	if err = database.ConfigureConnection(db, cfg.Database); err != nil {
+		log.Fatal(err)
+	}
 	if err = initSchema(db); err != nil {
 		log.Fatal(err)
 	}
 	if err = migrateZaloRichHistory(db); err != nil {
 		log.Printf("zalo rich history migration: %v", err)
 	}
-	if err = os.Chmod(cfg.Database, 0600); err != nil {
+	if err = database.SecureSidecars(cfg.Database); err != nil {
 		log.Fatal(err)
 	}
 	if err = os.MkdirAll(filepath.Dir(cfg.Socket), 0700); err != nil {
@@ -161,7 +172,7 @@ func (Runtime) Run(cfg provider.Config) {
 	}
 	mux := http.NewServeMux()
 	s.routes(mux)
-	scoped := httpapi.AccountScope(mux, s.activeAccount, publicRequest)
+	scoped := httpapi.ErrorEnvelopeHandler(httpapi.AccountScope(mux, s.activeAccount, publicRequest))
 	server := &http.Server{Handler: scoped, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _, _ = io.Copy(io.Discard, os.Stdin); stop() }()
 	done := make(chan struct{})
@@ -196,6 +207,12 @@ func (s *state) disconnect() {
 	s.syncStatus = ""
 	s.mobileTempKey = ""
 	s.hydrated.Clear()
+	s.aliasMu.Lock()
+	s.aliasAccount = ""
+	s.aliasCache = nil
+	s.aliasComplete = false
+	s.aliasAt = time.Time{}
+	s.aliasMu.Unlock()
 	s.typing = nil
 	s.client = nil
 	s.account = ""

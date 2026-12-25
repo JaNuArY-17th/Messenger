@@ -17,11 +17,35 @@ struct ComposerView: View {
     @State private var zaloLocalSlashSuggestions: [ZaloLocalQuickReply] = []
     @State private var zaloStickerSuggestions: [PackSticker] = []
     @State private var zaloSlashSuggestions: [ZaloQuickMessage] = []
+    @State private var selectedZaloSlashIndex: Int = 0
+    @State private var isZaloSlashDismissed: Bool = false
+    @State private var editingZaloQuickReply: ZaloLocalQuickReply? = nil
+    @State private var zaloSlashReloadToken: Int = 0
     private var zaloSlashQuery: String? {
         guard store.activeProviderID == .zalo,
               let word = store.currentDraft.split(whereSeparator: \.isWhitespace).last,
               word.first == "/", store.currentDraft.last?.isWhitespace == false else { return nil }
         return String(word.dropFirst())
+    }
+    private var zaloSlashItems: [ZaloSlashCommandItem] {
+        guard zaloSlashQuery != nil else { return [] }
+        return zaloLocalSlashSuggestions.map(ZaloSlashCommandItem.local) +
+            zaloSlashSuggestions.map(ZaloSlashCommandItem.remote)
+    }
+    private var isZaloSlashPickerOpen: Bool {
+        guard store.activeProviderID == .zalo,
+              store.zaloSession?.api != nil,
+              mentionCandidates.isEmpty,
+              !isZaloSlashDismissed,
+              zaloSlashQuery != nil else { return false }
+        return true
+    }
+    private struct ZaloSlashReloadKey: Equatable {
+        let query: String?
+        let token: Int
+    }
+    private var zaloSlashReloadKey: ZaloSlashReloadKey {
+        ZaloSlashReloadKey(query: zaloSlashQuery, token: zaloSlashReloadToken)
     }
     private var zaloSuggestionQuery: String {
         guard store.activeProviderID == .zalo,
@@ -121,32 +145,46 @@ struct ComposerView: View {
         }
     }
 
-    var body: some View {
-        VStack(spacing: 8) {
-            if let query = zaloSlashQuery, !zaloSlashSuggestions.isEmpty || !zaloLocalSlashSuggestions.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(zaloLocalSlashSuggestions.prefix(6)) { item in
-                        Button("/" + item.shortcut) {
-                            if let range = store.currentDraft.range(of: "/" + query, options: .backwards),
-                               range.upperBound == store.currentDraft.endIndex {
-                                store.currentDraft.replaceSubrange(range, with: item.text)
-                            }
-                            zaloLocalSlashSuggestions = []
-                            zaloSlashSuggestions = []
-                        }.buttonStyle(.plain)
-                    }
-                    ForEach(zaloSlashSuggestions.prefix(max(0, 6 - zaloLocalSlashSuggestions.count))) { item in
-                        Button(item.keyword.isEmpty ? item.message.title : item.keyword) {
-                            if let range = store.currentDraft.range(of: "/" + query, options: .backwards),
-                               range.upperBound == store.currentDraft.endIndex {
-                                store.currentDraft.replaceSubrange(range, with: item.type == 0 ? item.message.title : "")
-                                if item.type == 1 { store.zaloSession?.sendQuickMedia(item) }
-                            }
-                            zaloSlashSuggestions = []
-                        }.buttonStyle(.plain)
-                    }
+    private func selectZaloSlashItem(_ item: ZaloSlashCommandItem) {
+        if let query = zaloSlashQuery,
+           let range = store.currentDraft.range(of: "/" + query, options: .backwards),
+           range.upperBound == store.currentDraft.endIndex {
+            switch item {
+            case let .local(local):
+                store.currentDraft.replaceSubrange(range, with: local.text)
+            case let .remote(remote):
+                store.currentDraft.replaceSubrange(range, with: remote.type == 0 ? remote.message.title : "")
+                if remote.type == 1 {
+                    store.zaloSession?.sendQuickMedia(remote)
                 }
             }
+        }
+        zaloLocalSlashSuggestions = []
+        zaloSlashSuggestions = []
+        selectedZaloSlashIndex = 0
+        isZaloSlashDismissed = false
+    }
+
+    private func openNewZaloQuickReply(prefillQuery: String? = nil) {
+        let initialShortcut: String
+        if let query = prefillQuery?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !query.isEmpty,
+           !query.contains(where: \.isWhitespace),
+           !query.contains("/") {
+            initialShortcut = query
+        } else {
+            initialShortcut = ""
+        }
+        showZaloQuickMessages = false
+        editingZaloQuickReply = ZaloLocalQuickReply(
+            id: UUID().uuidString,
+            shortcut: initialShortcut,
+            text: ""
+        )
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
             if !zaloSuggestionQuery.isEmpty, !zaloStickerSuggestions.isEmpty, let zalo = store.zaloSession {
                 ScrollView(.horizontal) {
                     HStack {
@@ -294,7 +332,7 @@ struct ComposerView: View {
                         .help(store.l10n.chat.quickMessages)
                         .accessibilityLabel(store.l10n.chat.quickMessages)
                         .appPopover(isPresented: $showZaloQuickMessages, arrowEdge: .bottom) {
-                            ZaloQuickMessagesPicker(api: api) { item in
+                            ZaloQuickMessagesPicker(api: api, accent: accent) { item in
                                 if item.type == 1 {
                                     store.zaloSession?.sendQuickMedia(item)
                                 } else {
@@ -304,6 +342,8 @@ struct ComposerView: View {
                             } onSelectLocal: { item in
                                 store.currentDraft += item.text
                                 showZaloQuickMessages = false
+                            } onAdd: {
+                                openNewZaloQuickReply()
                             }
                         }
                     }
@@ -436,6 +476,8 @@ struct ComposerView: View {
                     composerMentions = []
                     mentionQuery = nil
                     selectedMentionIndex = 0
+                    selectedZaloSlashIndex = 0
+                    isZaloSlashDismissed = false
                     store.pendingDraftMentions = []
                 }
                 .onChange(of: composerMentions) { _, newValue in
@@ -513,7 +555,7 @@ struct ComposerView: View {
                             fontID: AppFontManager.shared.activeFontID,
                             isEditable: !store.isSendingPastedImages,
                             mentionsEnabled: canMentionInActiveThread,
-                            isMentionPickerOpen: !mentionCandidates.isEmpty,
+                            isMentionPickerOpen: !mentionCandidates.isEmpty || (isZaloSlashPickerOpen && !zaloSlashItems.isEmpty),
                             pendingMentionInsert: pendingMentionInsert,
                             onMentionQueryChange: { query in
                                 if mentionQuery?.query != query?.query || (query == nil) != (mentionQuery == nil) {
@@ -522,19 +564,32 @@ struct ComposerView: View {
                                 mentionQuery = query
                             },
                             onMentionMoveSelection: { delta in
-                                let count = mentionCandidates.count
-                                guard count > 0 else { return }
-                                selectedMentionIndex = (selectedMentionIndex + delta + count) % count
+                                if !mentionCandidates.isEmpty {
+                                    let count = mentionCandidates.count
+                                    selectedMentionIndex = (selectedMentionIndex + delta + count) % count
+                                } else if isZaloSlashPickerOpen, !zaloSlashItems.isEmpty {
+                                    let count = zaloSlashItems.count
+                                    selectedZaloSlashIndex = (selectedZaloSlashIndex + delta + count) % count
+                                }
                             },
                             onMentionConfirmSelection: {
-                                let candidates = mentionCandidates
-                                guard !candidates.isEmpty else { return }
-                                let idx = min(max(0, selectedMentionIndex), candidates.count - 1)
-                                selectMention(candidates[idx])
+                                if !mentionCandidates.isEmpty {
+                                    let candidates = mentionCandidates
+                                    let idx = min(max(0, selectedMentionIndex), candidates.count - 1)
+                                    selectMention(candidates[idx])
+                                } else if isZaloSlashPickerOpen, !zaloSlashItems.isEmpty {
+                                    let items = zaloSlashItems
+                                    let idx = min(max(0, selectedZaloSlashIndex), items.count - 1)
+                                    selectZaloSlashItem(items[idx])
+                                }
                             },
                             onMentionDismiss: {
-                                mentionQuery = nil
-                                selectedMentionIndex = 0
+                                if !mentionCandidates.isEmpty {
+                                    mentionQuery = nil
+                                    selectedMentionIndex = 0
+                                } else if isZaloSlashPickerOpen {
+                                    isZaloSlashDismissed = true
+                                }
                             },
                             onSubmit: {
                                 submitCurrentDraft()
@@ -589,6 +644,21 @@ struct ComposerView: View {
                         )
                         .offset(x: min(max(0, mentionQuery?.caretX ?? 0), 220), y: -(panelHeight + 8))
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    } else if isZaloSlashPickerOpen {
+                        let items = zaloSlashItems
+                        let panelHeight = ZaloSlashCommandPickerView.panelHeight(for: items.count)
+                        ZaloSlashCommandPickerView(
+                            items: items,
+                            selectedIndex: $selectedZaloSlashIndex,
+                            accent: accent,
+                            emptyMessage: (zaloSlashQuery?.isEmpty == false)
+                                ? "Không tìm thấy lệnh phù hợp"
+                                : "Chưa có lệnh nào",
+                            onSelect: { selectZaloSlashItem($0) },
+                            onAdd: { openNewZaloQuickReply(prefillQuery: zaloSlashQuery) }
+                        )
+                        .offset(x: 0, y: -(panelHeight + 8))
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
                 }
 
@@ -635,7 +705,9 @@ struct ComposerView: View {
                 zaloStickerSuggestions = result.items
             } catch {}
         }
-        .task(id: zaloSlashQuery) {
+        .task(id: zaloSlashReloadKey) {
+            selectedZaloSlashIndex = 0
+            isZaloSlashDismissed = false
             zaloSlashSuggestions = []
             zaloLocalSlashSuggestions = []
             guard let query = zaloSlashQuery, let api = store.zaloSession?.api else { return }
@@ -647,9 +719,18 @@ struct ComposerView: View {
                 query.isEmpty || $0.shortcut.localizedCaseInsensitiveContains(query)
             }
             zaloSlashSuggestions = (remoteItems ?? []).filter {
-                    ($0.type == 0 || $0.type == 1) && (query.isEmpty || $0.keyword.localizedCaseInsensitiveContains(query))
+                ($0.type == 0 || $0.type == 1) && (query.isEmpty || $0.keyword.localizedCaseInsensitiveContains(query))
             }
         }
+        .sheet(item: $editingZaloQuickReply) { item in
+            if let api = store.zaloSession?.api {
+                ZaloQuickReplyEditor(item: item, accent: accent) { value in
+                    _ = try await api.saveLocalQuickReply(value)
+                    zaloSlashReloadToken += 1
+                }
+            }
+        }
+        .animation(.easeOut(duration: 0.14), value: isZaloSlashPickerOpen)
         .animation(.easeOut(duration: 0.18), value: store.replyingToMessage?.id)
     }
 
@@ -661,11 +742,13 @@ struct ComposerView: View {
 
     private func pickAndSendFile() {
         let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = store.activeProviderID == .zalo
+        let provider = store.activeProviderID
+        panel.allowsMultipleSelection = provider == .zalo
         panel.canChooseDirectories = false
-        panel.allowedContentTypes = store.activeProviderID == .instagram ? [.image, .movie, .audio] : [.image, .pdf, .data]
-        if panel.runModal() == .OK {
-            if store.activeProviderID == .zalo { store.zaloSession?.stageFiles(panel.urls) }
+        panel.allowedContentTypes = provider == .instagram ? [.image, .movie, .audio] : [.image, .pdf, .data]
+        panel.begin { response in
+            guard response == .OK else { return }
+            if provider == .zalo { store.zaloSession?.stageFiles(panel.urls) }
             else if let url = panel.url { store.sendFile(at: url) }
         }
     }

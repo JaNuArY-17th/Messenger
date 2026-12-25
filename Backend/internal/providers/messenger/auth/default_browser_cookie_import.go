@@ -354,7 +354,13 @@ func readSafariCookiesForSite(home, site string) ([]browserCookie, error) {
 	var allRows []cookieRow
 	var readAny bool
 	var lastErr error
+	const maxBinaryCookiesBytes = 32 << 20
 	for _, path := range candidates {
+		info, statErr := os.Stat(path)
+		if statErr != nil || !info.Mode().IsRegular() || info.Size() > maxBinaryCookiesBytes {
+			lastErr = statErr
+			continue
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			lastErr = err
@@ -407,7 +413,11 @@ func parseSafariBinaryCookies(data []byte, site string, now time.Time) ([]cookie
 	if len(allowedNames) == 0 {
 		return nil, fmt.Errorf("unsupported site %q", site)
 	}
+	const maxBinaryCookiePages = 16384
 	numPages := int(binary.BigEndian.Uint32(data[4:8]))
+	if numPages < 0 || numPages > maxBinaryCookiePages {
+		return nil, errors.New("invalid binarycookies page count")
+	}
 	headerEnd := 8 + numPages*4
 	if headerEnd > len(data) {
 		return nil, errors.New("truncated binarycookies page table")

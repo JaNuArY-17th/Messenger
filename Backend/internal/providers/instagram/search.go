@@ -65,12 +65,7 @@ func (s *runtimeState) resolve(w http.ResponseWriter, r *http.Request) {
 		fail(w)
 		return
 	}
-	s.mu.Lock()
-	if s.threadIDs == nil {
-		s.threadIDs = make(map[string]string)
-	}
-	s.threadIDs[ids.ShortID] = ids.LongID
-	s.mu.Unlock()
+	s.rememberThreadIDForClient(client, ids.ShortID, ids.LongID)
 	httpapi.WriteJSON(w, map[string]string{"threadID": ids.ShortID})
 }
 

@@ -38,8 +38,9 @@ enum EmojiCatalog {
         }
         for run in runs {
             let attrs = CTRunGetAttributes(run) as NSDictionary
-            guard let runFontObj = attrs[kCTFontAttributeName as String] else { return false }
-            let runFont = runFontObj as! CTFont
+            guard let runFontObj = attrs[kCTFontAttributeName as String],
+                  CFGetTypeID(runFontObj as CFTypeRef) == CTFontGetTypeID() else { return false }
+            let runFont = unsafeBitCast(runFontObj as CFTypeRef, to: CTFont.self)
             let fontName = CTFontCopyPostScriptName(runFont) as String
             let count = CTRunGetGlyphCount(run)
             var glyphs = [CGGlyph](repeating: 0, count: count)

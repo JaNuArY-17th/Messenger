@@ -140,7 +140,9 @@ final class BackendProcess {
             guard databaseKey.count == 32 else { throw BackendError.invalidDatabaseKey }
             try pipe.fileHandleForWriting.write(contentsOf: databaseKey)
         } catch {
-            pipe.fileHandleForWriting.closeFile()
+            try? pipe.fileHandleForWriting.close()
+            try? logFileHandle?.close()
+            logFileHandle = nil
             child.terminate()
             process = nil
             inputPipe = nil
@@ -188,7 +190,7 @@ final class BackendProcess {
     }
 
     func closeInputPipe() {
-        inputPipe?.fileHandleForWriting.closeFile()
+        try? inputPipe?.fileHandleForWriting.close()
         inputPipe = nil
     }
 

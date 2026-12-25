@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"strconv"
-	"time"
 
 	"messenger-native/backend/internal/infrastructure/httpapi"
 
@@ -83,20 +82,17 @@ func (s *runtimeState) sendSticker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fingerprint := "sticker:" + input.StickerID + ":reply:" + input.ReplyTo
-	result, err := s.db.ExecContext(r.Context(), "INSERT OR IGNORE INTO instagram_sends(account,request_id,thread_id,body,state,created_at) VALUES(?,?,?,?, 'pending',?)", account, input.RequestID, id, fingerprint, time.Now().UnixMilli())
+	reservation, conflict, err := s.reserveInstagramSend(r.Context(), account, input.RequestID, id, fingerprint)
 	if err != nil {
 		fail(w)
 		return
 	}
-	count, _ := result.RowsAffected()
-	if count == 0 {
-		var threadID, body, state string
-		err = s.db.QueryRowContext(r.Context(), "SELECT thread_id,body,state FROM instagram_sends WHERE account=? AND request_id=?", account, input.RequestID).Scan(&threadID, &body, &state)
-		if err != nil || threadID != id || body != fingerprint {
-			http.Error(w, "Request ID conflict", 409)
-			return
-		}
-		httpapi.WriteJSON(w, map[string]string{"state": state})
+	if conflict {
+		http.Error(w, "Request ID conflict", 409)
+		return
+	}
+	if !reservation.Created {
+		httpapi.WriteJSON(w, map[string]string{"state": reservation.State, "messageID": reservation.MessageID})
 		return
 	}
 	state, messageID := "uncertain", ""
@@ -116,5 +112,5 @@ func (s *runtimeState) sendSticker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.revision.Add(1)
-	httpapi.WriteJSON(w, map[string]string{"state": state})
+	httpapi.WriteJSON(w, map[string]string{"state": state, "messageID": messageID})
 }

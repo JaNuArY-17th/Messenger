@@ -63,6 +63,10 @@ func unreadMessageTotal(ctx context.Context, db *sql.DB) (*int64, error) {
 }
 
 func RegisterThreadPageRoute(mux *http.ServeMux, db *sql.DB) {
+	// Schema shape is fixed after startup migrations; cache once per route registration.
+	hybrid, _ := schema.TableExists(context.Background(), db, "hybrid_thread_mappings")
+	hasMsgUnsent := schema.TableColumnExists(context.Background(), db, "messages", "unsent")
+	hasMsgSender := schema.TableColumnExists(context.Background(), db, "messages", "sender_id")
 	mux.HandleFunc("GET /v1/threads/page", func(w http.ResponseWriter, r *http.Request) {
 		folderName := map[string]string{"chats": "inbox", "marketplace": "marketplace", "requests": "pending", "archive": "archived"}[r.URL.Query().Get("folder")]
 		if folderName == "" {
@@ -128,9 +132,6 @@ func RegisterThreadPageRoute(mux *http.ServeMux, db *sql.DB) {
 			return
 		}
 		page.UnreadMessageCount = messageCount
-		hybrid, _ := schema.TableExists(r.Context(), db, "hybrid_thread_mappings")
-		hasMsgUnsent := schema.TableColumnExists(r.Context(), db, "messages", "unsent")
-		hasMsgSender := schema.TableColumnExists(r.Context(), db, "messages", "sender_id")
 		unsentFilter := ""
 		if hasMsgUnsent {
 			unsentFilter = " AND m2.unsent=0"

@@ -160,10 +160,17 @@ func downloadPhoneBackup(ctx context.Context, job *phoneSync, info backupInfo, p
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	fClosed := false
+	defer func() {
+		if !fClosed {
+			_ = f.Close()
+		}
+	}()
 	h256, hmd5 := sha256.New(), md5.New()
 	n, err := io.Copy(io.MultiWriter(f, h256, hmd5), io.LimitReader(resp.Body, maxPhoneBackup+1))
-	if err != nil || n > maxPhoneBackup || n == 0 || (info.Size > 0 && n != info.Size) {
+	fClosed = true
+	closeErr := f.Close()
+	if err != nil || closeErr != nil || n > maxPhoneBackup || n == 0 || (info.Size > 0 && n != info.Size) {
 		return errPhoneBackup
 	}
 	if info.Checksum != "" {

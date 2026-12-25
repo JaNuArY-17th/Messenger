@@ -214,7 +214,7 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 			}
 		}
 
-		quoteAttachments, err := loadReplyAttachments(r.Context(), state, threadID, allReplyTargets, selfUserID)
+		quoteAttachments, err := loadReplyAttachments(r.Context(), state, threadID, allReplyTargets, selfUserID, metadata)
 		if err != nil {
 			http.Error(w, "reply attachments unavailable", http.StatusInternalServerError)
 			return
@@ -409,7 +409,8 @@ func loadReplyMediaLabels(ctx context.Context, db *sql.DB, threadID string, ids 
 }
 
 // Resolve quote media only from this thread, including originals outside the page.
-func loadReplyAttachments(ctx context.Context, state *messengerRuntime, thread string, ids []string, owner int64) (map[string]map[string]any, error) {
+// Pre-fetched page metadata is reused to avoid querying the same rows twice.
+func loadReplyAttachments(ctx context.Context, state *messengerRuntime, thread string, ids []string, owner int64, cachedMetadata map[string]messageMetadata) (map[string]map[string]any, error) {
 	result := make(map[string]map[string]any)
 	if len(ids) == 0 {
 		return result, nil
@@ -428,6 +429,7 @@ func loadReplyAttachments(ctx context.Context, state *messengerRuntime, thread s
 		return nil, err
 	}
 	originals := make([]string, 0)
+	missingMetadata := make([]string, 0)
 	stickers := make(map[string]int64)
 	for rows.Next() {
 		var id string
@@ -438,15 +440,28 @@ func loadReplyAttachments(ctx context.Context, state *messengerRuntime, thread s
 		}
 		originals = append(originals, id)
 		stickers[id] = sticker
+		if _, ok := cachedMetadata[id]; !ok {
+			missingMetadata = append(missingMetadata, id)
+		}
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return nil, err
 	}
-	metadata, err := loadMessageMetadata(ctx, state.db, originals)
-	if err != nil {
-		return nil, err
+	metadata := cachedMetadata
+	if len(missingMetadata) > 0 {
+		fetched, fetchErr := loadMessageMetadata(ctx, state.db, missingMetadata)
+		if fetchErr != nil {
+			return nil, fetchErr
+		}
+		metadata = make(map[string]messageMetadata, len(cachedMetadata)+len(fetched))
+		for k, v := range cachedMetadata {
+			metadata[k] = v
+		}
+		for k, v := range fetched {
+			metadata[k] = v
+		}
 	}
 	for _, id := range originals {
 		for _, a := range metadata[id].Attachments {

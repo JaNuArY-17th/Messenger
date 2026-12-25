@@ -171,8 +171,30 @@ func persistTableWithRemap(ctx context.Context, db *sql.DB, batch *table.LSTable
 				_, _ = tx.ExecContext(ctx, `INSERT OR IGNORE INTO thread_participants (thread_id, contact_id, nickname) VALUES (?, ?, '')`, waStr, fbStr)
 			}
 		}
-		_, _ = tx.ExecContext(ctx, `UPDATE OR IGNORE messages SET thread_id=? WHERE thread_id=?`, waStr, fbStr)
-		_, _ = tx.ExecContext(ctx, `UPDATE OR IGNORE thread_themes SET thread_id=? WHERE thread_id=?`, waStr, fbStr)
+		if _, err = tx.ExecContext(ctx, `UPDATE OR IGNORE messages SET thread_id=? WHERE thread_id=?`, waStr, fbStr); err != nil {
+			return err
+		}
+		if schema.TxTableExists(ctx, tx, "thread_themes") {
+			if _, err = tx.ExecContext(ctx, `UPDATE OR IGNORE thread_themes SET thread_id=? WHERE thread_id=?`, waStr, fbStr); err != nil {
+				return err
+			}
+		}
+		if schema.TxTableExists(ctx, tx, "pinned_messages") {
+			_, _ = tx.ExecContext(ctx, `UPDATE OR IGNORE pinned_messages SET thread_id=? WHERE thread_id=?`, waStr, fbStr)
+			_, _ = tx.ExecContext(ctx, `DELETE FROM pinned_messages WHERE thread_id=?`, fbStr)
+		}
+		if schema.TxTableExists(ctx, tx, "drafts") {
+			_, _ = tx.ExecContext(ctx, `UPDATE OR IGNORE drafts SET thread_id=? WHERE thread_id=?`, waStr, fbStr)
+			_, _ = tx.ExecContext(ctx, `DELETE FROM drafts WHERE thread_id=?`, fbStr)
+		}
+		if schema.TxTableExists(ctx, tx, "thread_mutes") {
+			_, _ = tx.ExecContext(ctx, `INSERT OR IGNORE INTO thread_mutes (thread_id, muted) SELECT ?, muted FROM thread_mutes WHERE thread_id=?`, waStr, fbStr)
+			_, _ = tx.ExecContext(ctx, `DELETE FROM thread_mutes WHERE thread_id=?`, fbStr)
+		}
+		if schema.TxTableExists(ctx, tx, "thread_message_ranges") {
+			_, _ = tx.ExecContext(ctx, `INSERT INTO thread_message_ranges (thread_id, has_more_before, updated_at) SELECT ?, has_more_before, updated_at FROM thread_message_ranges WHERE thread_id=? ON CONFLICT(thread_id) DO UPDATE SET has_more_before=excluded.has_more_before, updated_at=excluded.updated_at WHERE excluded.updated_at>thread_message_ranges.updated_at`, waStr, fbStr)
+			_, _ = tx.ExecContext(ctx, `DELETE FROM thread_message_ranges WHERE thread_id=?`, fbStr)
+		}
 		if schema.TxTableExists(ctx, tx, "thread_read_receipts") {
 			_, _ = tx.ExecContext(ctx, `INSERT INTO thread_read_receipts (thread_id, contact_id, read_at) SELECT ?, contact_id, read_at FROM thread_read_receipts WHERE thread_id=? ON CONFLICT(thread_id, contact_id) DO UPDATE SET read_at=MAX(thread_read_receipts.read_at, excluded.read_at)`, waStr, fbStr)
 			_, _ = tx.ExecContext(ctx, `DELETE FROM thread_read_receipts WHERE thread_id=?`, fbStr)

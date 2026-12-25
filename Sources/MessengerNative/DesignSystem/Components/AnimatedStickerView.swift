@@ -111,11 +111,19 @@ struct AnimatedStickerView: View {
                     guard !Task.isCancelled else { return }
                     currentFrameIndex = index
                     let delay = index < animated.delays.count ? animated.delays[index] : AnimatedImageDecoder.defaultFrameDelay
-                    try? await Task.sleep(for: .seconds(delay))
+                    do {
+                        try await Task.sleep(for: .seconds(delay))
+                    } catch {
+                        return
+                    }
                 }
                 guard !Task.isCancelled else { return }
                 currentFrameIndex = 0
-                try? await Task.sleep(for: .seconds(max(0, pauseDuration)))
+                do {
+                    try await Task.sleep(for: .seconds(max(0, pauseDuration)))
+                } catch {
+                    return
+                }
             }
         }
     }

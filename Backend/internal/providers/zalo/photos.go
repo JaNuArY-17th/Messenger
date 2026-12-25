@@ -2,6 +2,7 @@ package zalo
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
@@ -74,7 +75,7 @@ func (s *state) sendPhoto(w http.ResponseWriter, r *http.Request) {
 	)
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
 	if strings.HasPrefix(ct, "multipart/form-data") {
-		if err := r.ParseMultipartForm(maxZaloPhotoBytes); err != nil {
+		if err := r.ParseMultipartForm(4 << 20); err != nil {
 			http.Error(w, "Invalid multipart photo", 400)
 			return
 		}
@@ -85,15 +86,6 @@ func (s *state) sendPhoto(w http.ResponseWriter, r *http.Request) {
 		}
 		defer file.Close()
 		caption = strings.TrimSpace(r.FormValue("caption"))
-		data, err := io.ReadAll(io.LimitReader(file, maxZaloPhotoBytes+1))
-		if err != nil || len(data) == 0 {
-			http.Error(w, "Empty photo file", 400)
-			return
-		}
-		if len(data) > maxZaloPhotoBytes {
-			http.Error(w, "Photo exceeds 50 MB limit", 400)
-			return
-		}
 		ext := filepath.Ext(hdr.Filename)
 		if ext == "" {
 			ext = ".jpg"
@@ -102,21 +94,33 @@ func (s *state) sendPhoto(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Unsupported image format", 400)
 			return
 		}
-		width, height = decodeImageDimensions(data)
-		totalSize = int64(len(data))
 		tmp, err := os.CreateTemp("", "zalo-photo-*"+strings.ToLower(ext))
 		if err != nil {
 			http.Error(w, "Failed to stage photo", 500)
 			return
 		}
 		tmpPath := tmp.Name()
-		if _, err := tmp.Write(data); err != nil {
-			_ = tmp.Close()
+		written, copyErr := io.Copy(tmp, io.LimitReader(file, maxZaloPhotoBytes+1))
+		closeErr := tmp.Close()
+		if copyErr != nil || closeErr != nil || written == 0 {
 			_ = os.Remove(tmpPath)
-			http.Error(w, "Failed to stage photo", 500)
+			http.Error(w, "Empty photo file", 400)
 			return
 		}
-		_ = tmp.Close()
+		if written > maxZaloPhotoBytes {
+			_ = os.Remove(tmpPath)
+			http.Error(w, "Photo exceeds 50 MB limit", 400)
+			return
+		}
+		totalSize = written
+		if f, err := os.Open(tmpPath); err == nil {
+			header := make([]byte, 512*1024)
+			n, _ := io.ReadFull(f, header)
+			_ = f.Close()
+			width, height = decodeImageDimensions(header[:n])
+		} else {
+			width, height = 800, 600
+		}
 		uploadPath = tmpPath
 		cleanup = func() { _ = os.Remove(tmpPath) }
 	} else {
@@ -244,18 +248,33 @@ func (s *state) sendPhoto(w http.ResponseWriter, r *http.Request) {
 		AspectRatio: ratio,
 	}
 	if s.db != nil {
-		now := time.Now().UnixMilli()
-		snippet := caption
-		if snippet == "" {
-			snippet = "[Photo]"
+		s.mu.RLock()
+		sameAccount := s.account == account
+		senderName := s.name
+		s.mu.RUnlock()
+		if senderName == "" {
+			senderName = "You"
 		}
-		if tx, err := s.db.BeginTx(r.Context(), nil); err == nil {
-			_, _ = tx.Exec("INSERT OR REPLACE INTO zalo_messages(account,thread,id,sender,name,body,ts,outgoing,recalled) VALUES(?,?,?,?,?,?,?,?,0)", account, key, msgID, account, "You", caption, now, 1)
-			if rawAtt, e := json.Marshal([]attachment{att}); e == nil {
-				_, _ = tx.Exec("INSERT OR REPLACE INTO zalo_message_media VALUES(?,?,?,?)", account, key, msgID, string(rawAtt))
+		if sameAccount {
+			now := time.Now().UnixMilli()
+			snippet := caption
+			if snippet == "" {
+				snippet = "[Photo]"
 			}
-			_, _ = tx.Exec("UPDATE zalo_threads SET snippet=?, updated=MAX(updated,?) WHERE account=? AND id=?", snippet, now, account, key)
-			_ = tx.Commit()
+			saveCtx, saveCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer saveCancel()
+			if tx, err := s.db.BeginTx(saveCtx, nil); err == nil {
+				defer tx.Rollback()
+				_, _ = tx.ExecContext(saveCtx, "INSERT OR REPLACE INTO zalo_messages(account,thread,id,sender,name,body,ts,outgoing,recalled) VALUES(?,?,?,?,?,?,?,?,0)", account, key, msgID, account, senderName, caption, now, 1)
+				if caption != "" {
+					_, _ = tx.ExecContext(saveCtx, "INSERT INTO zalo_messages_fts(account,thread,id,body) VALUES(?,?,?,?)", account, key, msgID, caption)
+				}
+				if rawAtt, e := json.Marshal([]attachment{att}); e == nil {
+					_, _ = tx.ExecContext(saveCtx, "INSERT OR REPLACE INTO zalo_message_media VALUES(?,?,?,?)", account, key, msgID, string(rawAtt))
+				}
+				_, _ = tx.ExecContext(saveCtx, "UPDATE zalo_threads SET snippet=?, updated=MAX(updated,?) WHERE account=? AND id=?", snippet, now, account, key)
+				_ = tx.Commit()
+			}
 		}
 	}
 	s.revision.Add(1)
@@ -314,13 +333,19 @@ func (s *state) sendUploadedAsyncFile(w http.ResponseWriter, r *http.Request, c 
 		http.Error(w, "Invalid file", 400)
 		return
 	}
-	rawBytes, err := os.ReadFile(uploadPath)
+	srcFile, err := os.Open(uploadPath)
 	if err != nil {
 		http.Error(w, "Failed to read file", 500)
 		return
 	}
-	sum := md5.Sum(rawBytes)
-	checksum := hex.EncodeToString(sum[:])
+	hasher := md5.New()
+	_, copyErr := io.Copy(hasher, io.LimitReader(srcFile, maxZaloPhotoBytes+1))
+	_ = srcFile.Close()
+	if copyErr != nil {
+		http.Error(w, "Failed to read file", 500)
+		return
+	}
+	checksum := hex.EncodeToString(hasher.Sum(nil))
 	fileName := filepath.Base(uploadPath)
 	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(uploadPath), "."))
 	totalSize := info.Size()

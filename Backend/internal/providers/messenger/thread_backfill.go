@@ -206,7 +206,6 @@ func runRegularThreadBackfill(ctx context.Context, state *messengerRuntime, clie
 			return ctx.Err()
 		}
 		if batchLimit > 0 && batchCount >= batchLimit {
-			markThreadBackfillCompleted(ctx, state.db, regularThreadBackfillKey(userID))
 			return nil
 		}
 		keyStore, tbl, err := client.FetchMoreThreads(ctx, 1)
@@ -231,7 +230,6 @@ func runRegularThreadBackfill(ctx context.Context, state *messengerRuntime, clie
 		}
 		prevMinThreadKey = keyStore.MinThreadKey
 		if batchLimit > 0 && batchCount >= batchLimit {
-			markThreadBackfillCompleted(ctx, state.db, regularThreadBackfillKey(userID))
 			return nil
 		}
 		select {
@@ -266,7 +264,6 @@ func runE2EEThreadBackfill(ctx context.Context, state *messengerRuntime, client 
 			return nil
 		}
 		if batchLimit > 0 && batchCount >= batchLimit {
-			markThreadBackfillCompleted(ctx, state.db, e2eeThreadBackfillKey(userID))
 			return nil
 		}
 		prevMinThreadKey := keyStore.MinThreadKey
@@ -307,14 +304,7 @@ func runE2EEThreadBackfill(ctx context.Context, state *messengerRuntime, client 
 			markThreadBackfillCompleted(ctx, state.db, e2eeThreadBackfillKey(userID))
 			return nil
 		}
-
-		updatedStore := client.GetSyncGroupKeyStore(syncGroup)
-		if updatedStore == nil || !updatedStore.HasMoreBefore || updatedStore.MinThreadKey == prevMinThreadKey {
-			markThreadBackfillCompleted(ctx, state.db, e2eeThreadBackfillKey(userID))
-			return nil
-		}
 		if batchLimit > 0 && batchCount >= batchLimit {
-			markThreadBackfillCompleted(ctx, state.db, e2eeThreadBackfillKey(userID))
 			return nil
 		}
 		select {

@@ -1,12 +1,48 @@
 package instagram
 
 import (
+	"context"
+	"database/sql"
 	"net/http"
 	"strings"
 	"time"
 
 	"messenger-native/backend/internal/infrastructure/httpapi"
 )
+
+type sendReservation struct {
+	Created   bool
+	State     string
+	MessageID string
+}
+
+// reserveInstagramSend atomically claims a client requestID for an account and
+// verifies payload equivalence when the same requestID is replayed.
+func (s *runtimeState) reserveInstagramSend(ctx context.Context, account, requestID, threadID, fingerprint string) (sendReservation, bool, error) {
+	res, err := s.db.ExecContext(ctx, "INSERT OR IGNORE INTO instagram_sends(account,request_id,thread_id,body,state,created_at) VALUES(?,?,?,?, 'pending',?)",
+		account, requestID, threadID, fingerprint, time.Now().UnixMilli())
+	if err != nil {
+		return sendReservation{}, false, err
+	}
+	count, _ := res.RowsAffected()
+	if count > 0 {
+		return sendReservation{Created: true}, false, nil
+	}
+	var existingThread, existingBody, state, messageID string
+	err = s.db.QueryRowContext(ctx, "SELECT thread_id,body,state,message_id FROM instagram_sends WHERE account=? AND request_id=?", account, requestID).Scan(&existingThread, &existingBody, &state, &messageID)
+	if err != nil || existingThread != threadID || existingBody != fingerprint {
+		return sendReservation{}, true, nil
+	}
+	return sendReservation{Created: false, State: state, MessageID: messageID}, false, nil
+}
+
+func pruneOldInstagramSends(ctx context.Context, db *sql.DB) {
+	if db == nil {
+		return
+	}
+	cutoff := time.Now().Add(-30 * 24 * time.Hour).UnixMilli()
+	_, _ = db.ExecContext(ctx, "DELETE FROM instagram_sends WHERE state IN ('sent','confirmed','not_sent','upload_failed') AND created_at>0 AND created_at<?", cutoff)
+}
 
 type uncertainSend struct {
 	RequestID string `json:"clientRequestID"`

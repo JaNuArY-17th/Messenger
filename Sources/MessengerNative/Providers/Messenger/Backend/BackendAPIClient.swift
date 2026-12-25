@@ -15,7 +15,7 @@ struct BackendAPIClient: Sendable {
     @MainActor
 
     func scoped(to accountID: String) -> BackendAPIClient {
-        BackendAPIClient(socketPath: socketPath, accountID: accountID)
+        BackendAPIClient(socketPath: socketPath, accountID: accountID, dataDirectory: dataDirectory)
     }
 
     func get<Value: Decodable & Sendable>(_ path: String) async throws -> Value {
@@ -26,10 +26,22 @@ struct BackendAPIClient: Sendable {
         value.addingPercentEncoding(withAllowedCharacters: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? ""
     }
 
+    private static let ioQueue = DispatchQueue(label: "messenger.backend.unix-io", qos: .userInitiated, attributes: .concurrent)
+
     func request<Value: Decodable & Sendable>(_ method: String, path: String, body: Data?) async throws -> Value {
-        try await Task.detached(priority: .userInitiated) {
-            let response = try UnixHTTPTransport(socketPath: socketPath).request(method, path: path, body: body, accountID: accountID)
-            return try JSONDecoder().decode(Value.self, from: response)
-        }.value
+        let socketPath = self.socketPath
+        let accountID = self.accountID
+        return try await withCheckedThrowingContinuation { continuation in
+            Self.ioQueue.async {
+                do {
+                    try Task.checkCancellation()
+                    let response = try UnixHTTPTransport(socketPath: socketPath).request(method, path: path, body: body, accountID: accountID)
+                    let decoded = try JSONDecoder().decode(Value.self, from: response)
+                    continuation.resume(returning: decoded)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
     }
 }

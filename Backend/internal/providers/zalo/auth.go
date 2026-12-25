@@ -111,20 +111,20 @@ func (s *state) startQR(w http.ResponseWriter, r *http.Request) {
 				infoMu.Unlock()
 			case auth.EventQRCodeGenerated:
 				s.mu.Lock()
-				if s.qrCancel != nil && ctx.Err() == nil {
+				if s.attempt == attempt && s.qrCancel != nil && ctx.Err() == nil {
 					s.qrImage = base64.StdEncoding.EncodeToString([]byte(e.Data.Image))
 					s.qrState = "scan"
 				}
 				s.mu.Unlock()
 			case auth.EventQRCodeScanned:
 				s.mu.Lock()
-				if ctx.Err() == nil {
+				if s.attempt == attempt && ctx.Err() == nil {
 					s.qrState = "confirm"
 				}
 				s.mu.Unlock()
 			case auth.EventQRCodeExpired, auth.EventQRCodeDeclined:
 				s.mu.Lock()
-				if ctx.Err() == nil {
+				if s.attempt == attempt && ctx.Err() == nil {
 					s.qrImage = ""
 					s.qrState = "expired"
 				}
@@ -208,9 +208,14 @@ func (s *state) activate(ctx context.Context, client zcago.API, raw []byte) erro
 		s.mu.Unlock()
 		return context.Canceled
 	}
+	s.mu.Unlock()
 	if _, err = s.db.ExecContext(ctx, "INSERT OR REPLACE INTO zalo_session(id,credentials,account) VALUES(1,?,?)", string(raw), account); err != nil {
-		s.mu.Unlock()
 		return err
+	}
+	s.mu.Lock()
+	if ctx.Err() != nil || s.client != nil {
+		s.mu.Unlock()
+		return context.Canceled
 	}
 	sessionCtx, cancel := context.WithCancel(s.ctx)
 	s.client = client
