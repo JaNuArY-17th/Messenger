@@ -245,4 +245,25 @@ impl Session {
             crate::messenger::check_backend_health(self, cx);
         }
     }
+
+    /// Loads clearable Messenger video blob statistics. Does nothing for other providers.
+    pub fn load_video_storage(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.provider, ProviderId::Messenger) {
+            crate::messenger::load_video_storage(self, cx);
+        }
+    }
+
+    /// Clears clearable Messenger video blobs from SQLite. Does nothing for other providers.
+    pub fn clear_video_storage(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.provider, ProviderId::Messenger) {
+            crate::messenger::clear_video_storage(self, cx);
+        }
+    }
+
+    /// Loads Messenger backend diagnostics snapshot. Does nothing for other providers.
+    pub fn load_diagnostics(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.provider, ProviderId::Messenger) {
+            crate::messenger::load_diagnostics(self, cx);
+        }
+    }
 }

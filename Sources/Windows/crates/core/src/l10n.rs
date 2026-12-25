@@ -208,6 +208,17 @@ keys! {
     SlashCommandsTitle: "Lệnh nhanh", "Slash commands";
     SlashCommandsEmpty: "Chưa có lệnh nào", "No commands yet";
     SlashCommandsAdd: "Thêm lệnh nhanh", "Add quick reply";
+    DiagnosticsTitle: "Chẩn đoán backend", "Backend diagnostics";
+    FeedbackTitle: "Gửi phản hồi", "Send feedback";
+    ReactionDetailsTitle: "Chi tiết cảm xúc", "Reaction details";
+    FriendsTitle: "Bạn bè", "Friends";
+    GroupsTitle: "Nhóm", "Groups";
+    StickersTitle: "Nhãn dán", "Stickers";
+    RemindersTitle: "Nhắc hẹn", "Reminders";
+    ScheduledMessagesTitle: "Tin nhắn hẹn giờ", "Scheduled messages";
+    AutoRepliesTitle: "Trả lời tự động", "Auto-replies";
+    CategoriesTitle: "Phân loại", "Categories";
+    BackupTitle: "Sao lưu & Khôi phục", "Backup & Restore";
     GifSearchPlaceholder: "Tìm GIF gần đây", "Search recent GIFs";
     GifSearchTitle: "Tìm GIF", "Search GIFs";
     RecentGifsTitle: "Gần đây", "Recent";

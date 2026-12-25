@@ -1,9 +1,11 @@
 //! The General and Appearance sections.
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::Input;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Sizable as _, h_flex};
 use gpui_kit::*;
+use messenger_core::feedback::{FeedbackDraft, FeedbackKind};
 use messenger_core::l10n::{AppLanguage, Key, language, tr};
 use messenger_store::{ACCENTS, Appearance, BUBBLE_DENSITIES, LanguagePref, Settings};
 use messenger_ui::{AccentTheme, palette};
@@ -140,12 +142,33 @@ impl SettingsView {
             |value, cx| Settings::update(cx, |s| s.language = value),
             cx,
         );
+        let feedback_provider = format!("{:?}", self.workspace.read(cx).active).to_lowercase();
+        let feedback_btn = Button::new("send-feedback")
+            .small()
+            .label(tr(Key::FeedbackTitle))
+            .on_click(move |_, _, cx| {
+                let draft = FeedbackDraft {
+                    title: String::new(),
+                    body: String::new(),
+                    app_version: env!("CARGO_PKG_VERSION").into(),
+                    os_version: "Windows".into(),
+                    active_provider: feedback_provider.clone(),
+                    recent_errors: Vec::new(),
+                };
+                cx.open_url(&draft.github_issue_url("", FeedbackKind::Bug));
+            });
         vec![
             card(
                 tr(Key::GeneralTitle),
                 vec![
                     row(tr(Key::StartAtLoginLabel), Some(tr(Key::StartAtLoginHint).into()), launch, cx),
                     row(tr(Key::LanguageLabel), None, language_pills, cx),
+                    row(
+                        tr(Key::FeedbackTitle),
+                        Some(text("Mở biểu mẫu góp ý hoặc báo lỗi trên GitHub.", "Open GitHub feedback or bug report.").into()),
+                        feedback_btn,
+                        cx,
+                    ),
                 ],
                 cx,
             ),
@@ -191,6 +214,42 @@ impl SettingsView {
         let size_value = format!("{:.1} pt", settings.message_font_size);
         let radius_value = format!("{:.0} pt", settings.bubble_corner_radius);
 
+        let mut chat_rows = vec![row(
+            text("Màu nhấn", "Accent color"),
+            None,
+            accent_swatches(
+                &settings.accent,
+                &settings.last_custom_accent_hex,
+                &settings.recent_accent_colors,
+                cx,
+            ),
+            cx,
+        )];
+        if settings.accent == AccentTheme::Custom.id() {
+            let preview_color = AccentTheme::Custom.color_with_custom(&settings.last_custom_accent_hex);
+            let apply_hex = Button::new("apply-custom-accent")
+                .small()
+                .primary()
+                .label(text("Áp dụng", "Apply"))
+                .on_click(cx.listener(|this, _, _, cx| this.apply_custom_accent(cx)));
+            let hex_controls = h_flex()
+                .gap(px(8.))
+                .items_center()
+                .child(div().size(px(20.)).rounded(px(6.)).bg(preview_color))
+                .child(div().w(px(110.)).child(Input::new(&self.custom_hex_input)))
+                .child(apply_hex);
+            let subtitle = self
+                .accent_hex_error
+                .map(SharedString::from)
+                .unwrap_or_else(|| text("Nhập mã màu #RRGGBB (ví dụ #0085FF)", "Enter a #RRGGBB hex color (e.g. #0085FF)").into());
+            chat_rows.push(row(tr(Key::CustomAccentTitle), Some(subtitle), hex_controls, cx));
+        }
+        chat_rows.extend([
+            row(text("Mật độ tin nhắn", "Bubble density"), None, density, cx),
+            row(size_label, Some(size_value.into()), sized_slider(&self.font_size, size_label), cx),
+            row(radius_label, Some(radius_value.into()), sized_slider(&self.roundness, radius_label), cx),
+        ]);
+
         vec![
             card(
                 tr(Key::AppearanceTitle),
@@ -201,26 +260,7 @@ impl SettingsView {
                 ],
                 cx,
             ),
-            card(
-                text("Giao diện đoạn chat", "Chat appearance"),
-                vec![
-                    row(
-                        text("Màu nhấn", "Accent color"),
-                        None,
-                        accent_swatches(
-                            &settings.accent,
-                            &settings.last_custom_accent_hex,
-                            &settings.recent_accent_colors,
-                            cx,
-                        ),
-                        cx,
-                    ),
-                    row(text("Mật độ tin nhắn", "Bubble density"), None, density, cx),
-                    row(size_label, Some(size_value.into()), sized_slider(&self.font_size, size_label), cx),
-                    row(radius_label, Some(radius_value.into()), sized_slider(&self.roundness, radius_label), cx),
-                ],
-                cx,
-            ),
+            card(text("Giao diện đoạn chat", "Chat appearance"), chat_rows, cx),
             self.font_card(cx),
             card(
                 text("Ghi công", "Credits"),

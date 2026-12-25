@@ -5,6 +5,7 @@ mod preferences;
 mod widgets;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::component::{h_flex, v_flex};
@@ -61,6 +62,8 @@ pub struct SettingsView {
     focus: FocusHandle,
     font_size: Entity<SliderState>,
     roundness: Entity<SliderState>,
+    custom_hex_input: Entity<InputState>,
+    accent_hex_error: Option<&'static str>,
     font_error: Option<String>,
     cache_cleared: bool,
     _subscriptions: Vec<Subscription>,
@@ -70,14 +73,31 @@ impl SettingsView {
     pub fn new(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = Settings::get(cx);
         let (size, radius) = (settings.message_font_size, settings.bubble_corner_radius);
+        let initial_hex = settings.last_custom_accent_hex.clone();
         let (font_size, on_size) = preferences::slider(12., 18., 0.5, size, |s, value| s.message_font_size = value, cx);
         let (roundness, on_radius) =
             preferences::slider(14., 24., 1., radius, |s, value| s.bubble_corner_radius = value, cx);
+        let custom_hex_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("#0085FF")
+                .default_value(initial_hex)
+        });
+        let on_hex = cx.subscribe_in(&custom_hex_input, window, |this, _, event: &InputEvent, _, cx| match event {
+            InputEvent::PressEnter { .. } => this.apply_custom_accent(cx),
+            InputEvent::Change => {
+                if this.accent_hex_error.is_some() {
+                    this.accent_hex_error = None;
+                    cx.notify();
+                }
+            }
+            _ => {}
+        });
         let subscriptions = vec![
             cx.observe(&workspace, |_, _, cx| cx.notify()),
             cx.observe_global::<Settings>(|_, cx| cx.notify()),
             on_size,
             on_radius,
+            on_hex,
         ];
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -87,10 +107,30 @@ impl SettingsView {
             focus,
             font_size,
             roundness,
+            custom_hex_input,
+            accent_hex_error: None,
             font_error: None,
             cache_cleared: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(super) fn apply_custom_accent(&mut self, cx: &mut Context<Self>) {
+        let raw = self.custom_hex_input.read(cx).value().to_string();
+        match messenger_ui::normalize_hex_color(&raw) {
+            Some(hex) => {
+                self.accent_hex_error = None;
+                Settings::update(cx, |settings| {
+                    settings.accent = messenger_ui::AccentTheme::Custom.id().into();
+                    settings.last_custom_accent_hex = hex.clone();
+                    settings.record_recent_accent_color(&hex);
+                });
+            }
+            None => {
+                self.accent_hex_error = Some(tr(Key::CustomAccentHexInvalid));
+            }
+        }
+        cx.notify();
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {

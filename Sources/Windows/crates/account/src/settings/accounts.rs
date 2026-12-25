@@ -184,6 +184,23 @@ fn engine_rows(session: &Entity<Session>, cx: &App) -> Vec<AnyElement> {
         .on_click(move |_, _, cx| {
             check_session.update(cx, |session, cx| session.check_backend_health(cx));
         });
+    let diag_session = session.clone();
+    let diag_btn = Button::new("load-diagnostics")
+        .small()
+        .disabled(loading)
+        .label(text("Tải chẩn đoán", "Load diagnostics"))
+        .on_click(move |_, _, cx| {
+            diag_session.update(cx, |session, cx| session.load_diagnostics(cx));
+        });
+    let clear_video_session = session.clone();
+    let has_clearable_video = engine.video_storage.as_ref().is_some_and(|s| s.db_video_blob_count > 0);
+    let clear_video_btn = Button::new("clear-video-storage")
+        .small()
+        .disabled(loading || !has_clearable_video)
+        .label(tr(Key::VideoStorageClear))
+        .on_click(move |_, _, cx| {
+            clear_video_session.update(cx, |session, cx| session.clear_video_storage(cx));
+        });
     let mut rows = vec![
         row(
             text("Số trang tải lịch sử", "Thread Backfill Pages"),
@@ -207,6 +224,18 @@ fn engine_rows(session: &Entity<Session>, cx: &App) -> Vec<AnyElement> {
             text("Kết nối", "Connection"),
             Some(engine.health_text().into()),
             check,
+            cx,
+        ),
+        row(
+            tr(Key::VideoStorageTitle),
+            Some(engine.video_storage_text().into()),
+            clear_video_btn,
+            cx,
+        ),
+        row(
+            tr(Key::DiagnosticsTitle),
+            Some(engine.diagnostics_text().into()),
+            diag_btn,
             cx,
         ),
     ];

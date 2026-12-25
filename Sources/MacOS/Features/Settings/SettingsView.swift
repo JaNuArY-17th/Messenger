@@ -21,6 +21,11 @@ struct SettingsView: View {
     @State private var dbVideoBlobStats: BackendAPIClient.MediaStorageStats?
     @State private var isClearingStorage = false
     @State private var storageStatusMessage: String?
+    @State private var feedbackCategory: FeedbackCategory = .bug
+    @State private var feedbackTitle = ""
+    @State private var feedbackBody = ""
+    @State private var includeFeedbackDiagnostics = true
+    @State private var feedbackStatusMessage: String?
     @AppStorage(VideoDiskCacheSettings.maxBytesKey) private var videoCacheMaxBytes = VideoDiskCacheSettings.defaultMaxBytesInt
     @AppStorage(VideoDiskCacheSettings.maxAgeDaysKey) private var videoCacheMaxAgeDays = VideoDiskCacheSettings.defaultMaxAgeDays
     private let fontManager = AppFontManager.shared
@@ -55,6 +60,8 @@ struct SettingsView: View {
                             notificationContent
                         case .platform:
                             platformContent
+                        case .feedback:
+                            feedbackContent
                         }
                     }
                     .padding(22)
@@ -794,6 +801,204 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - Feedback Tab
+
+    private var currentFeedbackDiagnostics: FeedbackDiagnostics {
+        FeedbackDiagnostics.current(
+            languageCode: store.l10n.isVietnamese ? "vi" : "en",
+            connectedProviders: store.connectedProviders
+        )
+    }
+
+    private var feedbackContent: some View {
+        let diagnostics = currentFeedbackDiagnostics
+        return VStack(alignment: .leading, spacing: 18) {
+            settingsCard(title: store.l10n.text("Gửi phản hồi qua GitHub Issues", "Send feedback via GitHub Issues")) {
+                settingsRow(
+                    title: store.l10n.text("Loại phản hồi", "Category"),
+                    subtitle: store.l10n.text("Nhãn sẽ được tự động gắn khi mở GitHub Issue.", "Label applied automatically when opening GitHub Issue.")
+                ) {
+                    segmentedPills(
+                        items: FeedbackCategory.allCases,
+                        selection: $feedbackCategory,
+                        label: { $0.title(store.l10n) }
+                    )
+                }
+
+                rowDivider
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(store.l10n.text("Tiêu đề (tùy chọn)", "Title (optional)"))
+                        .font(.googleSans(size: 12.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    TextField(
+                        store.l10n.text("Ví dụ: Không tải được ảnh trên Instagram", "e.g., Images fail to load on Instagram"),
+                        text: $feedbackTitle
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.googleSans(size: 13))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+
+                rowDivider
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(store.l10n.text("Nội dung (tùy chọn)", "Description (optional)"))
+                        .font(.googleSans(size: 12.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    ZStack(alignment: .topLeading) {
+                        if feedbackBody.isEmpty {
+                            Text(feedbackCategory.messagePlaceholder(store.l10n))
+                                .font(.googleSans(size: 13))
+                                .foregroundStyle(.tertiary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .allowsHitTesting(false)
+                        }
+                        TextEditor(text: $feedbackBody)
+                            .font(.googleSans(size: 13))
+                            .scrollContentBackground(.hidden)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 5)
+                            .frame(minHeight: 110, maxHeight: 160)
+                    }
+                    .background(
+                        Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+
+                rowDivider
+
+                settingsRow(
+                    title: store.l10n.text("Đính kèm thông tin môi trường", "Include environment info"),
+                    subtitle: store.l10n.text(
+                        "Chỉ gửi phiên bản app, macOS, kiến trúc CPU, ngôn ngữ và tên nền tảng kết nối. Không gồm cookie hay tin nhắn.",
+                        "Only includes app version, macOS, CPU arch, language, and connected platform names. Never cookies or messages."
+                    )
+                ) {
+                    Toggle("", isOn: $includeFeedbackDiagnostics)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(accent)
+                }
+
+                rowDivider
+
+                settingsRow(
+                    title: store.l10n.text("Mở trang tạo Issue trên GitHub", "Open GitHub Issue"),
+                    subtitle: store.l10n.text(
+                        "Nội dung bạn nhập sẽ được điền sẵn vào trình duyệt để bạn kiểm tra trước khi đăng.",
+                        "Your text is pre-filled in the browser so you can review before submitting."
+                    )
+                ) {
+                    HStack(spacing: 8) {
+                        actionPill(store.l10n.text("Xem các Issue", "Browse Issues")) {
+                            if let url = URL(string: FeedbackService.repositoryIssuesListURL) {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        actionPill(store.l10n.text("Mở GitHub Issue", "Open GitHub Issue"), emphasized: true) {
+                            let opened = FeedbackService.openGitHubIssue(
+                                category: feedbackCategory,
+                                title: feedbackTitle,
+                                message: feedbackBody,
+                                includeDiagnostics: includeFeedbackDiagnostics,
+                                diagnostics: diagnostics
+                            )
+                            feedbackStatusMessage = opened
+                                ? store.l10n.text("Đã mở trang tạo GitHub Issue trong trình duyệt.", "Opened GitHub Issue form in your browser.")
+                                : store.l10n.text("Không thể mở trình duyệt.", "Could not open browser.")
+                        }
+                    }
+                }
+
+                if let feedbackStatusMessage {
+                    rowDivider
+                    Text(feedbackStatusMessage)
+                        .font(.googleSans(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                }
+            }
+
+            settingsCard(title: store.l10n.text("Thông tin chẩn đoán", "Diagnostics")) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(diagnostics.markdownBlock)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(
+                            Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.045),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        )
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+
+                rowDivider
+
+                settingsRow(
+                    title: store.l10n.text("Sao chép thông tin chẩn đoán", "Copy diagnostics"),
+                    subtitle: store.l10n.text("Sao chép nhanh để dán vào Issue hoặc bình luận.", "Quickly copy to paste into an Issue or comment.")
+                ) {
+                    actionPill(store.l10n.text("Sao chép", "Copy")) {
+                        let pasteboard = NSPasteboard.general
+                        pasteboard.clearContents()
+                        pasteboard.setString(diagnostics.markdownBlock, forType: .string)
+                        feedbackStatusMessage = store.l10n.text("Đã sao chép thông tin chẩn đoán.", "Diagnostics copied to clipboard.")
+                    }
+                }
+
+                rowDivider
+
+                settingsRow(
+                    title: store.l10n.text("Xuất log backend đã lọc", "Export redacted backend log"),
+                    subtitle: store.l10n.text(
+                        "Lưu 200 dòng cuối backend.log (đã che token, cookie, email) để tự đính kèm khi báo lỗi.",
+                        "Saves the last 200 lines of backend.log (tokens, cookies, emails redacted) to attach manually."
+                    )
+                ) {
+                    actionPill(store.l10n.text("Xuất file...", "Export...")) {
+                        exportRedactedBackendLog()
+                    }
+                }
+            }
+        }
+    }
+
+    private func exportRedactedBackendLog() {
+        guard let logURL = FeedbackService.defaultBackendLogURL(),
+              let redacted = FeedbackService.readRedactedLogTail(from: logURL, maxLines: 200) else {
+            feedbackStatusMessage = store.l10n.text("Chưa tìm thấy file backend.log.", "No backend.log file found yet.")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "messenger-backend-log-redacted.txt"
+        panel.allowedContentTypes = [.plainText]
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        do {
+            try redacted.write(to: destination, atomically: true, encoding: .utf8)
+            feedbackStatusMessage = store.l10n.text("Đã xuất log đã lọc.", "Exported redacted log.")
+        } catch {
+            feedbackStatusMessage = error.localizedDescription
+        }
+    }
+
     // MARK: - Design Helpers
 
     private func settingsCard<Content: View>(title: String, @ViewBuilder content: @escaping () -> Content) -> some View {
@@ -831,6 +1036,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
     case appearance
     case notifications
     case platform
+    case feedback
 
     var id: String { rawValue }
     func title(_ l10n: L10n) -> String {
@@ -839,6 +1045,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         case .appearance: l10n.appearanceTitle
         case .notifications: l10n.notificationsTitle
         case .platform: l10n.platformLabel
+        case .feedback: l10n.text("Phản hồi", "Feedback")
         }
     }
     func subtitle(_ l10n: L10n) -> String {
@@ -847,6 +1054,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         case .appearance: l10n.appearanceSubtitle
         case .notifications: l10n.notificationsSubtitle
         case .platform: l10n.platformSubtitle
+        case .feedback: l10n.text("Báo lỗi và đề xuất tính năng trên GitHub", "Report bugs and suggest features on GitHub")
         }
     }
     var icon: SolarIconName {
@@ -855,6 +1063,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         case .appearance: .paintBrush
         case .notifications: .bell
         case .platform: .layersMinimalistic
+        case .feedback: .chatRoundDots
         }
     }
 }

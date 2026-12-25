@@ -136,7 +136,7 @@ impl MessageList {
             .w(size.width)
             .h(size.height)
             .rounded(px(16.))
-            .bg(context.style.colors.field)
+            .bg(if preview.is_some() { context.style.colors.field } else { black().opacity(0.84) })
             .children(preview.map(|url| {
                 MediaImage::new(url, context.fetcher.clone()).w(size.width).h(size.height).rounded(px(16.))
             }))

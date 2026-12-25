@@ -5,6 +5,7 @@ mod highlight;
 mod mention_list;
 mod paste;
 mod poll;
+mod slash_list;
 mod sticker_gif;
 pub(crate) mod widgets;
 

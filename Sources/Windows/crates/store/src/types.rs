@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use messenger_core::api::Health;
-use messenger_core::api::messenger::ThreadBackfillSettings;
+use messenger_core::api::messenger::{MediaStorageStats, MessengerDiagnostics, ThreadBackfillSettings};
 use messenger_core::l10n::{Language, language};
 use messenger_core::model::*;
 
@@ -143,6 +143,9 @@ pub enum EngineHealth {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EngineUi {
     pub settings: Option<ThreadBackfillSettings>,
+    pub video_storage: Option<MediaStorageStats>,
+    pub video_storage_cleared: Option<String>,
+    pub diagnostics: Option<MessengerDiagnostics>,
     pub is_loading: bool,
     pub is_checking: bool,
     pub error: Option<String>,
@@ -165,6 +168,50 @@ impl EngineUi {
     /// Result of the latest health check, or its prompt before one runs.
     pub fn health_text(&self) -> String {
         engine_health_text(self.health.as_ref(), self.is_checking, language())
+    }
+
+    /// Formatted summary of clearable video blobs in the local database.
+    pub fn video_storage_text(&self) -> String {
+        if let Some(cleared) = &self.video_storage_cleared {
+            return cleared.clone();
+        }
+        match &self.video_storage {
+            Some(stats) if stats.db_video_blob_count > 0 => {
+                let mb = stats.db_video_blob_bytes as f64 / (1024.0 * 1024.0);
+                language()
+                    .pick(
+                        format!("{} video ({mb:.1} MB)", stats.db_video_blob_count),
+                        format!("{} videos ({mb:.1} MB)", stats.db_video_blob_count),
+                    )
+            }
+            Some(_) => language()
+                .pick("Không có video nào có thể dọn", "No clearable video blobs")
+                .to_owned(),
+            None => language().pick("Chưa tải thống kê.", "Stats not loaded.").to_owned(),
+        }
+    }
+
+    /// Compact summary line for backend diagnostics.
+    pub fn diagnostics_text(&self) -> String {
+        match &self.diagnostics {
+            Some(diag) => language().pick(
+                format!(
+                    "{} hội thoại ({} E2EE) · {} liên hệ · {} lỗi gần đây",
+                    diag.total_threads,
+                    diag.e2ee_threads,
+                    diag.contacts_count,
+                    diag.recent_errors.len()
+                ),
+                format!(
+                    "{} threads ({} E2EE) · {} contacts · {} recent errors",
+                    diag.total_threads,
+                    diag.e2ee_threads,
+                    diag.contacts_count,
+                    diag.recent_errors.len()
+                ),
+            ),
+            None => language().pick("Nhấn để kiểm tra chi tiết.", "Click to load diagnostics.").to_owned(),
+        }
     }
 }
 

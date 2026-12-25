@@ -3,6 +3,14 @@
 //! Load media only from URLs that [`crate::usecase::media_url::accepts_zalo_cdn`] accepts, and
 //! fall back to an attachment's `preview_url` when its `url` fails.
 
+pub mod actions;
+pub mod calls;
+pub mod data;
+pub mod groups;
+pub mod people;
+pub mod stickers;
+pub mod tools;
+
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 

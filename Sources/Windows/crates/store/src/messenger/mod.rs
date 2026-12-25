@@ -42,7 +42,10 @@ pub(crate) use composer::{
 };
 pub(crate) use conversation::{load_older, retry_load, select_thread, set_visible_message, shared_page};
 pub(crate) use drafts::set_draft;
-pub(crate) use engine::{check_backend_health, load_engine_settings, update_engine_settings};
+pub(crate) use engine::{
+    check_backend_health, clear_video_storage, load_diagnostics, load_engine_settings, load_video_storage,
+    update_engine_settings,
+};
 pub(crate) use files::send_files;
 pub(crate) use groups::{
     create_group, create_poll, group_action, load_participants, set_nickname, set_thread_emoji, toggle_group_member,

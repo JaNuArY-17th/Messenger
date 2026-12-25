@@ -16,6 +16,7 @@ pub(crate) fn load_engine_settings(s: &mut Session, cx: &mut Context<Session>) {
     }
     let task = spawn_job(s, cx, async move |job, cx| {
         let result = job.call(cx, |api| async move { api.thread_backfill_settings().await }).await;
+        let storage = job.call(cx, |api| async move { api.media_storage_stats().await }).await;
         job.apply(cx, |s, _| {
             s.engine.is_loading = false;
             match result {
@@ -24,6 +25,9 @@ pub(crate) fn load_engine_settings(s: &mut Session, cx: &mut Context<Session>) {
                     s.engine.error = None;
                 }
                 Err(error) => s.engine.error = Some(error.to_string()),
+            }
+            if let Ok(stats) = storage {
+                s.engine.video_storage = Some(stats);
             }
         });
     });
@@ -104,6 +108,86 @@ pub(crate) fn check_backend_health(s: &mut Session, cx: &mut Context<Session>) {
             s.engine.health = Some(EngineHealth::Unavailable);
             cx.notify();
         }
+    }
+}
+
+pub(crate) fn load_video_storage(s: &mut Session, cx: &mut Context<Session>) {
+    if s.engine.is_busy() {
+        return;
+    }
+    let task = spawn_job(s, cx, async move |job, cx| {
+        let result = job.call(cx, |api| async move { api.media_storage_stats().await }).await;
+        job.apply(cx, |s, _| {
+            s.engine.is_loading = false;
+            match result {
+                Ok(stats) => {
+                    s.engine.video_storage = Some(stats);
+                    s.engine.video_storage_cleared = None;
+                }
+                Err(error) => s.engine.error = Some(error.to_string()),
+            }
+        });
+    });
+    if let Some(task) = task {
+        s.engine.is_loading = true;
+        live_mut(s).engine_task = Some(task);
+        cx.notify();
+    }
+}
+
+pub(crate) fn clear_video_storage(s: &mut Session, cx: &mut Context<Session>) {
+    if s.engine.is_busy() {
+        return;
+    }
+    let task = spawn_job(s, cx, async move |job, cx| {
+        let result = job.call(cx, |api| async move { api.clear_media_storage().await }).await;
+        let stats = job.call(cx, |api| async move { api.media_storage_stats().await }).await;
+        job.apply(cx, |s, _| {
+            s.engine.is_loading = false;
+            match result {
+                Ok(cleared) => {
+                    let mb = cleared.freed_bytes as f64 / (1024.0 * 1024.0);
+                    s.engine.video_storage_cleared = Some(language().pick(
+                        format!("Đã dọn {} video ({mb:.1} MB)", cleared.cleared_count),
+                        format!("Cleared {} videos ({mb:.1} MB)", cleared.cleared_count),
+                    ));
+                    s.engine.error = None;
+                }
+                Err(error) => s.engine.error = Some(error.to_string()),
+            }
+            if let Ok(stats) = stats {
+                s.engine.video_storage = Some(stats);
+            }
+        });
+    });
+    if let Some(task) = task {
+        s.engine.is_loading = true;
+        live_mut(s).engine_task = Some(task);
+        cx.notify();
+    }
+}
+
+pub(crate) fn load_diagnostics(s: &mut Session, cx: &mut Context<Session>) {
+    if s.engine.is_busy() {
+        return;
+    }
+    let task = spawn_job(s, cx, async move |job, cx| {
+        let result = job.call(cx, |api| async move { api.diagnostics().await }).await;
+        job.apply(cx, |s, _| {
+            s.engine.is_checking = false;
+            match result {
+                Ok(diag) => {
+                    s.engine.diagnostics = Some(diag);
+                    s.engine.error = None;
+                }
+                Err(error) => s.engine.error = Some(error.to_string()),
+            }
+        });
+    });
+    if let Some(task) = task {
+        s.engine.is_checking = true;
+        live_mut(s).engine_task = Some(task);
+        cx.notify();
     }
 }
 

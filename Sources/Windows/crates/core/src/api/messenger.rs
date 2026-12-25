@@ -1158,6 +1158,45 @@ impl MessengerApi {
     pub async fn giphy_preview(&self, id: &str) -> Result<Vec<u8>, BackendError> {
         self.client.bytes(format!("/v1/giphy/gifs/{}/preview", encode(id))).await
     }
+
+    /// Backend runtime diagnostics (`GET /v1/diagnostics`).
+    pub async fn diagnostics(&self) -> Result<MessengerDiagnostics, BackendError> {
+        self.client.get("/v1/diagnostics").await
+    }
+}
+
+/// Snapshot returned by `GET /v1/diagnostics`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessengerDiagnostics {
+    #[serde(default)]
+    pub connection_status: String,
+    #[serde(default)]
+    pub total_threads: i64,
+    #[serde(default)]
+    pub e2ee_threads: i64,
+    #[serde(default)]
+    pub empty_title_threads: i64,
+    #[serde(default)]
+    pub empty_snippet_threads: i64,
+    #[serde(rename = "zeroMessageE2EEThreads", default)]
+    pub zero_message_e2ee_threads: i64,
+    #[serde(default)]
+    pub contacts_count: i64,
+    #[serde(default)]
+    pub hybrid_mappings_count: i64,
+    #[serde(default)]
+    pub cutovers_count: i64,
+    #[serde(default)]
+    pub wa_connected: bool,
+    #[serde(default)]
+    pub history_device_enrolled: bool,
+    #[serde(default)]
+    pub e2ee_backfill_state: String,
+    #[serde(default)]
+    pub thread_backfill: Option<ThreadBackfillSettings>,
+    #[serde(default)]
+    pub recent_errors: Vec<String>,
 }
 
 #[derive(Deserialize)]
