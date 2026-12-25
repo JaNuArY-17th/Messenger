@@ -9,12 +9,12 @@ git fetch origin main
 sha="$(git rev-parse HEAD)"
 [[ "$sha" == "$(git rev-parse origin/main)" ]] || { echo 'Push main before releasing.' >&2; exit 1; }
 repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
-version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
+tags="$(gh release list --limit 1000 --json tagName --jq '.[].tagName')"
+version="$(MESSENGER_RELEASE_TAGS="$tags" python3 scripts/resolve_release_version.py --next)"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid version.' >&2; exit 1; }
 channel="$(/usr/libexec/PlistBuddy -c 'Print :MessengerReleaseChannel' Resources/Info.plist 2>/dev/null || true)"
 # Preserve monotonic build numbers across the former CI and local releases.
 run_number="$(gh api "repos/$repo/actions/workflows/macos-app.yml/runs?per_page=1" --jq '.workflow_runs[0].run_number // 0')"
-tags="$(gh release list --limit 1000 --json tagName --jq '.[].tagName')"
 build=$((run_number + 1))
 while IFS= read -r tag; do
     if [[ "$tag" =~ -build\.([1-9][0-9]*)$ ]]; then
@@ -28,7 +28,7 @@ out="$root/build/local-release-$build"
 echo "Building $tag from $sha"
 swift test
 (cd Backend && GOEXPERIMENT=jsonv2 go test -tags sqlite_fts5 -race -count=1 ./... && GOEXPERIMENT=jsonv2 go vet -tags sqlite_fts5 ./...)
-MESSENGER_BUILD_DIR="$out" MESSENGER_BUILD_NUMBER="$build" MESSENGER_UNIVERSAL_BUILD=1 ./scripts/build_app.sh
+MESSENGER_BUILD_DIR="$out" MESSENGER_RELEASE_VERSION="$version" MESSENGER_BUILD_NUMBER="$build" MESSENGER_UNIVERSAL_BUILD=1 ./scripts/build_app.sh
 for binary in "$out/Messenger.app/Contents/MacOS/Messenger" "$out/Messenger.app/Contents/Helpers/MessengerBackend"; do
     for arch in arm64 x86_64; do lipo -verify_arch "$arch" "$binary"; done
 done

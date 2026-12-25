@@ -104,10 +104,7 @@ struct MessengerApp: App {
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button(store.l10n.menu.aboutMessenger) {
-                    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
-                    let channel = Bundle.main.object(forInfoDictionaryKey: "MessengerReleaseChannel") as? String
-                    var options: [NSApplication.AboutPanelOptionKey: Any] = [.applicationVersion: version]
-                    if let channel { options[.applicationVersion] = "\(version) (\(channel))" }
+                    let options: [NSApplication.AboutPanelOptionKey: Any] = [.applicationVersion: AppVersion.displayName]
                     NSApp.orderFrontStandardAboutPanel(options: options)
                 }
                 Button(store.l10n.menu.checkForUpdates) { updates.checkForUpdates() }

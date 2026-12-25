@@ -586,6 +586,7 @@ struct TypingIndicatorBubble: View {
     let title: String
     let accent: Color
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phase = 0
 
     private var incomingBubbleColor: Color {
@@ -611,7 +612,13 @@ struct TypingIndicatorBubble: View {
             Spacer()
         }
         .padding(.top, 6)
-        .task {
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title) đang nhập")
+        .task(id: reduceMotion) {
+            guard !reduceMotion else {
+                phase = 1
+                return
+            }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(300))
                 withAnimation(.easeInOut(duration: 0.24)) {

@@ -58,7 +58,7 @@ Sparkle xác minh chữ ký EdDSA của DMG. Vì app chưa được Apple notari
 Cần macOS 14 trở lên, Xcode có Swift 6, Go 1.26.2 và `ripgrep`. Nếu thiếu bộ emoji đã tạo sẵn, script còn cần `curl`, `python3` và `cwebp` từ gói `webp`.
 
 ```sh
-./scripts/build_app.sh
+./build.sh
 ./scripts/package_dmg.sh
 ```
 
@@ -73,7 +73,7 @@ MESSENGER_UNIVERSAL_BUILD=1 ./scripts/build_app.sh
 
 Sau khi đẩy code lên `main`, chạy `./scripts/release_local.sh` trên Mac. Script kiểm tra Swift và Go, build DMG universal, tải lên bản nháp GitHub Release và gọi workflow Ubuntu để ký Sparkle rồi phát hành. Cần đăng nhập GitHub CLI và có secret `SPARKLE_PRIVATE_KEY` trong repository.
 
-Phiên bản hiển thị được chỉnh trong `Resources/Info.plist` qua `CFBundleShortVersionString` và `MessengerReleaseChannel`. Script tự chọn số build mới. Xem [RELEASING.md](RELEASING.md) để biết quy trình và cách theo dõi.
+Phiên bản hiện tại là `1.0.3 (beta)`. Mỗi lần phát hành, script tự tăng số cuối. Để chọn phiên bản khác, chạy `MESSENGER_RELEASE_VERSION=1.1.0 ./scripts/release_local.sh`. Script cũng tự chọn số build cho Sparkle. Xem [RELEASING.md](RELEASING.md) để biết quy trình và cách theo dõi.
 
 
 ## Cấu trúc và tài liệu

@@ -57,6 +57,9 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$HELPERS_DIR"
 cp "$EXECUTABLE" "$MACOS_DIR/$APP_NAME"
 chmod +x "$MACOS_DIR/$APP_NAME"
 cp "$ROOT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
+APP_VERSION="$(python3 "$ROOT_DIR/scripts/resolve_release_version.py")"
+[[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid app version' >&2; exit 1; }
+plutil -replace CFBundleShortVersionString -string "$APP_VERSION" "$CONTENTS_DIR/Info.plist"
 DISPLAY_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$CONTENTS_DIR/Info.plist")"
 RELEASE_CHANNEL="$(/usr/libexec/PlistBuddy -c 'Print :MessengerReleaseChannel' "$CONTENTS_DIR/Info.plist" 2>/dev/null || true)"
 if [[ -n "$RELEASE_CHANNEL" ]]; then DISPLAY_VERSION="$DISPLAY_VERSION ($RELEASE_CHANNEL)"; fi
@@ -65,10 +68,10 @@ mkdir -p "$CONTENTS_DIR/Frameworks"
 SPARKLE_FRAMEWORK="$ROOT_DIR/.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
 if [[ ! -d "$SPARKLE_FRAMEWORK" ]]; then swift package resolve; fi
 ditto "$SPARKLE_FRAMEWORK" "$CONTENTS_DIR/Frameworks/Sparkle.framework"
-if [[ -n "${MESSENGER_BUILD_NUMBER:-}" ]]; then
-    [[ "$MESSENGER_BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid build number' >&2; exit 1; }
-    plutil -replace CFBundleVersion -string "$MESSENGER_BUILD_NUMBER" "$CONTENTS_DIR/Info.plist"
-fi
+BUILD_NUMBER="${MESSENGER_BUILD_NUMBER:-$(python3 "$ROOT_DIR/scripts/resolve_local_build_number.py")}"
+[[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid build number' >&2; exit 1; }
+plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$CONTENTS_DIR/Info.plist"
+echo "==> App version: $DISPLAY_VERSION · Build $BUILD_NUMBER"
 
 if [[ "${1:-}" == "--injection" ]]; then
     plutil -replace CFBundleIdentifier -string com.local.messengernative.dev "$CONTENTS_DIR/Info.plist"

@@ -46,9 +46,10 @@ jobs:
           r = json.load(open('release.json'))
           p = plistlib.load(open('Resources/Info.plist','rb'))
           assert r['isDraft'] and r['targetCommitish'] == os.environ['SOURCE_SHA'], 'Draft target mismatch'
-          version = p['CFBundleShortVersionString']
           tag = os.environ['RELEASE_TAG']
-          assert tag.startswith('v' + version + '-build.'), 'Version mismatch'
+          version = tag[1:].split('-build.')[0]
+          source_version = p['CFBundleShortVersionString']
+          assert tuple(map(int, version.split('.'))) >= tuple(map(int, source_version.split('.'))), 'Version is older than source'
           with open(os.environ['GITHUB_ENV'], 'a') as f:
               print('RELEASE_VERSION=' + version, file=f)
               print('RELEASE_BUILD=' + tag.split('-build.')[1], file=f)

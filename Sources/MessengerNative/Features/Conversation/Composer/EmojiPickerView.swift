@@ -286,6 +286,7 @@ struct EmojiPickerView: View {
             if !searchText.isEmpty {
                 Button { searchText = "" } label: { SolarIcon(name: .closeCircle, size: 14).foregroundStyle(.secondary) }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Xóa tìm kiếm")
             }
         }
         .padding(.horizontal, 11)
@@ -385,6 +386,7 @@ struct EmojiPickerView: View {
         return ZStack(alignment: .topLeading) {
             Color.black.opacity(colorScheme == .dark ? 0.52 : 0.25)
                 .contentShape(Rectangle())
+                .accessibilityHidden(true)
                 .onTapGesture {
                     activeSkinToneEmoji = nil
                 }
@@ -407,6 +409,7 @@ struct EmojiPickerView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(namesByEmoji[variant] ?? variant)
                     .onHover { hovering in
                         if hovering {
                             hoveredSkinTone = variant
@@ -472,6 +475,8 @@ private struct EmojiPickerCell: View {
         }
         .buttonStyle(.plain)
         .help(helpText)
+        .accessibilityLabel(helpText)
+        .accessibilityHint(hasVariants ? "Nhấn giữ để chọn tông màu da" : "")
 
         if hasVariants {
             base

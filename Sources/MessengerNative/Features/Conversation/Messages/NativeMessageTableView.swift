@@ -1,200 +1,6 @@
 import AppKit
 import SwiftUI
 
-enum ChatHistoryHeaderState: Equatable {
-    case loading
-    case retry
-    case offline
-    case noOlder
-    case beginning
-    case spacer
-}
-
-enum ChatTableRow: Equatable {
-    case historyHeader(ChatHistoryHeaderState)
-    case message(id: String, message: Message, grouping: MessageGroupInfo, isFirstMessage: Bool, isHighlighted: Bool)
-    case typingIndicator
-    case bottomSpacer
-
-    var stableID: String {
-        switch self {
-        case .historyHeader: return "__history_header__"
-        case .message(let id, _, _, _, _): return id
-        case .typingIndicator: return "__typing_indicator__"
-        case .bottomSpacer: return "__bottom_spacer__"
-        }
-    }
-}
-
-struct ChatTableRenderConfig: Equatable {
-    let threadID: String
-    let isGroup: Bool
-    let headerTitle: String
-    let headerAvatarURL: String?
-    let maxBubbleWidth: CGFloat
-    let accentColor: Color
-    let themeGradient: [Color]
-    let themeIncoming: Color?
-    let themeOutgoingText: Color?
-    let themeIncomingText: Color?
-    let fontSize: Double
-    let fontID: String
-    let cornerRadius: Double
-    let isCompact: Bool
-    let isVietnamese: Bool
-    let capabilities: MessagingCapabilities
-    let colorScheme: ColorScheme
-    let liquidGlassEnabled: Bool
-    var isZaloReactionStyle: Bool = false
-    var hideMatchingLinkText: Bool = false
-    var zaloSearchQuery: String? = nil
-    var zaloCanModerate: Bool = false
-    var themeChatBackground: Color? = nil
-    var selfAccountID: String? = nil
-}
-
-struct ChatTableActions {
-    let l10n: L10n
-    let onRetryLoadOlder: () -> Void
-    let onNavigateToReply: (String, Bool) -> Void
-    let onReply: (Message) -> Void
-    let onReact: (Message, String) -> Void
-    let onPreviewImage: (String) -> Void
-    let onOpenAttachment: (MessageAttachment) -> Void
-    let onRetrySend: (Message) -> Void
-    let onDeleteFailed: (Message) -> Void
-    let onShowReactionDetails: (Message) -> Void
-    let onEdit: (Message) -> Void
-    let onUnsend: (Message) -> Void
-    let onForward: (Message) -> Void
-    let onVotePoll: (Message, PollOptionContent) -> Void
-    let onUserScrolled: () -> Void
-    let onVisibleTopIndexChanged: (Int) -> Void
-    var onZaloSave: ((Message) -> Void)? = nil
-    var onZaloPin: ((Message) -> Void)? = nil
-    var onZaloModerateDelete: ((Message) -> Void)? = nil
-}
-
-// MARK: - AppKit Views
-
-final class ChatClipView: NSClipView {
-    var suppressBoundsNotifications = false
-    var lockedMinY: CGFloat?
-
-    nonisolated override var isFlipped: Bool { true }
-
-    @objc dynamic override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
-        var constrained = super.constrainBoundsRect(proposedBounds)
-        if !suppressBoundsNotifications, let minY = lockedMinY, constrained.origin.y < minY {
-            constrained.origin.y = minY
-        }
-        return constrained
-    }
-
-    @objc dynamic override func setBoundsOrigin(_ newOrigin: NSPoint) {
-        var target = newOrigin
-        if !suppressBoundsNotifications, let minY = lockedMinY, target.y < minY {
-            target.y = minY
-        }
-        if suppressBoundsNotifications {
-            let oldPosts = postsBoundsChangedNotifications
-            postsBoundsChangedNotifications = false
-            super.setBoundsOrigin(target)
-            postsBoundsChangedNotifications = oldPosts
-        } else {
-            super.setBoundsOrigin(target)
-        }
-    }
-}
-
-final class ChatTableView: NSTableView {
-    var onHoveredRowChanged: ((Int?, NSPoint?) -> Void)?
-    private var hoverTrackingArea: NSTrackingArea?
-
-    override var acceptsFirstResponder: Bool { false }
-
-    override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool {
-        true
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let existing = hoverTrackingArea {
-            removeTrackingArea(existing)
-        }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        hoverTrackingArea = area
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        if let window, OverlayOcclusionRegistry.shared.isOccluded(locationInWindow: event.locationInWindow, window: window) {
-            onHoveredRowChanged?(nil, nil)
-            return
-        }
-        super.mouseMoved(with: event)
-        let point = convert(event.locationInWindow, from: nil)
-        let row = self.row(at: point)
-        onHoveredRowChanged?(row >= 0 ? row : nil, point)
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        super.mouseExited(with: event)
-        onHoveredRowChanged?(nil, nil)
-    }
-}
-
-final class ChatHostingCellView: NSTableCellView {
-    private let hostingView: NSHostingView<AnyView>
-
-    init(identifier: NSUserInterfaceItemIdentifier) {
-        hostingView = NSHostingView(rootView: AnyView(EmptyView()))
-        hostingView.translatesAutoresizingMaskIntoConstraints = false
-        if #available(macOS 13.0, *) {
-            hostingView.sizingOptions = []
-        }
-        hostingView.wantsLayer = true
-        hostingView.layer?.masksToBounds = false
-        super.init(frame: .zero)
-        self.identifier = identifier
-        wantsLayer = true
-        layer?.masksToBounds = false
-        layer?.backgroundColor = NSColor.clear.cgColor
-        addSubview(hostingView)
-        NSLayoutConstraint.activate([
-            hostingView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            hostingView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            hostingView.topAnchor.constraint(equalTo: topAnchor),
-            hostingView.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func configure<Content: View>(with view: Content) {
-        hostingView.rootView = AnyView(view)
-    }
-}
-
-@MainActor @Observable
-final class ChatReplyHighlightModel {
-    var messageID: String?
-    var pulseID: Int = 0
-
-    func trigger(_ id: String) {
-        messageID = id
-        pulseID &+= 1
-    }
-}
-
 private struct ChatCellMotionBridge<Content: View>: View {
     let motion: ChatMotionModel
     let replyHighlight: ChatReplyHighlightModel
@@ -761,7 +567,7 @@ struct NativeMessageTableView: NSViewRepresentable {
             }
 
             // Fast-path 1: Detect prepend of older messages (with optional header/boundary/tail updates).
-            if let prepend = detectPrepend(oldRows: oldRows, newRows: newRows) {
+            if let prepend = ChatTableDiff.detectPrepend(oldRows: oldRows, newRows: newRows) {
                 let anchor = captureVisibleAnchor()
                 self.rows = newRows
                 CATransaction.begin()
@@ -799,7 +605,7 @@ struct NativeMessageTableView: NSViewRepresentable {
             }
 
             // Fast-path 2: Detect append / in-place updates (same stable ID prefix).
-            if let appendOrUpdate = detectAppendOrInPlaceUpdate(oldRows: oldRows, newRows: newRows) {
+            if let appendOrUpdate = ChatTableDiff.detectAppendOrInPlaceUpdate(oldRows: oldRows, newRows: newRows) {
                 let wasAtTopBeforeLoading: Bool
                 if case .historyHeader(let oldHeader) = oldRows.first,
                    case .historyHeader(let newHeader) = newRows.first,
@@ -814,7 +620,7 @@ struct NativeMessageTableView: NSViewRepresentable {
                 var highlightPulseRows: [(row: Int, id: String, isOutgoing: Bool)] = []
                 var hardReloadIndices = IndexSet()
                 for i in appendOrUpdate.reloadedIndices {
-                    if Self.isHighlightOnlyChange(oldRows[i], newRows[i]),
+                    if ChatTableDiff.isHighlightOnlyChange(oldRows[i], newRows[i]),
                        case .message(let id, let msg, _, _, let isHighlighted) = newRows[i] {
                         if isHighlighted {
                             highlightPulseRows.append((row: i, id: id, isOutgoing: msg.isOutgoing))
@@ -886,91 +692,6 @@ struct NativeMessageTableView: NSViewRepresentable {
             lastObservedDocumentHeight = tableView.bounds.height
             syncMetrics(userInitiated: false)
             captureTopVisibleAnchor()
-        }
-
-        // MARK: - Diff Helpers
-
-        private struct PrependPlan {
-            let insertIndex: Int
-            let insertedCount: Int
-            let appendedCount: Int
-            let reloadedIndices: IndexSet
-        }
-
-        private func detectPrepend(oldRows: [ChatTableRow], newRows: [ChatTableRow]) -> PrependPlan? {
-            guard oldRows.count >= 2, newRows.count > oldRows.count,
-                  case .historyHeader = oldRows[0],
-                  case .historyHeader = newRows[0] else { return nil }
-            let oldFirstMsgID = oldRows[1].stableID
-            guard let shiftIndex = newRows.firstIndex(where: { $0.stableID == oldFirstMsgID }),
-                  shiftIndex > 1 else { return nil }
-            let insertedCount = shiftIndex - 1
-            let oldTailCount = oldRows.count - 1
-            guard shiftIndex + oldTailCount <= newRows.count else { return nil }
-            // Verify all old rows appear in identical order after the prepended slice.
-            for i in 1..<oldRows.count {
-                if newRows[shiftIndex + i - 1].stableID != oldRows[i].stableID {
-                    return nil
-                }
-            }
-            let appendedCount = newRows.count - (shiftIndex + oldTailCount)
-            var reloaded = IndexSet()
-            if newRows[0] != oldRows[0] {
-                reloaded.insert(0)
-            }
-            for i in 1..<oldRows.count {
-                let newIndex = shiftIndex + i - 1
-                if newRows[newIndex] != oldRows[i] {
-                    reloaded.insert(newIndex)
-                }
-            }
-            return PrependPlan(
-                insertIndex: 1,
-                insertedCount: insertedCount,
-                appendedCount: appendedCount,
-                reloadedIndices: reloaded
-            )
-        }
-
-        private struct AppendOrUpdatePlan {
-            let removedIndices: IndexSet
-            let insertedIndices: IndexSet
-            let reloadedIndices: IndexSet
-        }
-
-        private static func isHighlightOnlyChange(_ old: ChatTableRow, _ new: ChatTableRow) -> Bool {
-            guard case .message(let oid, let omsg, let ogrp, let ofirst, let ohl) = old,
-                  case .message(let nid, let nmsg, let ngrp, let nfirst, let nhl) = new else {
-                return false
-            }
-            return oid == nid && omsg == nmsg && ogrp == ngrp && ofirst == nfirst && ohl != nhl
-        }
-
-        private func detectAppendOrInPlaceUpdate(oldRows: [ChatTableRow], newRows: [ChatTableRow]) -> AppendOrUpdatePlan? {
-            let common = min(oldRows.count, newRows.count)
-            guard common > 0 else { return nil }
-            // Check if all IDs up to common (excluding optional trailing typing indicator) match.
-            var matchEnd = 0
-            while matchEnd < common && oldRows[matchEnd].stableID == newRows[matchEnd].stableID {
-                matchEnd += 1
-            }
-            // Allow mismatch only at the very tail (e.g. typing indicator inserted/removed or new messages appended).
-            let maxTailDiff = 4
-            guard oldRows.count - matchEnd <= maxTailDiff else { return nil }
-
-            var removed = IndexSet()
-            if matchEnd < oldRows.count {
-                removed.insert(integersIn: matchEnd..<oldRows.count)
-            }
-            var inserted = IndexSet()
-            if matchEnd < newRows.count {
-                inserted.insert(integersIn: matchEnd..<newRows.count)
-            }
-            var reloaded = IndexSet()
-            for i in 0..<matchEnd where oldRows[i] != newRows[i] {
-                reloaded.insert(i)
-            }
-            return AppendOrUpdatePlan(removedIndices: removed, insertedIndices: inserted, reloadedIndices: reloaded)
         }
 
         // MARK: - Anchoring & Scrolling

@@ -152,6 +152,14 @@ struct SettingsView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
                 }
+
+                rowDivider
+                settingsRow(
+                    title: store.l10n.text("Phiên bản", "Version"),
+                    subtitle: "Messenger \(AppVersion.displayName)"
+                ) {
+                    EmptyView()
+                }
             }
             .onAppear {
                 loginItemManager.refresh()

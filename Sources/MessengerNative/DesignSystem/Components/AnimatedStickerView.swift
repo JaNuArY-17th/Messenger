@@ -39,6 +39,7 @@ struct AnimatedStickerView: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let sourceKey = "\(urlString)#\(spriteURL ?? "")#\(totalFrames ?? 0)"
         Group {
             if shouldAnimate,
                let animated = animatedImage,
@@ -71,11 +72,14 @@ struct AnimatedStickerView: View {
                 }
             }
         }
-        .onChange(of: urlString) { _, _ in
+        .onChange(of: sourceKey) { _, _ in
             animatedImage = nil
             hasCheckedAnimation = false
             currentFrameIndex = 0
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(animatedImage?.frameCount ?? 0 > 1 ? "Nhãn dán động" : "Nhãn dán")
+        .accessibilityAddTraits(.isButton)
         .task(id: animationTaskKey) {
             guard shouldAnimate else {
                 currentFrameIndex = 0

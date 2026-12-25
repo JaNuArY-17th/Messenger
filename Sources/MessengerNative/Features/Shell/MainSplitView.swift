@@ -342,6 +342,7 @@ struct MainSplitView: View {
         .overlay {
             if let inspectingMessage = store.inspectingReactionsForMessage {
                 ReactionDetailsModal(store: store, message: inspectingMessage)
+                    .accessibilityAddTraits(.isModal)
                     .transition(.opacity)
                     .zIndex(15)
             }
@@ -353,6 +354,7 @@ struct MainSplitView: View {
                     ZStack {
                         Color.black.opacity(0.46)
                             .ignoresSafeArea()
+                            .accessibilityHidden(true)
                             .onTapGesture {
                                 isSettingsPresented = false
                             }
@@ -367,6 +369,7 @@ struct MainSplitView: View {
                                 height: min(620, geometry.size.height - 48)
                             )
                         )
+                        .accessibilityAddTraits(.isModal)
                         .padding(24)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -384,6 +387,7 @@ struct MainSplitView: View {
                 ZStack {
                     Color.black.opacity(0.36)
                         .ignoresSafeArea()
+                        .accessibilityHidden(true)
                         .onTapGesture {
                             store.showQuickSwitcher = false
                         }
@@ -391,6 +395,7 @@ struct MainSplitView: View {
                     QuickSwitcherView(store: store)
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .shadow(color: .black.opacity(0.32), radius: 22, y: 10)
+                        .accessibilityAddTraits(.isModal)
                 }
                 .transition(.opacity)
                 .zIndex(25)
@@ -402,6 +407,7 @@ struct MainSplitView: View {
                 ZStack {
                     Color.black.opacity(0.42)
                         .ignoresSafeArea()
+                        .accessibilityHidden(true)
                         .onTapGesture {
                             store.closeNewChat()
                         }
@@ -410,6 +416,7 @@ struct MainSplitView: View {
                         .frame(maxWidth: 460, maxHeight: 540)
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .shadow(color: .black.opacity(0.32), radius: 22, y: 10)
+                        .accessibilityAddTraits(.isModal)
                 }
                 .transition(.opacity)
                 .zIndex(30)
@@ -426,6 +433,7 @@ struct MainSplitView: View {
                 ZStack {
                     Color.black.opacity(0.46)
                         .ignoresSafeArea()
+                        .accessibilityHidden(true)
                         .onTapGesture {
                             store.showRestoreSheet = false
                         }
@@ -434,6 +442,7 @@ struct MainSplitView: View {
                         .fixedSize()
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .shadow(color: .black.opacity(0.32), radius: 22, y: 10)
+                        .accessibilityAddTraits(.isModal)
                 }
                 .transition(.opacity)
                 .zIndex(35)
@@ -444,7 +453,10 @@ struct MainSplitView: View {
             if let message = store.forwardingMessage {
                 ZStack {
                     Color.black.opacity(0.42).ignoresSafeArea()
+                        .accessibilityHidden(true)
+                        .onTapGesture { store.forwardingMessage = nil }
                     ForwardMessageView(store: store, message: message) { store.forwardingMessage = nil }
+                        .accessibilityAddTraits(.isModal)
                 }
             }
         }
@@ -452,6 +464,7 @@ struct MainSplitView: View {
             if let message = store.pendingUnsendMessage {
                 ZStack {
                     Color.black.opacity(0.42).ignoresSafeArea()
+                        .accessibilityHidden(true)
                         .onTapGesture { store.pendingUnsendMessage = nil }
                     VStack(alignment: .leading, spacing: 14) {
                         Text(store.l10n.unsendConfirmTitle).font(.googleSans(size: 19, weight: .bold))
@@ -472,6 +485,7 @@ struct MainSplitView: View {
                     .padding(20)
                     .frame(width: 340)
                     .liquidGlassSurface(cornerRadius: 14)
+                    .accessibilityAddTraits(.isModal)
                 }
             }
         }
@@ -482,6 +496,10 @@ struct MainSplitView: View {
             ReactionPickerLayer(controller: reactionPicker)
         }
         .errorToast(message: activeErrorToastMessage, onDismiss: clearErrorToastMessages)
+        .onDisappear {
+            panelAnimationTask?.cancel()
+            panelAnimationTask = nil
+        }
         .environment(actionMenu)
         .environment(reactionPicker)
     }
@@ -648,12 +666,16 @@ private struct WindowLiveResizeObserver: NSViewRepresentable {
             let nc = NotificationCenter.default
             tokens.append(
                 nc.addObserver(forName: NSWindow.willStartLiveResizeNotification, object: window, queue: .main) { [weak self] _ in
-                    self?.onStart()
+                    MainActor.assumeIsolated {
+                        self?.onStart()
+                    }
                 }
             )
             tokens.append(
                 nc.addObserver(forName: NSWindow.didEndLiveResizeNotification, object: window, queue: .main) { [weak self] _ in
-                    self?.onEnd()
+                    MainActor.assumeIsolated {
+                        self?.onEnd()
+                    }
                 }
             )
         }
