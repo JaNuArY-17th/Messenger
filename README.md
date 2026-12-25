@@ -59,28 +59,28 @@ Cần macOS 14 trở lên, Xcode có Swift 6, Go 1.26.2 và `ripgrep`. Nếu thi
 
 ```sh
 ./build.sh
-./scripts/package_dmg.sh
+./scripts/macos/package_dmg.sh
 ```
 
 Kết quả nằm ở `build/Messenger.app` và `build/Messenger-macos.dmg`. Để build cả Apple Silicon và Intel trên máy có toolchain phù hợp
 
 ```sh
-MESSENGER_UNIVERSAL_BUILD=1 ./scripts/build_app.sh
-./scripts/package_dmg.sh
+MESSENGER_UNIVERSAL_BUILD=1 ./scripts/macos/build_app.sh
+./scripts/macos/package_dmg.sh
 ```
 
 ## Phát hành
 
-Sau khi đẩy code lên `main`, chạy `./scripts/release_local.sh` trên Mac. Script kiểm tra Swift và Go, build DMG universal, tải lên bản nháp GitHub Release và gọi workflow Ubuntu để ký Sparkle rồi phát hành. Cần đăng nhập GitHub CLI và có secret `SPARKLE_PRIVATE_KEY` trong repository.
+Sau khi đẩy code lên `main`, chạy `./scripts/release/release_local.sh` trên Mac. Script kiểm tra Swift và Go, build DMG universal, tải lên bản nháp GitHub Release và gọi workflow Ubuntu để ký Sparkle rồi phát hành. Cần đăng nhập GitHub CLI và có secret `SPARKLE_PRIVATE_KEY` trong repository.
 
-Phiên bản hiện tại là `1.0.3 (beta)`. Mỗi lần phát hành, script tự tăng số cuối. Để chọn phiên bản khác, chạy `MESSENGER_RELEASE_VERSION=1.1.0 ./scripts/release_local.sh`. Script cũng tự chọn số build cho Sparkle. Xem [RELEASING.md](RELEASING.md) để biết quy trình và cách theo dõi.
+Phiên bản hiện tại là `1.0.3 (beta)`. Mỗi lần phát hành, script tự tăng số cuối. Để chọn phiên bản khác, chạy `MESSENGER_RELEASE_VERSION=1.1.0 ./scripts/release/release_local.sh`. Script cũng tự chọn số build cho Sparkle. Xem [RELEASING.md](RELEASING.md) để biết quy trình và cách theo dõi.
 
 
 ## Cấu trúc và tài liệu
 
-- `Sources/MessengerNative/` chứa giao diện, domain và các adapter Swift.
+- `Sources/MacOS/` chứa giao diện, domain và các adapter Swift.
 - `Backend/` chứa backend Go và các tích hợp nền tảng.
-- `scripts/` chứa script build, đóng gói và kiểm tra bundle.
+- `scripts/` chứa các script chia theo chức năng (`macos/`, `windows/`, `release/`, `licensing/`, `verify/`).
 - [Kiến trúc](docs/architecture.md) · [Instagram](docs/instagram-integration.md) · [Zalo](docs/zalo-integration.md) · [Cuộc gọi](docs/calls.md)
 
 ## Giấy phép

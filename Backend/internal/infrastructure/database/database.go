@@ -9,8 +9,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
-	"syscall"
 
 	sqlcipher "github.com/mutecomm/go-sqlcipher/v4"
 )
@@ -26,17 +26,15 @@ func AcquireLock(databasePath string) (*os.File, error) {
 		lockFile.Close()
 		return nil, err
 	}
-	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := lockExclusive(lockFile); err != nil {
 		lockFile.Close()
 		return nil, err
 	}
 	if err := lockFile.Truncate(0); err != nil {
-		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
 		lockFile.Close()
 		return nil, err
 	}
 	if _, err := lockFile.WriteString(strconv.Itoa(os.Getpid()) + "\n"); err != nil {
-		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
 		lockFile.Close()
 		return nil, err
 	}
@@ -49,6 +47,18 @@ func EncryptedDSN(path string, key []byte) string {
 	query.Set("_pragma_cipher_page_size", "4096")
 	query.Set("_foreign_keys", "on")
 	query.Set("_busy_timeout", "5000")
+	return FileURI(path, query)
+}
+
+// FileURI builds a SQLite URI filename. On Windows a drive path needs forward
+// slashes and a leading slash (file:///C:/...), or SQLite reads it as a host.
+func FileURI(path string, query url.Values) string {
+	if runtime.GOOS == "windows" {
+		path = filepath.ToSlash(path)
+		if filepath.VolumeName(path) != "" && path[0] != '/' {
+			path = "/" + path
+		}
+	}
 	return (&url.URL{Scheme: "file", Path: path, RawQuery: query.Encode()}).String()
 }
 

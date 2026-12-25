@@ -2,8 +2,11 @@ package auth
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"errors"
 	"math"
+	"os"
 	"testing"
 	"time"
 )
@@ -190,6 +193,41 @@ func TestParseDefaultBrowserCookieArgs(t *testing.T) {
 	} {
 		if _, _, err := ParseDefaultBrowserCookieArgs(bad); err == nil {
 			t.Fatalf("expected error for args %v", bad)
+		}
+	}
+}
+
+func TestClassifyKeychainLookupError(t *testing.T) {
+	if err := classifyKeychainLookupError(nil, 0); err != nil {
+		t.Fatalf("expected nil for success, got %v", err)
+	}
+	if err := classifyKeychainLookupError(errors.New("not found"), 44); err != nil {
+		t.Fatalf("expected nil for exit 44 (item not found fallback), got %v", err)
+	}
+	if err := classifyKeychainLookupError(context.DeadlineExceeded, -1); !errors.Is(err, errKeychainTimeout) {
+		t.Fatalf("expected errKeychainTimeout, got %v", err)
+	}
+	if err := classifyKeychainLookupError(errors.New("denied"), 36); !errors.Is(err, errKeychainDenied) {
+		t.Fatalf("expected errKeychainDenied, got %v", err)
+	}
+}
+
+func TestIsFatalCookieImportError(t *testing.T) {
+	if isFatalCookieImportError(nil) {
+		t.Fatal("nil must not be fatal")
+	}
+	if isFatalCookieImportError(errors.New("no cookies yet")) {
+		t.Fatal("transient missing cookie error must not be fatal")
+	}
+	for _, fatal := range []error{
+		os.ErrPermission,
+		errKeychainDenied,
+		errKeychainTimeout,
+		errors.New("permission_denied: cannot read Edge data"),
+		errors.New("keychain_denied: denied"),
+	} {
+		if !isFatalCookieImportError(fatal) {
+			t.Fatalf("expected fatal error for %v", fatal)
 		}
 	}
 }

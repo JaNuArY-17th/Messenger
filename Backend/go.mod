@@ -12,6 +12,7 @@ require (
 	go.mau.fi/util v0.12.0
 	go.mau.fi/whatsmeow v0.0.0-20261216125811-64f1e9c15737
 	golang.org/x/crypto v0.62.0
+	golang.org/x/sys v0.51.0
 	google.golang.org/protobuf v1.36.12
 	maunium.net/go/mautrix v0.34.0
 	modernc.org/sqlite v1.64.0
@@ -63,7 +64,6 @@ require (
 	golang.org/x/mod v0.44.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect

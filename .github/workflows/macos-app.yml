@@ -51,13 +51,13 @@ jobs:
           MESSENGER_BUILD_NUMBER: ${{ steps.version.outputs.build }}
           MESSENGER_UNIVERSAL_BUILD: '1'
         run: |
-          ./scripts/build_app.sh
+          ./scripts/macos/build_app.sh
           for binary in build/Messenger.app/Contents/MacOS/Messenger build/Messenger.app/Contents/Helpers/MessengerBackend; do
             for arch in arm64 x86_64; do
               lipo -archs "$binary" | tr ' ' '\n' | grep -Fx "$arch"
             done
           done
-          ./scripts/package_dmg.sh build/Messenger.app build/Messenger-macos.dmg
+          ./scripts/macos/package_dmg.sh build/Messenger.app build/Messenger-macos.dmg
 
       - uses: actions/upload-artifact@v4
         with:

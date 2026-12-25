@@ -1,0 +1,38 @@
+[package]
+name = "messenger-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "Messenger"
+path = "src/main.rs"
+
+[features]
+# Scripted UI checks of the running app (debug builds only).
+driver = ["gpui-kit/driver"]
+
+[dependencies]
+anyhow.workspace = true
+gpui-kit.workspace = true
+messenger-account.workspace = true
+messenger-chat.workspace = true
+messenger-core.workspace = true
+messenger-inbox.workspace = true
+messenger-store.workspace = true
+messenger-ui.workspace = true
+async-channel = "2.5"
+raw-window-handle = "0.6"
+tray-icon = { version = "=0.28.0", default-features = false }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+winresource = "0.1.34"

@@ -1,0 +1,15 @@
+[package]
+name = "messenger-inbox"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+unicode-normalization = "0.1"
+messenger-core.workspace = true
+messenger-store.workspace = true
+messenger-ui.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

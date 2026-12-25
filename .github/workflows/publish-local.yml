@@ -63,8 +63,8 @@ jobs:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          node scripts/sign_local_release.cjs release/Messenger-macos.dmg signature.txt
-          python3 scripts/create_appcast.py --version "$RELEASE_VERSION" --build "$RELEASE_BUILD" \
+          node scripts/release/sign_local_release.cjs release/Messenger-macos.dmg signature.txt
+          python3 scripts/release/create_appcast.py --version "$RELEASE_VERSION" --build "$RELEASE_BUILD" \
             --url "https://github.com/$GH_REPO/releases/download/$RELEASE_TAG/Messenger-macos.dmg" \
             --signature "$(cat signature.txt)" --archive release/Messenger-macos.dmg --output appcast.xml
       - name: Publish release and update feed
@@ -81,7 +81,7 @@ jobs:
           print(max(tags)[1] if tags else "")
           ')
           if [[ -n "$previous" ]]; then git rev-parse --verify "refs/tags/$previous" >/dev/null; fi
-          python3 scripts/create_release_notes.py --repo "$GH_REPO" --tag "$RELEASE_TAG" \
+          python3 scripts/release/create_release_notes.py --repo "$GH_REPO" --tag "$RELEASE_TAG" \
             --sha "$SOURCE_SHA" --version "$RELEASE_VERSION" --build "$RELEASE_BUILD" \
             --channel "$RELEASE_CHANNEL" --previous "$previous" --output release-notes.md
           mkdir -p old-feed

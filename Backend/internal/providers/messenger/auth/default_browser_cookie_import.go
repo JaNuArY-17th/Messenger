@@ -145,6 +145,9 @@ func readAppBundleID(appPath string) string {
 }
 
 func RunDefaultBrowserCookieImport(ctx context.Context, site, browserApp string, stdout io.Writer) error {
+	if runtime.GOOS == "windows" {
+		return errBrowserLoginWindows
+	}
 	if runtime.GOOS != "darwin" {
 		return errors.New("browser cookie import is supported on macOS only")
 	}
@@ -166,6 +169,39 @@ func RunDefaultBrowserCookieImport(ctx context.Context, site, browserApp string,
 		targets = fallbackBrowserTargets()
 	}
 
+	tryRead := func() ([]browserCookie, bool, error) {
+		var fatalErr error
+		for _, target := range targets {
+			cookies, readErr := readTargetCookies(home, target, site)
+			if readErr != nil {
+				if isFatalCookieImportError(readErr) {
+					fatalErr = readErr
+				}
+				continue
+			}
+			if hasRequiredSiteCookies(cookies, site) {
+				return cookies, true, nil
+			}
+		}
+		return nil, false, fatalErr
+	}
+
+	writeCookies := func(cookies []browserCookie) error {
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(cookies); err != nil {
+			return fmt.Errorf("encode browser session: %w", err)
+		}
+		return nil
+	}
+
+	// Check existing cookies first so we don't open an unnecessary tab when already signed in.
+	if cookies, ok, err := tryRead(); ok {
+		return writeCookies(cookies)
+	} else if err != nil {
+		return err
+	}
+
 	if err := openDefaultBrowserURL(browserApp, siteURL); err != nil {
 		return fmt.Errorf("open default browser: %w", err)
 	}
@@ -176,25 +212,30 @@ func RunDefaultBrowserCookieImport(ctx context.Context, site, browserApp string,
 	defer ticker.Stop()
 
 	for {
-		for _, target := range targets {
-			cookies, readErr := readTargetCookies(home, target, site)
-			if readErr == nil && hasRequiredSiteCookies(cookies, site) {
-				enc := json.NewEncoder(stdout)
-				enc.SetEscapeHTML(false)
-				if err := enc.Encode(cookies); err != nil {
-					return fmt.Errorf("encode browser session: %w", err)
-				}
-				return nil
-			}
-		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-deadline.C:
 			return fmt.Errorf("timed out waiting for %s browser sign-in", site)
 		case <-ticker.C:
+			if cookies, ok, err := tryRead(); ok {
+				return writeCookies(cookies)
+			} else if err != nil {
+				return err
+			}
 		}
 	}
+}
+
+func isFatalCookieImportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, errKeychainDenied) ||
+		errors.Is(err, errKeychainTimeout) ||
+		strings.HasPrefix(err.Error(), "permission_denied:") ||
+		strings.HasPrefix(err.Error(), "keychain_denied:")
 }
 
 func openDefaultBrowserURL(appPath, siteURL string) error {
@@ -214,13 +255,23 @@ func readTargetCookies(home string, target defaultBrowserTarget, site string) ([
 		return readSafariCookiesForSite(home, site)
 	case browserKindChromium:
 		root := filepath.Join(home, target.userDataDir)
+		if _, err := os.ReadDir(root); err != nil && errors.Is(err, os.ErrPermission) {
+			return nil, fmt.Errorf("permission_denied: cannot read %s data (%w)", target.name, err)
+		}
 		var allRows []cookieRow
+		var fatalErr error
 		for _, dbPath := range chromiumCookieDBs(root) {
 			rows, err := readChromiumSiteCookieRows(dbPath, target.keychainService, site)
 			if err != nil {
+				if isFatalCookieImportError(err) {
+					fatalErr = err
+				}
 				continue
 			}
 			allRows = append(allRows, rows...)
+		}
+		if len(allRows) == 0 && fatalErr != nil {
+			return nil, fatalErr
 		}
 		return selectSiteCookies(allRows, site), nil
 	default:
@@ -298,7 +349,7 @@ func readChromiumSiteCookieRows(path, keychainService, site string) ([]cookieRow
 		row.updatedAt = lastUpdateUTC
 		if row.value == "" && len(row.encrypted) > 0 {
 			if key == nil {
-				key, err = chromiumSafeStorageKey(keychainService)
+				key, err = chromiumSafeStorageKeyStrict(keychainService)
 				if err != nil {
 					return nil, err
 				}
@@ -357,12 +408,21 @@ func readSafariCookiesForSite(home, site string) ([]browserCookie, error) {
 	const maxBinaryCookiesBytes = 32 << 20
 	for _, path := range candidates {
 		info, statErr := os.Stat(path)
-		if statErr != nil || !info.Mode().IsRegular() || info.Size() > maxBinaryCookiesBytes {
+		if statErr != nil {
+			if errors.Is(statErr, os.ErrPermission) {
+				return nil, fmt.Errorf("permission_denied: cannot read Safari cookies (%w)", statErr)
+			}
 			lastErr = statErr
+			continue
+		}
+		if !info.Mode().IsRegular() || info.Size() > maxBinaryCookiesBytes {
 			continue
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
+			if errors.Is(err, os.ErrPermission) {
+				return nil, fmt.Errorf("permission_denied: cannot read Safari cookies (%w)", err)
+			}
 			lastErr = err
 			continue
 		}

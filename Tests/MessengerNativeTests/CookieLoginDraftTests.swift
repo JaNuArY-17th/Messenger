@@ -169,4 +169,10 @@ struct CookieLoginDraftTests {
         #expect(DefaultBrowserCookieImportService.validateCookies(from: igJSON, for: .instagram) == ["sessionid": "s", "csrftoken": "c", "ds_user_id": "42"])
         #expect(DefaultBrowserCookieImportService.validateCookies(from: igJSON, for: .messenger) == nil)
     }
+
+    @Test func defaultBrowserImportServiceClassifiesPermissionAndKeychainErrors() {
+        #expect(DefaultBrowserCookieImportService.classifyHelperError("permission_denied: cannot read Edge data") == .permissionDenied)
+        #expect(DefaultBrowserCookieImportService.classifyHelperError("keychain_denied: timed out") == .keychainDenied)
+        #expect(DefaultBrowserCookieImportService.classifyHelperError("timed out waiting for instagram browser sign-in") == .helperFailed("timed out waiting for instagram browser sign-in"))
+    }
 }

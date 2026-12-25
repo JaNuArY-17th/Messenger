@@ -16,6 +16,7 @@ let package = Package(
         .executableTarget(
             name: "MessengerNative",
             dependencies: [.product(name: "Sparkle", package: "Sparkle")],
+            path: "Sources/MacOS",
             resources: [
                 .copy("Resources/Fonts"),
                 .copy("Resources/Icons"),

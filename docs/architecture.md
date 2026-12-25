@@ -5,7 +5,7 @@
 ## Cấu trúc Swift
 
 ```text
-Sources/MessengerNative/
+Sources/MacOS/
   App/
     MessengerNativeApp.swift       Điểm vào, cửa sổ, lệnh và vòng đời
     MenuBar/                       Giao diện thanh menu
