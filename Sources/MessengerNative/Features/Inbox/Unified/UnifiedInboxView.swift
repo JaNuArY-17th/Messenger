@@ -37,7 +37,7 @@ struct UnifiedInboxView: View {
                 }
                 HStack(spacing: 7) {
                     SolarIcon(name: .magnifier, size: 13).foregroundStyle(.secondary)
-                    TextField(store.l10n.text("Tìm hội thoại", "Search conversations"), text: $store.unifiedSearch)
+                    TextField(store.l10n.chat.searchConversations, text: $store.unifiedSearch)
                         .textFieldStyle(.plain)
                         .font(.googleSans(size: 12))
                         .focused($searchFocused)
@@ -80,7 +80,7 @@ struct UnifiedInboxView: View {
             if store.unifiedConversations.isEmpty && store.isLoadingThreads {
                 ThreadListSkeletonView(count: 9, isCompact: store.bubbleDensity == .compact)
             } else if store.unifiedConversations.isEmpty {
-                Text(store.l10n.text("Không có hội thoại", "No conversations"))
+                Text(store.l10n.inbox.noConversations)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -110,27 +110,27 @@ struct UnifiedInboxView: View {
             if !showing { menuConversationID = nil }
         }
         .confirmationDialog(
-            store.l10n.text("Xóa hội thoại?", "Delete conversation?"),
+            store.l10n.inbox.deleteConversationTitle,
             isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
             presenting: deletion
         ) { item in
-            Button(store.l10n.text("Xóa", "Delete"), role: .destructive) { store.perform(.delete, on: item) }
-            Button(store.l10n.cancel, role: .cancel) {}
+            Button(store.l10n.common.delete, role: .destructive) { store.perform(.delete, on: item) }
+            Button(store.l10n.common.cancel, role: .cancel) {}
         } message: { item in
             if item.id.account.provider == .instagram {
-                Text("Deleting an Instagram group also leaves the group.")
+                Text(store.l10n.inbox.deleteInstagramGroupNote)
             }
         }
-        .alert(store.l10n.text("Chặn hội thoại?", "Block conversation?"), isPresented: Binding(
+        .alert(store.l10n.inbox.blockConversationTitle, isPresented: Binding(
             get: { blocking != nil }, set: { if !$0 { blocking = nil } }
         )) {
             if let item = blocking {
-                Button(store.l10n.text("Xác nhận", "Confirm"), role: .destructive) {
+                Button(store.l10n.common.confirm, role: .destructive) {
                     store.perform(.block(!store.isThreadBlockedLocally(item)), on: item)
                     blocking = nil
                 }
             }
-            Button(store.l10n.cancel, role: .cancel) { blocking = nil }
+            Button(store.l10n.common.cancel, role: .cancel) { blocking = nil }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
@@ -199,7 +199,7 @@ struct UnifiedInboxView: View {
             )))
         }
         if store.hasMoreUnified && store.unifiedSearch.isEmpty && !store.unifiedUnreadOnly {
-            rows.append(.loadMoreUnifiedButton(store.l10n.text("Tải thêm", "Load more")))
+            rows.append(.loadMoreUnifiedButton(store.l10n.inbox.loadMore))
         }
         return rows
     }
@@ -216,7 +216,7 @@ struct UnifiedInboxView: View {
         let direct = store.isKnownDirectThread(item)
         var actions: [AppMenuAction] = []
         if thread.isUnread {
-            actions.append(AppMenuAction(title: l.text("Đánh dấu đã đọc", "Mark as read"), icon: .letter) {
+            actions.append(AppMenuAction(title: l.inbox.markAsRead, icon: .letter) {
                 store.perform(.read, on: item)
             })
         }
@@ -224,13 +224,13 @@ struct UnifiedInboxView: View {
             store.perform(.mute(!thread.isMuted), on: item)
         })
         if direct {
-            actions.append(AppMenuAction(title: l.text("Xem trang cá nhân", "View profile"), icon: .userCircle) {
+            actions.append(AppMenuAction(title: l.inbox.viewProfile, icon: .userCircle) {
                 store.perform(.profile, on: item)
             })
         }
         if capabilities.contains(.pinning) {
             let pinned = store.isPinned(item)
-            actions.append(AppMenuAction(title: pinned ? l.text("Bỏ ghim chat", "Unpin chat") : l.text("Ghim chat", "Pin chat"), icon: .pin, startsSection: true) {
+            actions.append(AppMenuAction(title: pinned ? l.inbox.unpinChat : l.inbox.pinChat, icon: .pin, startsSection: true) {
                 store.setPinned(!pinned, on: item)
             })
         }
@@ -241,13 +241,13 @@ struct UnifiedInboxView: View {
         }
         if capabilities.contains(.blocking), direct {
             let blocked = store.isThreadBlockedLocally(item)
-            actions.append(AppMenuAction(title: blocked ? l.text("Bỏ chặn", "Unblock") : l.text("Chặn", "Block"), icon: .shield, startsSection: true) {
+            actions.append(AppMenuAction(title: blocked ? l.inbox.unblock : l.inbox.block, icon: .shield, startsSection: true) {
                 if blocked { store.perform(.block(false), on: item) }
                 else { blocking = item }
             })
         }
         if capabilities.contains(.deletion) {
-            actions.append(AppMenuAction(title: l.text("Xóa đoạn chat", "Delete chat"), icon: .trash, destructive: true) {
+            actions.append(AppMenuAction(title: l.inbox.deleteChat, icon: .trash, destructive: true) {
                 deletion = item
             })
         }

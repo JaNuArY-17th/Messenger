@@ -15,8 +15,6 @@ struct ChatNicknameEditorOverlay: View {
     @State private var isSaving = false
     @State private var error: String?
 
-    private func text(_ vi: String, _ en: String) -> String { store.l10n.text(vi, en) }
-
     var body: some View {
         GeometryReader { geometry in
             let width = min(390, max(220, geometry.size.width - 24))
@@ -28,7 +26,7 @@ struct ChatNicknameEditorOverlay: View {
                 VStack(spacing: 0) {
                     HStack {
                         Spacer()
-                        Text(zalo ? text("Tên gợi nhớ", "Contact alias") : text("Biệt danh", "Nicknames"))
+                        Text(zalo ? store.l10n.chat.contactAlias : store.l10n.chat.nicknames)
                             .font(.googleSans(size: 18, weight: .bold))
                         Spacer()
                     }
@@ -42,7 +40,7 @@ struct ChatNicknameEditorOverlay: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(isSaving)
-                        .accessibilityLabel(text("Đóng", "Close"))
+                        .accessibilityLabel(store.l10n.common.close)
                         .padding(.trailing, 12)
                     }
                     Divider()
@@ -50,21 +48,21 @@ struct ChatNicknameEditorOverlay: View {
                         VStack(alignment: .leading, spacing: 12) {
                             Text(editing.primaryName).font(.googleSans(size: 14, weight: .semibold))
                             if zalo {
-                                Text(text("Áp dụng cho liên hệ này trên toàn tài khoản Zalo.", "Applies to this contact across your Zalo account."))
+                                Text(store.l10n.chat.zaloAliasScope)
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             ConnectInputRow(icon: .penNewSquare, accent: store.accentTheme.color, isFocused: focused) {
-                                TextField(zalo ? text("Tên gợi nhớ", "Contact alias") : text("Nhập biệt danh", "Enter nickname"), text: $draft)
+                                TextField(zalo ? store.l10n.chat.contactAlias : store.l10n.chat.enterNickname, text: $draft)
                                     .focused($focused)
                                     .disabled(isSaving)
                                     .onSubmit { if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { save(editing) } }
                             }.onAppear { focused = true }
                             HStack(spacing: 6) {
-                                Button(text("Xóa", "Remove")) { save(editing, remove: true) }
+                                Button(store.l10n.common.remove) { save(editing, remove: true) }
                                     .disabled(editing.nickname.isEmpty)
                                 Spacer(minLength: 0)
-                                Button(text("Hủy", "Cancel")) { cancelEdit() }
-                                Button(text("Lưu", "Save")) { save(editing) }
+                                Button(store.l10n.common.cancel) { cancelEdit() }
+                                Button(store.l10n.common.save) { save(editing) }
                                     .buttonStyle(ConnectButtonStyle(tint: store.accentTheme.color, fillsWidth: false))
                                     .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.trimmingCharacters(in: .whitespacesAndNewlines) == editing.nickname)
                             }
@@ -105,7 +103,7 @@ struct ChatNicknameEditorOverlay: View {
                             }
                             .frame(maxHeight: min(340, max(90, geometry.size.height - 110)))
                         } else {
-                            Text(text("Đoạn chat này chưa hỗ trợ đặt biệt danh qua Messenger.", "Messenger does not support nicknames for this conversation."))
+                            Text(store.l10n.chat.nicknamesUnsupported)
                                 .font(.googleSans(size: 13))
                                 .foregroundStyle(.secondary)
                                 .padding(16)
@@ -155,7 +153,7 @@ struct ChatNicknameEditorOverlay: View {
         guard !isSaving else { return }
         let value = remove ? "" : draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard zalo || value.unicodeScalars.count <= 100 else {
-            error = text("Biệt danh tối đa 100 ký tự.", "Nickname must be at most 100 characters.")
+            error = store.l10n.chat.nicknameMaxLength
             return
         }
         isSaving = true

@@ -47,15 +47,20 @@ struct StickerPickerView: View {
                 Spacer()
                 CloseCircleButton(size: 24, iconSize: 10, action: onClose)
             }
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
             PickerSearchField(text: $query, placeholder: store.l10n.stickerSearchPlaceholder)
+                .padding(.horizontal, 14)
             VStack(alignment: .leading, spacing: 8) {
                 if loading {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let error, !search.isEmpty || selectedPack != nil || store.stickerCatalog.isEmpty {
                     Text(error).font(.googleSans(size: 12)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 14)
                     Button(store.l10n.retry) { reload += 1 }.buttonStyle(.plain)
+                        .padding(.horizontal, 14)
                 } else if !matchingPacks.isEmpty {
-                    ScrollView {
+                    CustomScrollView {
                         LazyVStack(alignment: .leading, spacing: 8) {
                             Text(store.l10n.stickerPacksTitle)
                                 .font(.googleSans(size: 12, weight: .semibold)).foregroundStyle(.secondary)
@@ -69,17 +74,22 @@ struct StickerPickerView: View {
                                 .buttonStyle(.plain)
                             }
                         }
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 14)
                     }
                 } else if search.count == 1 {
                     Text(store.l10n.stickerSearchHint).font(.googleSans(size: 12)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 14)
                 } else if !search.isEmpty || selectedPack != nil {
                     if partial {
                         Text(store.l10n.stickerSearchPartial).font(.googleSans(size: 11)).foregroundStyle(.secondary)
+                            .padding(.horizontal, 14)
                     }
                     if stickers.isEmpty {
                         Text(store.l10n.noStickersYet).font(.googleSans(size: 12)).foregroundStyle(.secondary)
+                            .padding(.horizontal, 14)
                     } else {
-                        ScrollView {
+                        CustomScrollView {
                             LazyVGrid(columns: pickerColumns, spacing: 8) {
                                 ForEach(stickers) { item in
                                     AnimatedStickerView(
@@ -98,10 +108,12 @@ struct StickerPickerView: View {
                                     .accessibilityLabel(item.label.isEmpty ? store.l10n.sendSticker : item.label)
                                 }
                             }
+                            .padding(.horizontal, 14)
+                            .padding(.bottom, 14)
                         }
                     }
                 } else {
-                    ScrollView {
+                    CustomScrollView {
                         LazyVStack(alignment: .leading, spacing: 8) {
                             if !packs.isEmpty {
                                 Text(store.l10n.stickerPacksTitle)
@@ -136,13 +148,14 @@ struct StickerPickerView: View {
                                 }
                             }
                         }
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 14)
                     }
                 }
             }
             .frame(maxWidth: .infinity)
             .frame(height: pickerContentHeight, alignment: loading ? .center : .top)
         }
-        .padding(14)
         .frame(width: 332)
         .task(id: requestKey) {
             loading = true
@@ -292,7 +305,7 @@ struct GifPickerView: View {
                     } else if results.isEmpty {
                         Text(store.l10n.noGifsYet).font(.googleSans(size: 12)).foregroundStyle(.secondary)
                     } else {
-                        ScrollView {
+                        CustomScrollView {
                             LazyVGrid(columns: pickerColumns, spacing: 8) {
                                 ForEach(results) { item in
                                     CachedPhotoView(urlString: store.gifPreviewURL(item) ?? "", maxWidth: pickerThumbnailSize,
@@ -400,12 +413,12 @@ private struct PickerPanelScaffold<Content: View>: View {
                         .controlSize(.small)
                         .padding(.trailing, 6)
                 }
-                Button(action: onClose) {
-                    SolarIcon(name: .closeCircle, size: 15)
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help("Close")
+                CloseCircleButton(
+                    size: 24,
+                    iconSize: 10,
+                    accessibilityLabelText: L10n(language: AppLanguage(rawValue: UserDefaults.standard.string(forKey: SettingsService.PrefKey.appLanguage) ?? "") ?? .system).common.close,
+                    action: onClose
+                )
             }
             .padding(.horizontal, 14)
             .padding(.top, 12)
@@ -455,7 +468,7 @@ private struct PickerPanelScaffold<Content: View>: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 28)
                 } else {
-                    ScrollView {
+                    CustomScrollView {
                         content
                             .padding(.horizontal, 14)
                             .padding(.bottom, 14)

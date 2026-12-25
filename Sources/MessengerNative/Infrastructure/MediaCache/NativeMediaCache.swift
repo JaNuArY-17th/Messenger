@@ -1,6 +1,8 @@
 import AppKit
+import AVFoundation
 import Foundation
 import ImageIO
+import QuickLookThumbnailing
 
 private final class AnimatedImageBox {
     let value: DecodedAnimatedImage
@@ -68,6 +70,83 @@ public final class NativeMediaCache {
         let trimmed = rawPath.hasPrefix("/") ? String(rawPath.dropFirst()) : rawPath
         let decoded = trimmed.removingPercentEncoding ?? trimmed
         return decoded.isEmpty ? nil : decoded
+    }
+
+    nonisolated static func extractAttachmentVariant(from url: URL) -> String? {
+        guard url.scheme?.lowercased() == "messengernative-media",
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        let value = components.queryItems?.first(where: { $0.name == "variant" })?.value
+        return (value?.isEmpty == false) ? value : nil
+    }
+
+    public func loadVideoThumbnail(from localURL: URL, cacheKey rawKey: String, maxPixelSize: CGFloat = 560) async -> NSImage? {
+        guard localURL.isFileURL else { return nil }
+        let accountID = BackendProcess.shared.activeAccountID
+        let generation = cacheGeneration
+        let key = cacheKey(for: "video-thumb#\(rawKey)", accountID: accountID, generation: generation, maxPixelSize: maxPixelSize)
+        if let existing = cache.object(forKey: key as NSString) {
+            return existing
+        }
+        if let task = inFlight[key] {
+            return await task.value
+        }
+
+        let task = Task<NSImage?, Never> {
+            if let qlImage = await Self.quickLookThumbnail(for: localURL, maxPixelSize: maxPixelSize) {
+                return qlImage
+            }
+            return await Self.assetFrameThumbnail(for: localURL, maxPixelSize: maxPixelSize)
+        }
+        inFlight[key] = task
+        let image = await task.value
+        inFlight.removeValue(forKey: key)
+
+        guard generation == cacheGeneration, accountID == BackendProcess.shared.activeAccountID else {
+            return nil
+        }
+        if let image {
+            cache.setObject(image, forKey: key as NSString, cost: Self.estimatedCost(of: image))
+        }
+        return image
+    }
+
+    public func cachedVideoThumbnail(for rawKey: String, maxPixelSize: CGFloat = 560) -> NSImage? {
+        let accountID = BackendProcess.shared.activeAccountID
+        let key = cacheKey(for: "video-thumb#\(rawKey)", accountID: accountID, generation: cacheGeneration, maxPixelSize: maxPixelSize)
+        return cache.object(forKey: key as NSString)
+    }
+
+    private nonisolated static func quickLookThumbnail(for localURL: URL, maxPixelSize: CGFloat) async -> NSImage? {
+        let side = max(64, maxPixelSize)
+        let request = QLThumbnailGenerator.Request(
+            fileAt: localURL,
+            size: CGSize(width: side, height: side),
+            scale: 1.0,
+            representationTypes: .thumbnail
+        )
+        return await withCheckedContinuation { continuation in
+            QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { rep, _ in
+                continuation.resume(returning: rep?.nsImage)
+            }
+        }
+    }
+
+    private nonisolated static func assetFrameThumbnail(for localURL: URL, maxPixelSize: CGFloat) async -> NSImage? {
+        let asset = AVURLAsset(url: localURL)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        let side = max(64, maxPixelSize)
+        generator.maximumSize = CGSize(width: side, height: side)
+        let candidateTimes = [
+            CMTime(seconds: 0.1, preferredTimescale: 600),
+            .zero
+        ]
+        for time in candidateTimes {
+            if let cgImage = try? await generator.image(at: time).image {
+                return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+            }
+        }
+        return nil
     }
 
     public func seedImage(data: Data, for urlString: String, maxPixelSize: CGFloat? = nil) {
@@ -250,7 +329,8 @@ public final class NativeMediaCache {
         } else if url.scheme?.lowercased() == "messengernative-media",
                   let attachmentID = Self.extractAttachmentID(from: url),
                   let socketPath {
-            return try await BackendAPIClient(socketPath: socketPath, accountID: accountID).media(attachmentID: attachmentID)
+            let variant = Self.extractAttachmentVariant(from: url)
+            return try await BackendAPIClient(socketPath: socketPath, accountID: accountID).media(attachmentID: attachmentID, variant: variant)
         } else if let socketPath {
             return try await BackendAPIClient(socketPath: socketPath, accountID: accountID).media(url: url.absoluteString)
         }

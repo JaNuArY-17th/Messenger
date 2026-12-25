@@ -216,6 +216,25 @@ final class FastInboxRowCellView: NSTableCellView {
     private let unreadDotLayer = CALayer()
 
     private let selectionCheckView = NSImageView()
+    private let selectionGlassView: NSView = {
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView()
+            glass.style = .regular
+            glass.cornerRadius = 14
+            glass.isHidden = true
+            return glass
+        } else {
+            let effect = NSVisualEffectView()
+            effect.blendingMode = .withinWindow
+            effect.material = .popover
+            effect.state = .active
+            effect.wantsLayer = true
+            effect.layer?.cornerRadius = 14
+            effect.layer?.masksToBounds = true
+            effect.isHidden = true
+            return effect
+        }
+    }()
     private let hoverOverlayLayer = CAGradientLayer()
     private let hoverMenuButton = NSButton()
 
@@ -238,6 +257,8 @@ final class FastInboxRowCellView: NSTableCellView {
         rowBackgroundLayer.cornerRadius = 14
         rowBackgroundLayer.masksToBounds = true
         layer?.addSublayer(rowBackgroundLayer)
+
+        addSubview(selectionGlassView)
 
         providerGradientLayer.startPoint = CGPoint(x: 0, y: 0.5)
         providerGradientLayer.endPoint = CGPoint(x: 1, y: 0.5)
@@ -343,6 +364,7 @@ final class FastInboxRowCellView: NSTableCellView {
         loadedAccountAvatar = nil
         loadedAccountAvatarSize = 0
         isHovered = false
+        selectionGlassView.isHidden = true
         hoverMenuButton.isHidden = true
         hoverOverlayLayer.isHidden = true
     }
@@ -542,15 +564,29 @@ final class FastInboxRowCellView: NSTableCellView {
         let selColor = NSColor(model.selectionColor)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if model.isSelected {
-            let alpha: CGFloat = config.liquidGlassEnabled ? (isDark ? 0.22 : 0.14) : (isDark ? 0.18 : 0.12)
+        if model.isSelected && config.liquidGlassEnabled {
+            selectionGlassView.isHidden = false
+            selectionGlassView.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+            if #available(macOS 26.0, *) {
+                if let glass = selectionGlassView as? NSGlassEffectView {
+                    glass.tintColor = selColor.withAlphaComponent(isDark ? 0.30 : 0.20)
+                }
+                rowBackgroundLayer.backgroundColor = NSColor.clear.cgColor
+            } else {
+                rowBackgroundLayer.backgroundColor = selColor.withAlphaComponent(isDark ? 0.22 : 0.14).cgColor
+            }
+            rowBorderLayer.isHidden = true
+        } else if model.isSelected {
+            selectionGlassView.isHidden = true
+            let alpha: CGFloat = isDark ? 0.18 : 0.12
             rowBackgroundLayer.backgroundColor = selColor.withAlphaComponent(alpha).cgColor
-            rowBorderLayer.isHidden = !config.liquidGlassEnabled
-            rowBorderLayer.strokeColor = selColor.withAlphaComponent(0.45).cgColor
+            rowBorderLayer.isHidden = true
         } else if isHovered {
+            selectionGlassView.isHidden = true
             rowBackgroundLayer.backgroundColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.07 : 0.045).cgColor
             rowBorderLayer.isHidden = true
         } else {
+            selectionGlassView.isHidden = true
             rowBackgroundLayer.backgroundColor = NSColor.clear.cgColor
             rowBorderLayer.isHidden = true
         }
@@ -559,13 +595,23 @@ final class FastInboxRowCellView: NSTableCellView {
         hoverMenuButton.isHidden = !showHoverButton
         hoverOverlayLayer.isHidden = !showHoverButton
         if showHoverButton {
-            let base = NSColor.windowBackgroundColor
-            let tint = model.isSelected ? selColor : NSColor.labelColor
+            let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+            var base = NSColor(white: isDark ? 0.155 : 1.0, alpha: 1.0)
+            var tint = model.isSelected ? selColor : NSColor(white: isDark ? 1.0 : 0.0, alpha: 1.0)
+            appearance?.performAsCurrentDrawingAppearance {
+                if let resolvedBase = base.usingColorSpace(.sRGB) { base = resolvedBase }
+                if let resolvedTint = tint.usingColorSpace(.sRGB) { tint = resolvedTint }
+            }
             let amount: CGFloat = model.isSelected
-                ? (config.liquidGlassEnabled ? (isDark ? 0.22 : 0.14) : (isDark ? 0.18 : 0.12))
-                : (isDark ? 0.07 : 0.045)
+                ? (config.liquidGlassEnabled ? (isDark ? 0.22 : 0.26) : (isDark ? 0.18 : 0.22))
+                : (isDark ? 0.07 : 0.16)
             let blended = base.blended(withFraction: amount, of: tint) ?? base
-            hoverOverlayLayer.colors = [blended.withAlphaComponent(0).cgColor, blended.cgColor]
+            hoverOverlayLayer.locations = [0.0, 0.52, 1.0]
+            hoverOverlayLayer.colors = [
+                blended.withAlphaComponent(0).cgColor,
+                blended.withAlphaComponent(isDark ? 0.7 : 0.85).cgColor,
+                blended.cgColor
+            ]
             hoverMenuButton.contentTintColor = isDark ? NSColor(white: 0.15, alpha: 1) : .white
             hoverMenuButton.layer?.backgroundColor = (isDark ? NSColor(white: 0.72, alpha: 0.92) : NSColor(white: 0.45, alpha: 0.90)).cgColor
             hoverMenuButton.layer?.cornerRadius = 15
@@ -704,6 +750,7 @@ final class FastInboxRowCellView: NSTableCellView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         rowBackgroundLayer.frame = rowRect
+        selectionGlassView.frame = rowRect
         rowBorderLayer.frame = rowRect
         rowBorderLayer.path = CGPath(roundedRect: rowBorderLayer.bounds.insetBy(dx: 0.425, dy: 0.425), cornerWidth: 14, cornerHeight: 14, transform: nil)
         providerGradientLayer.frame = CGRect(x: 0, y: 0, width: avatarSize * 3, height: rowRect.height)

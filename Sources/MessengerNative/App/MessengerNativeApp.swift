@@ -11,6 +11,8 @@ struct MessengerApp: App {
     @AppStorage("zalo.floatingChat.enabled") private var zaloFloatingChatEnabled = false
     @AppStorage("messenger.appearance.colorScheme") private var appearanceColorScheme = AppearanceColorScheme.system.rawValue
     @AppStorage("messenger.appearance.liquidGlassEnabled") private var liquidGlassEnabled = false
+    @AppStorage("messenger.notifications.onboardingShown") private var hasShownNotificationPrompt = false
+    @State private var showNotificationPermissionPrompt = false
 
     private var preferredColorScheme: ColorScheme? {
         AppearanceColorScheme(rawValue: appearanceColorScheme)?.preferredColorScheme
@@ -40,9 +42,36 @@ struct MessengerApp: App {
                 .environment(\.liquidGlassEnabled, liquidGlassEnabled)
                 .preferredColorScheme(preferredColorScheme)
                 .task {
+                    await VideoDiskCache.shared.cleanupOrphanedTempFiles()
+                    await VideoDiskCache.shared.pruneIfNeeded()
+                }
+                .task {
+                    await checkFirstLaunchNotificationPrompt()
+                }
+                .task {
                     await store.startSession()
                     NotificationManager.shared.updateDockBadge(unreadCount: store.totalUnreadCount)
                     updateZaloFloatingChat()
+                }
+                .sheet(isPresented: $showNotificationPermissionPrompt) {
+                    NotificationPermissionPromptSheet(
+                        l10n: store.l10n,
+                        accent: store.accentTheme.color,
+                        onAllow: {
+                            hasShownNotificationPrompt = true
+                            showNotificationPermissionPrompt = false
+                            Task { @MainActor in
+                                NSApp.activate(ignoringOtherApps: true)
+                                _ = await NotificationManager.shared.requestAuthorizationFromUser()
+                            }
+                        },
+                        onLater: {
+                            hasShownNotificationPrompt = true
+                            showNotificationPermissionPrompt = false
+                        }
+                    )
+                    .environment(\.font, .googleSans(size: 13))
+                    .preferredColorScheme(preferredColorScheme)
                 }
                 .onChange(of: zaloFloatingChatEnabled) { _, _ in updateZaloFloatingChat() }
                 .onChange(of: store.zaloSession?.account) { _, _ in updateZaloFloatingChat() }
@@ -54,6 +83,7 @@ struct MessengerApp: App {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     NotificationManager.shared.updateDockBadge(unreadCount: store.totalUnreadCount)
+                    Task { await NotificationManager.shared.refreshAuthorizationStatus() }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     calls.stop()
@@ -73,39 +103,39 @@ struct MessengerApp: App {
         .defaultSize(width: 1260, height: 760)
         .commands {
             CommandGroup(replacing: .appInfo) {
-                Button("About Messenger") {
+                Button(store.l10n.menu.aboutMessenger) {
                     let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
                     let channel = Bundle.main.object(forInfoDictionaryKey: "MessengerReleaseChannel") as? String
                     var options: [NSApplication.AboutPanelOptionKey: Any] = [.applicationVersion: version]
                     if let channel { options[.applicationVersion] = "\(version) (\(channel))" }
                     NSApp.orderFrontStandardAboutPanel(options: options)
                 }
-                Button("Check for Updates…") { updates.checkForUpdates() }
+                Button(store.l10n.menu.checkForUpdates) { updates.checkForUpdates() }
             }
-            CommandMenu("Calls") {
+            CommandMenu(store.l10n.menu.calls) {
                 ForEach(store.callAccounts, id: \.self) { account in
-                    Button("\(account.provider.title) call session…") {
+                    Button(store.l10n.menu.callSession(account.provider.title)) {
                         calls.reconcile(accounts: store.callAccounts)
                         NotificationManager.shared.requestAuthorizationIfNeeded()
                         calls.show(account)
                     }
                 }
                 if store.callAccounts.isEmpty {
-                    Text("No connected call accounts")
+                    Text(store.l10n.menu.noConnectedCallAccounts)
                 }
             }
             CommandGroup(after: .sidebar) {
-                Button("Quick Switcher...") {
+                Button(store.l10n.menu.quickSwitcher) {
                     store.showQuickSwitcher = true
                 }
                 .keyboardShortcut("k", modifiers: .command)
 
-                Button("Search Conversations") {
+                Button(store.l10n.menu.searchConversations) {
                     store.searchFocusTrigger += 1
                 }
                 .keyboardShortcut("f", modifiers: .command)
 
-                Button("Sync Messages") {
+                Button(store.l10n.menu.syncMessages) {
                     store.syncConnectedProviders()
                 }
                 .keyboardShortcut("r", modifiers: .command)
@@ -113,7 +143,7 @@ struct MessengerApp: App {
                 Divider()
 
                 ForEach(1...9, id: \.self) { idx in
-                    Button("Conversation \(idx)") {
+                    Button(store.l10n.menu.conversationIndex(idx)) {
                         store.selectThreadByIndex(idx - 1)
                     }
                     .keyboardShortcut(KeyEquivalent(Character("\(idx)")), modifiers: .command)
@@ -151,5 +181,69 @@ struct MessengerApp: App {
 
     private func updateZaloFloatingChat() {
         zaloFloatingChat.update(enabled: zaloFloatingChatEnabled, store: store, calls: calls, liquidGlass: liquidGlassEnabled)
+    }
+
+    @MainActor
+    private func checkFirstLaunchNotificationPrompt() async {
+        guard NotificationManager.shared.isBundledApp else { return }
+        let status = await NotificationManager.shared.refreshAuthorizationStatus()
+        guard !hasShownNotificationPrompt else { return }
+        if status == .notDetermined {
+            showNotificationPermissionPrompt = true
+        } else {
+            hasShownNotificationPrompt = true
+        }
+    }
+}
+
+private struct NotificationPermissionPromptSheet: View {
+    let l10n: L10n
+    let accent: Color
+    let onAllow: () -> Void
+    let onLater: () -> Void
+
+    var body: some View {
+        VStack(spacing: 16) {
+            ZStack {
+                Circle()
+                    .fill(accent.opacity(0.14))
+                    .frame(width: 56, height: 56)
+                Image(systemName: "bell.badge.fill")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(accent)
+            }
+            .padding(.top, 4)
+
+            VStack(spacing: 6) {
+                Text(l10n.notificationPromptTitle)
+                    .font(.googleSans(size: 17, weight: .semibold))
+                    .multilineTextAlignment(.center)
+                Text(l10n.notificationPromptMessage)
+                    .font(.googleSans(size: 13))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 10) {
+                Button(l10n.notificationPromptLaterButton) {
+                    onLater()
+                }
+                .keyboardShortcut(.cancelAction)
+                .controlSize(.large)
+
+                Button(l10n.requestNotificationPermissionButton) {
+                    onAllow()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(accent)
+                .keyboardShortcut(.defaultAction)
+                .controlSize(.large)
+            }
+            .padding(.top, 4)
+        }
+        .padding(24)
+        .frame(width: 380)
+        .interactiveDismissDisabled()
     }
 }

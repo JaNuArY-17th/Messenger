@@ -206,7 +206,7 @@ struct EmojiPickerView: View {
                 .padding(.bottom, 8)
 
             ScrollViewReader { proxy in
-                ScrollView {
+                CustomScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         if normalizedQuery.isEmpty, !recents.isEmpty {
                             emojiSection(title: "Đã dùng gần đây", id: "recent", emojis: recents)

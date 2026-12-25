@@ -56,9 +56,7 @@ if [[ -z "$ICON_NAME" || ! -s "$ICON_PATH" ]] || [[ "$(xxd -p -l 4 "$ICON_PATH")
 fi
 for resource in \
     "Contents/Resources/Icons/messenger-logo.png" \
-    "Contents/Resources/Fonts/GoogleSansText-Regular.ttf" \
-    "Contents/Resources/Fonts/GoogleSansText-Medium.ttf" \
-    "Contents/Resources/Fonts/GoogleSansText-Bold.ttf" \
+    "Contents/Resources/Fonts/GoogleSans.ttf" \
     "Contents/Resources/Emoji/emoji_facebook_map.json" \
     "Contents/Resources/Emoji/sheet_facebook_64.webp" \
     "Contents/Resources/emoji-test.txt"

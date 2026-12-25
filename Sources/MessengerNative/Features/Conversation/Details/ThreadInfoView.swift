@@ -162,7 +162,7 @@ struct ThreadInfoView: View {
                 // 3 Circular Quick Action Buttons
                 HStack(spacing: 4) {
                     if store.activeProviderID == .zalo, let threadID = store.selectedThreadID, threadID.hasPrefix("u-") {
-                        quickActionButton(icon: .userCircle, label: store.l10n.text("Hồ sơ Zalo", "Zalo Profile")) {
+                        quickActionButton(icon: .userCircle, label: store.l10n.threadInfo.zaloProfile) {
                             zaloProfileThread = threadID
                         }
                     }
@@ -303,12 +303,12 @@ struct ThreadInfoView: View {
                 }
                 if store.activeProviderID == .zalo, store.selectedThreadID != nil {
                     if store.zaloSession != nil {
-                        zaloToolRow(icon: .pin, title: store.l10n.text("Tin đã lưu trên máy", "Saved messages")) {
+                        zaloToolRow(icon: .pin, title: store.l10n.threadInfo.savedMessages) {
                             zaloSubpage = .savedMessages
                         }
                     }
                     if store.zaloSession?.api != nil {
-                        zaloToolRow(icon: .layersMinimalistic, title: store.l10n.text("Phân loại hội thoại", "Conversation category")) {
+                        zaloToolRow(icon: .layersMinimalistic, title: store.l10n.threadInfo.conversationCategory) {
                             zaloSubpage = .category
                         }
                     }
@@ -339,21 +339,21 @@ struct ThreadInfoView: View {
             VStack(alignment: .leading, spacing: 2) {
                 if store.activeProviderID == .zalo, store.selectedThreadID != nil {
                     if store.zaloSession != nil {
-                        zaloToolRow(icon: .paintBrush, title: store.l10n.text("Hình nền hội thoại", "Chat wallpaper")) {
+                        zaloToolRow(icon: .paintBrush, title: store.l10n.threadInfo.chatWallpaper) {
                             zaloSubpage = .wallpaper
                         }
-                        zaloToolRow(icon: .arrowToTopRight, title: store.l10n.text("Chuyển tiếp nhiều tin", "Batch forward")) {
+                        zaloToolRow(icon: .arrowToTopRight, title: store.l10n.threadInfo.batchForward) {
                             showZaloBatchForward = true
                         }
                     }
                     if store.zaloSession?.api != nil {
-                        zaloToolRow(icon: .letter, title: store.l10n.text("Tin nhắn hẹn giờ", "Scheduled messages")) {
+                        zaloToolRow(icon: .letter, title: store.l10n.threadInfo.scheduledMessages) {
                             zaloSubpage = .scheduledMessages
                         }
-                        zaloToolRow(icon: .bell, title: store.l10n.text("Nhắc hẹn", "Reminders")) {
+                        zaloToolRow(icon: .bell, title: store.l10n.threadInfo.reminders) {
                             zaloSubpage = .reminders
                         }
-                        zaloToolRow(icon: .checkCircle, title: store.l10n.text("Nhắc hẹn trên máy", "Local reminders")) {
+                        zaloToolRow(icon: .checkCircle, title: store.l10n.threadInfo.localReminders) {
                             zaloSubpage = .localReminders
                         }
                     }
@@ -362,7 +362,7 @@ struct ThreadInfoView: View {
                     Button(action: onCustomizeEmoji) {
                         HStack(spacing: 10) {
                             SolarIcon(name: .smileCircle, size: Self.rowIconSize)
-                            Text(store.l10n.text("Thay đổi biểu tượng cảm xúc", "Change emoji"))
+                            Text(store.l10n.threadInfo.changeEmoji)
                                 .font(.googleSans(size: 12, weight: .medium))
                         }
                         .foregroundStyle(.secondary)
@@ -374,7 +374,7 @@ struct ThreadInfoView: View {
                     Button { onCustomizeNicknames(nil) } label: {
                         HStack(spacing: 10) {
                             SolarIcon(name: .penNewSquare, size: Self.rowIconSize)
-                            Text(store.l10n.text("Chỉnh sửa biệt danh", "Edit nicknames"))
+                            Text(store.l10n.threadInfo.editNicknames)
                                 .font(.googleSans(size: 12, weight: .medium))
                         }
                         .foregroundStyle(accent)
@@ -473,8 +473,8 @@ struct ThreadInfoView: View {
                     zaloToolRow(
                         icon: isHidden ? .eye : .eyeOff,
                         title: isHidden
-                            ? store.l10n.text("Hiện hội thoại", "Unhide chat")
-                            : store.l10n.text("Ẩn hội thoại trên máy", "Hide chat locally")
+                            ? store.l10n.threadInfo.unhideChat
+                            : store.l10n.threadInfo.hideChatLocally
                     ) {
                         let nextHidden = !zalo.hiddenZaloThreads.contains(where: { $0.id == threadID })
                         Task { await zalo.setThreadHidden(threadID, hidden: nextHidden) }
@@ -543,17 +543,17 @@ struct ThreadInfoView: View {
                             SolarIcon(name: .penNewSquare, size: Self.rowIconSize).foregroundStyle(accent).frame(width: 28,height: 36).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(store.activeProviderID == .zalo ? store.l10n.text("Sửa tên gợi nhớ","Edit contact alias") : store.l10n.text("Sửa biệt danh","Edit nickname"))
+                        .accessibilityLabel(store.activeProviderID == .zalo ? store.l10n.threadInfo.editContactAlias : store.l10n.threadInfo.editNickname)
                     }
                 }.modifier(InfoRow())
             }
 
             if store.threadParticipants.first?.partial == true {
-                Text(store.l10n.text("Chỉ hiển thị một phần danh sách.", "Only some members are available.")).font(.caption).foregroundStyle(.secondary)
+                Text(store.l10n.threadInfo.partialMembers).font(.caption).foregroundStyle(.secondary)
             }
             if store.activeProviderID == .zalo,
                store.zaloSession?.api != nil, store.selectedThreadID != nil {
-                zaloToolRow(icon: .link, title: store.l10n.text("Công cụ nhóm Zalo", "Zalo group tools")) {
+                zaloToolRow(icon: .link, title: store.l10n.threadInfo.zaloGroupTools) {
                     zaloSubpage = .groupTools
                 }
             }

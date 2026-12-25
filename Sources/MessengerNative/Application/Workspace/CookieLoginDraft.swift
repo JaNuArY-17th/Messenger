@@ -57,6 +57,30 @@ final class CookieLoginDraft {
         if cookies.isEmpty { status = .empty }
     }
 
+    func adopt(_ incoming: [String: String], for provider: MessagingProviderID) {
+        guard submission == nil else { return }
+        let cleaned = incoming.reduce(into: [String: String]()) { result, entry in
+            let key = entry.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = entry.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !key.isEmpty && !value.isEmpty {
+                result[key] = value
+            }
+        }
+        switch provider {
+        case .messenger:
+            cookies = cleaned.filter { AuthService.messengerCookieNames.contains($0.key) }
+            status = AuthService.validatedMessengerCookies(cookies) == nil ? .incomplete : .ready
+        case .instagram:
+            cookies = cleaned.filter { InstagramStore.cookieNames.contains($0.key) }
+            status = InstagramStore.validatedCookies(cookies) == nil ? .incomplete : .ready
+        case .zalo:
+            cookies.removeAll()
+            status = .wrongPlatform
+            return
+        }
+        if cookies.isEmpty { status = .empty }
+    }
+
     @discardableResult
     func submit(_ login: @escaping @MainActor ([String: String]) async throws -> Void) -> Task<Void, Never>? {
         guard canSubmit, submission == nil else { return nil }

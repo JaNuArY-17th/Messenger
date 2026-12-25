@@ -293,7 +293,7 @@ public final class AppFontManager {
 
     public func resolveCTFont(size: CGFloat, weight: Font.Weight = .regular) -> CTFont {
         guard let record = activeRecord else {
-            return CTFontCreateWithName(Self.googleSansFaceName(for: weight) as CFString, size, nil)
+            return Self.googleSansCTFont(size: size, weight: weight)
         }
         return Self.ctFontWithGoogleSansFallback(
             primaryPostScriptName: record.postScriptName(for: weight),
@@ -315,8 +315,7 @@ public final class AppFontManager {
         size: CGFloat,
         weight: Font.Weight = .regular
     ) -> CTFont {
-        let fallbackName = googleSansFaceName(for: weight)
-        let fallbackDescriptor = CTFontDescriptorCreateWithNameAndSize(fallbackName as CFString, size)
+        let fallbackDescriptor = googleSansDescriptor(size: size, weight: weight)
         let cascadeAttributes: [CFString: Any] = [
             kCTFontCascadeListAttribute: [fallbackDescriptor]
         ]
@@ -329,23 +328,59 @@ public final class AppFontManager {
         return CTFontCreateWithFontDescriptor(descriptorWithCascade, size, nil)
     }
 
-    public static func googleSansFaceName(for weight: Font.Weight) -> String {
+    /// Official Google Fonts variable PostScript name (`GoogleSans[GRAD,opsz,wght].ttf`).
+    public static let googleSansPostScriptName = "GoogleSans-Regular"
+
+    /// Default optical size axis override matching Google Fonts (`METADATA.pb`: opsz = 18).
+    private static let googleSansOpticalSize: Double = 18.0
+    private static let wghtAxisTag: NSNumber = NSNumber(value: 0x77676874) // 'wght'
+    private static let opszAxisTag: NSNumber = NSNumber(value: 0x6F70737A) // 'opsz'
+
+    public static func googleSansNumericWeight(for weight: Font.Weight) -> Double {
         switch weight {
-        case .medium, .semibold:
-            return "GoogleSansText-Medium"
+        case .medium:
+            return 500.0
+        case .semibold:
+            return 600.0
         case .bold, .heavy, .black:
-            return "GoogleSansText-Bold"
+            return 700.0
         default:
-            return "GoogleSansText-Regular"
+            return 400.0
         }
     }
 
-    public static func supportsVietnamese(postScriptName: String) -> Bool {
-        let ctFont = CTFontCreateWithName(postScriptName as CFString, 14, nil)
+    public static func googleSansDescriptor(size: CGFloat, weight: Font.Weight = .regular) -> CTFontDescriptor {
+        let variation: [NSNumber: NSNumber] = [
+            wghtAxisTag: NSNumber(value: googleSansNumericWeight(for: weight)),
+            opszAxisTag: NSNumber(value: googleSansOpticalSize)
+        ]
+        let attributes: [CFString: Any] = [
+            kCTFontNameAttribute: googleSansPostScriptName,
+            kCTFontSizeAttribute: size,
+            kCTFontVariationAttribute: variation
+        ]
+        return CTFontDescriptorCreateWithAttributes(attributes as CFDictionary)
+    }
+
+    public static func googleSansCTFont(size: CGFloat, weight: Font.Weight = .regular) -> CTFont {
+        CTFontCreateWithFontDescriptor(googleSansDescriptor(size: size, weight: weight), size, nil)
+    }
+
+    public static func googleSansFaceName(for weight: Font.Weight) -> String {
+        _ = weight
+        return googleSansPostScriptName
+    }
+
+    public static func supportsVietnamese(ctFont: CTFont) -> Bool {
         let utf16 = Array(vietnameseSampleCharacters.utf16)
         var glyphs = [CGGlyph](repeating: 0, count: utf16.count)
         let allMapped = CTFontGetGlyphsForCharacters(ctFont, utf16, &glyphs, utf16.count)
         return allMapped && glyphs.allSatisfy { $0 != 0 }
+    }
+
+    public static func supportsVietnamese(postScriptName: String) -> Bool {
+        let ctFont = CTFontCreateWithName(postScriptName as CFString, 14, nil)
+        return supportsVietnamese(ctFont: ctFont)
     }
 
     // MARK: - Helpers

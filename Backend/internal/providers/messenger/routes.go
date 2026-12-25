@@ -46,6 +46,7 @@ func registerRoutes(mux *http.ServeMux, state *messengerRuntime) {
 	registerOpenChatRoute(mux, state, db)
 	registerMediaDownloadRoute(mux, state, db)
 	registerMediaProxyRoute(mux, state)
+	registerMediaStorageRoutes(mux, db)
 	registerThreadHistoryRoute(mux, state, db)
 	registerThreadMuteRoute(mux, state, db)
 	registerTextSendRoute(mux, state, db)

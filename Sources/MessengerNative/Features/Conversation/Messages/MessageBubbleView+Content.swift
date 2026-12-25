@@ -20,8 +20,11 @@ extension MessageBubbleView {
                 if let attachment = reply.attachment, let size = reply.mediaSize(maxWidth: 112) {
                     ReplyMediaThumbnail(attachment: attachment, size: size)
                 } else {
-                    Text(replyPreviewText(reply.snippet))
-                        .font(.googleSans(size: 13, weight: .regular))
+                    MetaEmojiText.makeSwiftUIText(
+                        text: replyPreviewText(reply.snippet),
+                        font: .googleSans(size: 13, weight: .regular),
+                        pointSize: 13
+                    )
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -44,19 +47,19 @@ extension MessageBubbleView {
         }
         .buttonStyle(.plain)
         .disabled(reply.targetID?.isEmpty != false)
-        .accessibilityHint(l10n.text("Đi đến tin nhắn gốc", "Go to original message"))
+        .accessibilityHint(l10n.chat.goToOriginalMessage)
     }
 
     func replyPreviewText(_ snippet: String) -> String {
         switch snippet {
-        case "[Photo]": l10n.text("Ảnh", "Photo")
-        case "[Sticker]": l10n.text("Nhãn dán", "Sticker")
-        case "[Video]": l10n.text("Video", "Video")
+        case "[Photo]": l10n.chat.mediaPhoto
+        case "[Sticker]": l10n.chat.mediaSticker
+        case "[Video]": l10n.chat.mediaVideo
         case "[GIF]": "GIF"
-        case "[Audio]": l10n.text("Âm thanh", "Audio")
-        case "[File]": l10n.text("Tệp", "File")
-        case "[Message unsent]": l10n.text("Tin nhắn đã thu hồi", "Message unsent")
-        case "": l10n.text("Không có nội dung trích dẫn", "Quote unavailable")
+        case "[Audio]": l10n.chat.mediaAudio
+        case "[File]": l10n.chat.mediaFile
+        case "[Message unsent]": l10n.chat.mediaUnsent
+        case "": l10n.chat.quoteUnavailable
         default: snippet
         }
     }
@@ -196,8 +199,10 @@ extension MessageBubbleView {
             }
 
             ForEach(grouped.files) { file in
-                if file.kind == "video" && isZaloReactionStyle {
-                    ZaloInlineVideoView(attachment: file, maxWidth: min(280, maxBubbleWidth))
+                if file.kind == "video" {
+                    VideoPreviewBubble(attachment: file, maxWidth: min(280, maxBubbleWidth)) {
+                        onPreviewImage(file.url)
+                    }
                 } else if file.kind == "zalo_contact" {
                     ZaloContactCardView(attachment: file, onPreviewQR: { url in
                         onPreviewImage(url)
@@ -277,7 +282,8 @@ extension MessageBubbleView {
     }
 
     var textBubble: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        let resolvedLinkColor = message.isOutgoing ? (themeOutgoingText ?? .white) : (themeIncomingText ?? accentColor)
+        return VStack(alignment: .leading, spacing: 3) {
             MetaEmojiText.makeSwiftUIText(
                 text: message.text,
                 font: .googleSans(size: fontSize, weight: .regular),
@@ -286,10 +292,12 @@ extension MessageBubbleView {
                 isOutgoing: message.isOutgoing,
                 includeLinks: true,
                 mentionLinkScheme: capabilities.contains(.outboxResolution) ? "zalo-mention" : nil,
-                searchQuery: zaloSearchQuery
+                searchQuery: zaloSearchQuery,
+                linkColor: resolvedLinkColor
             )
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
+                .tint(resolvedLinkColor)
                 .foregroundStyle(message.isOutgoing ? (themeOutgoingText ?? .white) : (themeIncomingText ?? .primary))
             if isZaloReactionStyle && (groupPosition == .single || groupPosition == .bottom) {
                 let shortTime = FastTextMessageCellView.shortTimeText(for: message)
@@ -304,7 +312,7 @@ extension MessageBubbleView {
             .padding(.horizontal, isCompact ? 12 : 14)
             .padding(.vertical, isCompact ? 7 : 9)
             .onGeometryChange(for: CGFloat.self) { geometry in
-                message.replyTo != nil && message.attachments.isEmpty ? geometry.size.height / 2 : 0
+                message.replyTo != nil && message.attachments.isEmpty ? min(geometry.size.height / 2, 18) : 0
             } action: { height in
                 replyOverlap = height
             }

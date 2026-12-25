@@ -75,7 +75,7 @@ enum ThreadPageMerger {
             : []
         let oldByID = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let unreadNotificationCandidates = updated.filter { thread in
-            guard thread.isUnread, !thread.isMuted else { return false }
+            guard thread.isUnread, !thread.isMuted, !thread.lastMessageOutgoing else { return false }
             guard let old = oldByID[thread.id] else { return true }
             return !old.isUnread || old.snippet != thread.snippet
         }

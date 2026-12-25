@@ -23,7 +23,7 @@ extension MessengerStore {
                         _ = try await api.loadOlderMessages(threadID: threadID, beforeMessageID: nil)
                         guard try await api.markThreadRead(threadID: threadID) else {
                             throw NSError(domain: "Messenger", code: 1, userInfo: [
-                                NSLocalizedDescriptionKey: self.l10n.text("Chưa có tin nhắn để đánh dấu đã đọc.", "No messages are available to mark as read.")
+                                NSLocalizedDescriptionKey: self.l10n.errors.noMessagesToMarkRead
                             ])
                         }
                     }

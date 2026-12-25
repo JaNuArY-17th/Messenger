@@ -1,16 +1,24 @@
 import AppKit
 import Foundation
+import Observation
+import OSLog
 @preconcurrency import UserNotifications
 
 @MainActor
+@Observable
 public final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     public static let shared = NotificationManager()
 
-    private let isBundledApp: Bool
-    private var permissionRequested = false
+    private static nonisolated let logger = Logger(subsystem: "com.local.messengernative", category: "Notifications")
+
+    public let isBundledApp: Bool
+    public private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
+    private var isRequestingAuthorization = false
     public var isEnabled: Bool = true {
         didSet { if !isEnabled { removeZaloReminders() } }
     }
+    public var language: AppLanguage = .system
+    private var l10n: L10n { L10n(language: language) }
     var disabledProviders: Set<MessagingProviderID> = [] {
         didSet { if disabledProviders.contains(.zalo) { removeZaloReminders() } }
     }
@@ -26,13 +34,138 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
         super.init()
         if isBundledApp {
             UNUserNotificationCenter.current().delegate = self
+            Task { await self.refreshAuthorizationStatus() }
+        } else {
+            Self.logger.warning("Running outside an .app bundle; UNUserNotificationCenter is disabled.")
         }
     }
 
-    public func requestAuthorizationIfNeeded() {
-        guard isBundledApp, !permissionRequested else { return }
-        permissionRequested = true
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    struct NotificationDisplayContent: Equatable, Sendable {
+        let title: String
+        let subtitle: String
+        let body: String
+    }
+
+    static func shouldDeliverMessageNotification(isAppActive: Bool, isSelectedThread: Bool) -> Bool {
+        !(isAppActive && isSelectedThread)
+    }
+
+    static func resolveMessageContent(
+        threadTitle: String,
+        senderName: String?,
+        isGroup: Bool,
+        body: String,
+        fallbackBody: String,
+        accountSuffix: String? = nil,
+        formatGroupSubtitle: (String) -> String = { "To \($0)" }
+    ) -> NotificationDisplayContent {
+        let trimmedBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSender = senderName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedTitle = threadTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if isGroup, !trimmedSender.isEmpty, trimmedSender != trimmedTitle {
+            let groupLabel = formatGroupSubtitle(trimmedTitle)
+            let subtitle = accountSuffix.map { "\(groupLabel) · \($0)" } ?? groupLabel
+            let cleanedBody: String
+            if trimmedBody.hasPrefix("\(trimmedSender): ") {
+                cleanedBody = String(trimmedBody.dropFirst(trimmedSender.count + 2))
+            } else {
+                cleanedBody = trimmedBody
+            }
+            return NotificationDisplayContent(
+                title: trimmedSender,
+                subtitle: subtitle,
+                body: cleanedBody.isEmpty ? fallbackBody : cleanedBody
+            )
+        }
+
+        let title = accountSuffix.map { "\(trimmedTitle) · \($0)" } ?? trimmedTitle
+        return NotificationDisplayContent(
+            title: title,
+            subtitle: "",
+            body: trimmedBody.isEmpty ? fallbackBody : trimmedBody
+        )
+    }
+
+    @discardableResult
+    public func refreshAuthorizationStatus() async -> UNAuthorizationStatus {
+        guard isBundledApp else { return .denied }
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        authorizationStatus = settings.authorizationStatus
+        return settings.authorizationStatus
+    }
+
+    public func requestAuthorizationIfNeeded(force: Bool = false) {
+        guard isBundledApp, !isRequestingAuthorization else { return }
+        isRequestingAuthorization = true
+        Task { [weak self] in
+            defer { self?.isRequestingAuthorization = false }
+            guard let self else { return }
+            let currentStatus = await self.refreshAuthorizationStatus()
+            guard force || currentStatus == .notDetermined else { return }
+            do {
+                let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+                let updated = await self.refreshAuthorizationStatus()
+                Self.logger.info("Notification authorization result: granted=\(granted, privacy: .public), status=\(updated.rawValue, privacy: .public)")
+            } catch {
+                Self.logger.error("Failed to request notification authorization: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    @discardableResult
+    public func requestAuthorizationFromUser() async -> UNAuthorizationStatus {
+        guard isBundledApp else { return .denied }
+        guard !isRequestingAuthorization else { return authorizationStatus }
+        isRequestingAuthorization = true
+        defer { isRequestingAuthorization = false }
+        do {
+            let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+            let updated = await refreshAuthorizationStatus()
+            Self.logger.info("User-triggered notification authorization: granted=\(granted, privacy: .public), status=\(updated.rawValue, privacy: .public)")
+            return updated
+        } catch {
+            Self.logger.error("User-triggered notification authorization failed: \(error.localizedDescription, privacy: .public)")
+            return await refreshAuthorizationStatus()
+        }
+    }
+
+    public func openSystemNotificationSettings() {
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.local.messengernative"
+        let candidates = [
+            "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(bundleID)",
+            "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
+            "x-apple.systempreferences:com.apple.preference.notifications"
+        ]
+        for raw in candidates {
+            if let url = URL(string: raw), NSWorkspace.shared.open(url) {
+                return
+            }
+        }
+    }
+
+    public func sendTestNotification() async throws {
+        guard isBundledApp else {
+            throw NSError(domain: "NotificationManager", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: l10n.notifications.errorRequiresBundle
+            ])
+        }
+        let status = await refreshAuthorizationStatus()
+        if status == .notDetermined {
+            _ = await requestAuthorizationFromUser()
+        }
+        let finalStatus = await refreshAuthorizationStatus()
+        guard finalStatus == .authorized || finalStatus == .provisional else {
+            throw NSError(domain: "NotificationManager", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: l10n.notifications.errorPermissionDenied
+            ])
+        }
+        let content = UNMutableNotificationContent()
+        content.title = "Messenger"
+        content.body = l10n.notifications.testBody
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: "test_\(UUID().uuidString)", content: content, trigger: nil)
+        try await UNUserNotificationCenter.current().add(request)
     }
 
     public static func badgeLabel(for unreadCount: Int) -> String? {
@@ -46,7 +179,19 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
         dockTile.display()
         if isBundledApp {
             Task {
-                try? await UNUserNotificationCenter.current().setBadgeCount(clamped)
+                do {
+                    try await UNUserNotificationCenter.current().setBadgeCount(clamped)
+                } catch {
+                    Self.logger.debug("Failed to update UNUserNotificationCenter badge count: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+        }
+    }
+
+    private func enqueue(_ request: UNNotificationRequest) {
+        UNUserNotificationCenter.current().add(request) { error in
+            if let error {
+                Self.logger.error("Failed to deliver notification \(request.identifier, privacy: .public): \(error.localizedDescription, privacy: .public)")
             }
         }
     }
@@ -54,22 +199,39 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
     func notifyIncomingCall(account: MessagingAccountID) {
         guard isBundledApp, isEnabled(for: account.provider) else { return }
         let content = UNMutableNotificationContent()
-        content.title = "Incoming \(account.provider.title) call"
-        content.body = "Open the call window to answer."
+        content.title = l10n.notifications.incomingCallTitle(account.provider.title)
+        content.body = l10n.notifications.incomingCallBody
         content.sound = .default
         content.userInfo = ["callProvider": account.provider.rawValue, "callAccount": account.value]
         let request = UNNotificationRequest(identifier: "call_\(account.provider.rawValue)_\(UUID().uuidString)",
                                             content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+        enqueue(request)
     }
 
-    public func notifyIncomingMessage(threadTitle: String, body: String, threadId: String, accountID: String? = nil) {
+    public func notifyIncomingMessage(
+        threadTitle: String,
+        body: String,
+        threadId: String,
+        accountID: String? = nil,
+        isSelectedThread: Bool = false,
+        senderName: String? = nil,
+        isGroup: Bool = false
+    ) {
         guard isBundledApp, isEnabled(for: .messenger) else { return }
-        guard !NSApp.isActive else { return }
+        guard Self.shouldDeliverMessageNotification(isAppActive: NSApp.isActive, isSelectedThread: isSelectedThread) else { return }
 
+        let resolved = Self.resolveMessageContent(
+            threadTitle: threadTitle,
+            senderName: senderName,
+            isGroup: isGroup,
+            body: body,
+            fallbackBody: l10n.notifications.sentAttachment,
+            formatGroupSubtitle: { l10n.notifications.toGroup($0) }
+        )
         let content = UNMutableNotificationContent()
-        content.title = threadTitle
-        content.body = body.isEmpty ? "Sent an attachment" : body
+        content.title = resolved.title
+        content.subtitle = resolved.subtitle
+        content.body = resolved.body
         content.sound = .default
         content.threadIdentifier = threadId
         var info = ["threadId": threadId]
@@ -77,23 +239,68 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
         content.userInfo = info
 
         let request = UNNotificationRequest(
-            identifier: "msg_\(threadId)_\(Int(Date().timeIntervalSince1970))",
+            identifier: "msg_\(threadId)_\(UUID().uuidString)",
             content: content,
             trigger: nil
         )
-        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+        enqueue(request)
     }
 
-    func notifyZaloMessage(_ thread: Conversation, account: String, accountName: String) {
-        guard isBundledApp, isEnabled(for: .zalo), !NSApp.isActive else { return }
+    func notifyZaloMessage(
+        _ thread: Conversation,
+        account: String,
+        accountName: String,
+        isSelectedThread: Bool = false,
+        isGroup: Bool = false
+    ) {
+        guard isBundledApp, isEnabled(for: .zalo) else { return }
+        guard Self.shouldDeliverMessageNotification(isAppActive: NSApp.isActive, isSelectedThread: isSelectedThread) else { return }
+        let resolved = Self.resolveMessageContent(
+            threadTitle: thread.title,
+            senderName: thread.lastSenderName,
+            isGroup: isGroup,
+            body: thread.snippet,
+            fallbackBody: l10n.notifications.newZaloMessage,
+            accountSuffix: accountName,
+            formatGroupSubtitle: { l10n.notifications.toGroup($0) }
+        )
         let content = UNMutableNotificationContent()
-        content.title = "\(thread.title) · \(accountName)"
-        content.body = thread.snippet.isEmpty ? "Tin nhắn Zalo mới" : thread.snippet
+        content.title = resolved.title
+        content.subtitle = resolved.subtitle
+        content.body = resolved.body
         content.sound = .default
         content.threadIdentifier = "zalo:\(account):\(thread.id)"
         content.userInfo = ["provider": MessagingProviderID.zalo.rawValue, "threadId": thread.id, "accountID": account]
         let request = UNNotificationRequest(identifier: "zalo_msg_\(UUID().uuidString)", content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+        enqueue(request)
+    }
+
+    func notifyInstagramMessage(
+        _ thread: Conversation,
+        account: String,
+        isSelectedThread: Bool = false,
+        isGroup: Bool = false
+    ) {
+        guard isBundledApp, isEnabled(for: .instagram) else { return }
+        guard Self.shouldDeliverMessageNotification(isAppActive: NSApp.isActive, isSelectedThread: isSelectedThread) else { return }
+        let resolved = Self.resolveMessageContent(
+            threadTitle: thread.title,
+            senderName: thread.lastSenderName,
+            isGroup: isGroup,
+            body: thread.snippet,
+            fallbackBody: l10n.notifications.newInstagramMessage,
+            accountSuffix: "Instagram",
+            formatGroupSubtitle: { l10n.notifications.toGroup($0) }
+        )
+        let content = UNMutableNotificationContent()
+        content.title = resolved.title
+        content.subtitle = resolved.subtitle
+        content.body = resolved.body
+        content.sound = .default
+        content.threadIdentifier = "instagram:\(account):\(thread.id)"
+        content.userInfo = ["provider": MessagingProviderID.instagram.rawValue, "threadId": thread.id, "accountID": account]
+        let request = UNNotificationRequest(identifier: "ig_msg_\(UUID().uuidString)", content: content, trigger: nil)
+        enqueue(request)
     }
 
     func scheduleZaloReminder(_ reminder: ZaloLocalReminder, account: String) async throws -> Bool {
@@ -106,7 +313,7 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
         let settings = await center.notificationSettings()
         guard isEnabled(for: .zalo), settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return false }
         let content = UNMutableNotificationContent()
-        content.title = "Nhắc hẹn Zalo"
+        content.title = l10n.notifications.zaloReminderTitle
         content.body = reminder.title
         content.sound = .default
         content.userInfo = ["provider": MessagingProviderID.zalo.rawValue, "threadId": reminder.threadID, "accountID": account]

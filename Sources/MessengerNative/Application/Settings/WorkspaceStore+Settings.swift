@@ -6,6 +6,16 @@ extension WorkspaceStore {
         get { settingsService.accentTheme }
         set { settingsService.accentTheme = newValue }
     }
+    var lastCustomAccentHex: String {
+        get { settingsService.lastCustomAccentHex }
+        set { settingsService.lastCustomAccentHex = newValue }
+    }
+    var recentAccentColors: [String] {
+        settingsService.recentAccentColors
+    }
+    func recordRecentAccentColor(_ hex: String) {
+        settingsService.recordRecentAccentColor(hex)
+    }
     var appLanguage: AppLanguage {
         get { settingsService.appLanguage }
         set { settingsService.appLanguage = newValue }

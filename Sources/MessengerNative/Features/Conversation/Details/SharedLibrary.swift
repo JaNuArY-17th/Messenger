@@ -70,7 +70,7 @@ struct SharedLibrary: View {
         VStack(spacing: 10) {
             HStack {
                 Button(action: back) { Image(systemName: "chevron.left").frame(width: 30, height: 34) }
-                    .accessibilityLabel(t("Quay lại", "Back"))
+                    .accessibilityLabel(store.l10n.common.back)
                 Text(store.l10n.mediaSection).font(.googleSans(size: 15, weight: .semibold))
                 Spacer()
             }
@@ -94,7 +94,7 @@ struct SharedLibrary: View {
                             filter = filter == kind ? nil : kind
                             positions[.media] = nil
                         } label: {
-                            Text(kind == "image" ? t("Ảnh", "Photos") : "Video")
+                            Text(kind == "image" ? store.l10n.chat.mediaPhoto : store.l10n.chat.mediaVideo)
                                 .padding(.horizontal, 12).frame(height: 31)
                                 .background(
                                     filter == kind ? accent.opacity(0.28) : Color.primary.opacity(0.12),

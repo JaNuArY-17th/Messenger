@@ -71,7 +71,7 @@ struct ConnectPlatformModal: View {
                             }
                             .buttonStyle(.plain)
                             .keyboardShortcut(.cancelAction)
-                            .accessibilityLabel(store.l10n.text("Đóng", "Close"))
+                            .accessibilityLabel(store.l10n.common.close)
                         }
                     }
                     .padding(.horizontal, 16)
@@ -83,7 +83,9 @@ struct ConnectPlatformModal: View {
                 }
                 .frame(width: max(0, min(760, geometry.size.width - 40)),
                        height: max(0, min(720, geometry.size.height - 40)))
-                .background(Color(nsColor: .windowBackgroundColor))
+                .background {
+                    LiquidGlassBackground()
+                }
                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 20, style: .continuous)

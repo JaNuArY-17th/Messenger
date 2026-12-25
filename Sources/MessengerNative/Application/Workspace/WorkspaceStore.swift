@@ -194,7 +194,7 @@ final class WorkspaceStore {
         guard adapter.accountID != nil else { return nil }
         return adapter.session.unreadBadgeCount
     }
-    var allInboxTitle: String { l10n.text("Tất cả hộp thư", "All inbox") }
+    var allInboxTitle: String { l10n.common.allInbox }
     var activeProviderTitle: String { activeProviderID.title }
     var capabilities: MessagingCapabilities { activeProvider.capabilities }
     func capabilities(for id: MessagingProviderID) -> MessagingCapabilities { providers[id]?.capabilities ?? [] }
@@ -417,7 +417,7 @@ final class WorkspaceStore {
             guard let zalo = provider as? ZaloAdapter,
                   let accountID = accountID ?? (zalo.connectedStores.count == 1 ? zalo.connectedStores.first?.account : nil),
                   zalo.selectAccount(accountID), zalo.accountID?.value == accountID else {
-                externalConversationError = l10n.text("Tài khoản Zalo này cần đăng nhập lại để mở hội thoại.", "Sign in to this Zalo account again to open the conversation.")
+                externalConversationError = l10n.auth.zaloReloginToOpen
                 return
             }
             if !unifiedZaloAccountIDs.isEmpty, !unifiedZaloAccountIDs.contains(accountID) { unifiedZaloAccountIDs = [] }

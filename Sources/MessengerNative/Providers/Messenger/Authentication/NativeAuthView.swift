@@ -44,7 +44,7 @@ struct NativeAuthView: View {
                     if let error = prompt.errorMessage {
                         errorBanner(error)
                     }
-                    Button(store.l10n.text("Thử kết nối lại", "Retry connection")) {
+                    Button(store.l10n.auth.retryConnection) {
                         Task { await store.startSession() }
                     }
                     .buttonStyle(ConnectButtonStyle(tint: MessagingProviderID.messenger.inboxThemeColor))
@@ -53,8 +53,8 @@ struct NativeAuthView: View {
                 .padding(24)
             case "loading":
                 loadingView(
-                    title: prompt.title.isEmpty ? "Connecting to Messenger" : prompt.title,
-                    message: prompt.message.isEmpty ? "Preparing your encrypted conversations…" : prompt.message
+                    title: prompt.title.isEmpty ? store.l10n.auth.connectingToMessenger : prompt.title,
+                    message: prompt.message.isEmpty ? store.l10n.auth.preparingEncryptedChats : prompt.message
                 )
             default:
                 CookieLoginForm(provider: .messenger, tint: MessagingProviderID.messenger.inboxThemeColor,

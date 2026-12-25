@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+import UserNotifications
 
 struct SettingsView: View {
     @Bindable var store: WorkspaceStore
@@ -14,8 +15,17 @@ struct SettingsView: View {
     @State private var selectedSection: SettingsSection = .general
     @State private var fontImportError: String?
     @State private var settingsProvider: MessagingProviderID?
+    @State private var notificationTestStatus: String?
+    @State private var showCustomAccentPicker = false
+    @State private var videoCacheStats = VideoCacheStats(bytes: 0, count: 0)
+    @State private var dbVideoBlobStats: BackendAPIClient.MediaStorageStats?
+    @State private var isClearingStorage = false
+    @State private var storageStatusMessage: String?
+    @AppStorage(VideoDiskCacheSettings.maxBytesKey) private var videoCacheMaxBytes = VideoDiskCacheSettings.defaultMaxBytesInt
+    @AppStorage(VideoDiskCacheSettings.maxAgeDaysKey) private var videoCacheMaxAgeDays = VideoDiskCacheSettings.defaultMaxAgeDays
     private let fontManager = AppFontManager.shared
     private let loginItemManager = LoginItemManager.shared
+    private let notificationManager = NotificationManager.shared
 
     private var accent: Color { store.accentTheme.color }
 
@@ -59,7 +69,7 @@ struct SettingsView: View {
 
     private var sidebarColumn: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(store.l10n.settings)
+            Text(store.l10n.common.settings)
                 .font(.googleSans(size: 19, weight: .bold))
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
@@ -146,6 +156,142 @@ struct SettingsView: View {
             .onAppear {
                 loginItemManager.refresh()
             }
+
+            videoStorageCard
+                .task {
+                    await refreshStorageStats()
+                }
+        }
+    }
+
+    private var videoStorageCard: some View {
+        settingsCard(title: store.l10n.text("Bộ nhớ & Video Cache", "Storage & Video Cache")) {
+            settingsRow(
+                title: store.l10n.text("Cache video tạm", "Temporary video cache"),
+                subtitle: store.l10n.text(
+                    "\(ByteCountFormatter.string(fromByteCount: videoCacheStats.bytes, countStyle: .file)) · \(videoCacheStats.count) video",
+                    "\(ByteCountFormatter.string(fromByteCount: videoCacheStats.bytes, countStyle: .file)) · \(videoCacheStats.count) videos"
+                )
+            ) {
+                actionPill(store.l10n.text("Xóa cache", "Clear cache"), emphasized: videoCacheStats.count > 0) {
+                    Task {
+                        isClearingStorage = true
+                        await VideoDiskCache.shared.clearAll()
+                        storageStatusMessage = store.l10n.text("Đã xóa cache video.", "Video cache cleared.")
+                        await refreshStorageStats()
+                        isClearingStorage = false
+                    }
+                }
+                .disabled(isClearingStorage || videoCacheStats.count == 0)
+            }
+
+            rowDivider
+
+            settingsRow(
+                title: store.l10n.text("Giới hạn dung lượng cache", "Cache size limit")
+            ) {
+                let options = VideoDiskCacheSettings.allowedMaxBytesOptions.map(IdentifiableInt.init)
+                segmentedPills(
+                    items: options,
+                    selection: Binding(
+                        get: {
+                            IdentifiableInt(value: VideoDiskCacheSettings.allowedMaxBytesOptions.contains(videoCacheMaxBytes)
+                                ? videoCacheMaxBytes : VideoDiskCacheSettings.defaultMaxBytesInt)
+                        },
+                        set: { newValue in
+                            videoCacheMaxBytes = newValue.value
+                            Task {
+                                await VideoDiskCache.shared.pruneIfNeeded()
+                                await refreshStorageStats()
+                            }
+                        }
+                    ),
+                    label: { ByteCountFormatter.string(fromByteCount: Int64($0.value), countStyle: .binary) }
+                )
+            }
+
+            rowDivider
+
+            settingsRow(
+                title: store.l10n.text("Tự động xóa sau", "Auto-expire after")
+            ) {
+                let options = VideoDiskCacheSettings.allowedMaxAgeDaysOptions.map(IdentifiableInt.init)
+                segmentedPills(
+                    items: options,
+                    selection: Binding(
+                        get: {
+                            IdentifiableInt(value: VideoDiskCacheSettings.allowedMaxAgeDaysOptions.contains(videoCacheMaxAgeDays)
+                                ? videoCacheMaxAgeDays : VideoDiskCacheSettings.defaultMaxAgeDays)
+                        },
+                        set: { newValue in
+                            videoCacheMaxAgeDays = newValue.value
+                            Task {
+                                await VideoDiskCache.shared.pruneIfNeeded()
+                                await refreshStorageStats()
+                            }
+                        }
+                    ),
+                    label: { store.l10n.text("\($0.value) ngày", "\($0.value)d") }
+                )
+            }
+
+            if let dbStats = dbVideoBlobStats, dbStats.dbVideoBlobCount > 0 {
+                rowDivider
+                settingsRow(
+                    title: store.l10n.text("Video cũ trong DB Messenger", "Legacy videos in Messenger DB"),
+                    subtitle: store.l10n.text(
+                        "\(ByteCountFormatter.string(fromByteCount: dbStats.dbVideoBlobBytes, countStyle: .file)) · \(dbStats.dbVideoBlobCount) video có thể dọn an toàn (vẫn tải lại được)",
+                        "\(ByteCountFormatter.string(fromByteCount: dbStats.dbVideoBlobBytes, countStyle: .file)) · \(dbStats.dbVideoBlobCount) videos safe to clear (re-downloadable)"
+                    )
+                ) {
+                    actionPill(store.l10n.text("Dọn DB", "Clear DB"), emphasized: true) {
+                        Task {
+                            await clearLegacyDBVideoBlobs()
+                        }
+                    }
+                    .disabled(isClearingStorage)
+                }
+            }
+
+            if let storageStatusMessage {
+                rowDivider
+                Text(storageStatusMessage)
+                    .font(.googleSans(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+            }
+        }
+    }
+
+    private func refreshStorageStats() async {
+        videoCacheStats = await VideoDiskCache.shared.totalSize()
+        if let socketPath = BackendProcess.shared.socketPath {
+            dbVideoBlobStats = try? await BackendAPIClient(
+                socketPath: socketPath,
+                accountID: BackendProcess.shared.activeAccountID
+            ).mediaStorageStats()
+        }
+    }
+
+    private func clearLegacyDBVideoBlobs() async {
+        guard let socketPath = BackendProcess.shared.socketPath else { return }
+        isClearingStorage = true
+        defer { isClearingStorage = false }
+        do {
+            let result = try await BackendAPIClient(
+                socketPath: socketPath,
+                accountID: BackendProcess.shared.activeAccountID
+            ).clearMediaVideoBlobs()
+            let freed = ByteCountFormatter.string(fromByteCount: result.freedBytes, countStyle: .file)
+            storageStatusMessage = store.l10n.text(
+                "Đã dọn \(result.clearedCount) video (\(freed)) khỏi DB.",
+                "Cleared \(result.clearedCount) videos (\(freed)) from DB."
+            )
+            await refreshStorageStats()
+        } catch {
+            storageStatusMessage = error.localizedDescription
         }
     }
 
@@ -203,7 +349,7 @@ struct SettingsView: View {
             settingsCard(title: "Chat Appearance") {
                 settingsRow(title: "Accent Theme") {
                     HStack(spacing: 8) {
-                        ForEach(AccentTheme.allCases) { theme in
+                        ForEach(AccentTheme.presets) { theme in
                             let selected = store.accentTheme == theme
                             Button {
                                 store.accentTheme = theme
@@ -221,9 +367,11 @@ struct SettingsView: View {
                                     .shadow(color: selected ? theme.color.opacity(0.45) : .clear, radius: 5)
                             }
                             .buttonStyle(.plain)
-                            .help(theme.rawValue)
-                            .accessibilityLabel(theme.rawValue)
+                            .help(theme.displayName)
+                            .accessibilityLabel(theme.displayName)
                         }
+
+                        customAccentCircleButton
                     }
                 }
 
@@ -274,6 +422,50 @@ struct SettingsView: View {
                     }
                 }
             }
+        }
+    }
+
+    private var customAccentCircleButton: some View {
+        let isSelected = store.accentTheme.isCustom
+        let rainbowGradient = AngularGradient(
+            gradient: Gradient(colors: [
+                Color(red: 1.0, green: 0.23, blue: 0.19),
+                Color(red: 1.0, green: 0.80, blue: 0.00),
+                Color(red: 0.20, green: 0.78, blue: 0.35),
+                Color(red: 0.00, green: 0.78, blue: 0.75),
+                Color(red: 0.00, green: 0.48, blue: 1.00),
+                Color(red: 0.69, green: 0.32, blue: 0.87),
+                Color(red: 1.0, green: 0.23, blue: 0.19)
+            ]),
+            center: .center
+        )
+
+        return Button {
+            if !store.accentTheme.isCustom {
+                store.accentTheme = .custom(hex: store.lastCustomAccentHex)
+            }
+            showCustomAccentPicker = true
+        } label: {
+            Circle()
+                .fill(rainbowGradient)
+                .frame(width: 20, height: 20)
+                .overlay {
+                    if isSelected {
+                        Circle()
+                            .strokeBorder(Color.white, lineWidth: 1.8)
+                            .padding(2.5)
+                        Circle()
+                            .fill(accent)
+                            .frame(width: 8, height: 8)
+                    }
+                }
+                .shadow(color: isSelected ? accent.opacity(0.45) : .clear, radius: 5)
+        }
+        .buttonStyle(.plain)
+        .help(store.accentTheme.isCustom ? store.accentTheme.displayName : "Custom Color")
+        .accessibilityLabel("Custom Accent Color")
+        .popover(isPresented: $showCustomAccentPicker, arrowEdge: .bottom) {
+            AccentColorPickerPopover(store: store)
         }
     }
 
@@ -356,8 +548,22 @@ struct SettingsView: View {
         return store.connectedProviders.first ?? store.activeProviderID
     }
 
+    private var notificationPermissionSubtitle: String {
+        switch notificationManager.authorizationStatus {
+        case .authorized, .provisional:
+            return store.l10n.notificationPermissionGranted
+        case .notDetermined:
+            return store.l10n.notificationPermissionNotDetermined
+        case .denied:
+            return store.l10n.notificationPermissionDenied
+        @unknown default:
+            return store.l10n.notificationPermissionNotDetermined
+        }
+    }
+
     private var notificationContent: some View {
         let providers = store.connectedProviders.isEmpty ? store.availableProviders : store.connectedProviders
+        let status = notificationManager.authorizationStatus
         return VStack(alignment: .leading, spacing: 18) {
             settingsCard(title: store.l10n.notificationsSection) {
                 settingsRow(title: store.l10n.enableNotificationsLabel, subtitle: store.l10n.notificationsHint) {
@@ -366,6 +572,45 @@ struct SettingsView: View {
                         .toggleStyle(.switch)
                         .tint(accent)
                 }
+                rowDivider
+                settingsRow(title: store.l10n.notificationPermissionStatusLabel, subtitle: notificationTestStatus ?? notificationPermissionSubtitle) {
+                    HStack(spacing: 8) {
+                        if status == .authorized || status == .provisional {
+                            Button(store.l10n.sendTestNotificationButton) {
+                                Task {
+                                    do {
+                                        try await notificationManager.sendTestNotification()
+                                        notificationTestStatus = store.l10n.testNotificationSent
+                                    } catch {
+                                        notificationTestStatus = error.localizedDescription
+                                    }
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                        } else if status == .notDetermined {
+                            Button(store.l10n.requestNotificationPermissionButton) {
+                                Task {
+                                    let updated = await notificationManager.requestAuthorizationFromUser()
+                                    if updated == .denied {
+                                        notificationTestStatus = store.l10n.notificationPermissionDenied
+                                    } else {
+                                        notificationTestStatus = nil
+                                    }
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(accent)
+                        } else {
+                            Button(store.l10n.openSystemNotificationSettingsButton) {
+                                notificationManager.openSystemNotificationSettings()
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+            }
+            .task {
+                await notificationManager.refreshAuthorizationStatus()
             }
 
             settingsCard(title: store.l10n.perPlatformNotificationsSection) {
@@ -444,13 +689,7 @@ struct SettingsView: View {
 
             fontOptionRow(
                 title: store.l10n.defaultFontName,
-                previewFont: Font(
-                    CTFontCreateWithName(
-                        AppFontManager.googleSansFaceName(for: .medium) as CFString,
-                        13,
-                        nil
-                    )
-                ),
+                previewFont: Font(AppFontManager.googleSansCTFont(size: 13, weight: .medium)),
                 isSelected: fontManager.activeFontID == AppFontManager.defaultFontID,
                 badgeText: store.l10n.vietnameseSupportedBadge,
                 badgeColor: .green,
@@ -610,4 +849,9 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         case .platform: .layersMinimalistic
         }
     }
+}
+
+private struct IdentifiableInt: Hashable, Identifiable {
+    let value: Int
+    var id: Int { value }
 }

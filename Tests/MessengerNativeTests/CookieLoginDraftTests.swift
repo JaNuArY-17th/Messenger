@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import MessengerNative
 
@@ -109,5 +110,63 @@ struct CookieLoginDraftTests {
             #expect(cookies == ["sessionid": "sess", "csrftoken": "csrf", "ds_user_id": "42", "mid": "mid-val", "ig_did": "did-val"])
         })
         await igTask.value
+    }
+
+    @Test func adoptSetsCookiesAndStatusForBothProviders() async throws {
+        let draft = CookieLoginDraft()
+
+        // Messenger: missing required datr -> .incomplete
+        draft.adopt(["c_user": "123", "xs": "token"], for: .messenger)
+        #expect(draft.status == .incomplete)
+        #expect(!draft.canSubmit)
+
+        // Messenger: complete + extra ignored key -> .ready & auto-submit carries only allowed cookies
+        draft.adopt(["c_user": "123", "xs": "token", "datr": "device", "sb": "browser", "extra": "ignore"], for: .messenger)
+        #expect(draft.status == .ready)
+        #expect(draft.canSubmit)
+        var submittedMessenger: [String: String]?
+        let msgTask = try #require(draft.submit { cookies in
+            submittedMessenger = cookies
+        })
+        await msgTask.value
+        #expect(submittedMessenger == ["c_user": "123", "xs": "token", "datr": "device", "sb": "browser"])
+        #expect(draft.status == .empty)
+
+        // Instagram: missing ds_user_id -> .incomplete
+        draft.adopt(["sessionid": "sess", "csrftoken": "csrf"], for: .instagram)
+        #expect(draft.status == .incomplete)
+        #expect(!draft.canSubmit)
+
+        // Instagram: complete -> .ready & auto-submit
+        draft.adopt(["sessionid": "sess", "csrftoken": "csrf", "ds_user_id": "42", "mid": "mid-val", "other": "drop"], for: .instagram)
+        #expect(draft.status == .ready)
+        var submittedIG: [String: String]?
+        let igTask = try #require(draft.submit { cookies in
+            submittedIG = cookies
+        })
+        await igTask.value
+        #expect(submittedIG == ["sessionid": "sess", "csrftoken": "csrf", "ds_user_id": "42", "mid": "mid-val"])
+
+        // Empty dict -> .empty, unsupported provider -> .wrongPlatform
+        draft.adopt([:], for: .messenger)
+        #expect(draft.status == .empty)
+        draft.adopt(["c_user": "123", "xs": "token", "datr": "device"], for: .zalo)
+        #expect(draft.status == .wrongPlatform)
+    }
+
+    @Test func defaultBrowserImportServiceBuildsArgsAndValidatesJSON() {
+        let args = DefaultBrowserCookieImportService.buildHelperArguments(
+            site: "messenger",
+            browserAppURL: URL(fileURLWithPath: "/Applications/Microsoft Edge.app")
+        )
+        #expect(args == ["cookie-import", "--from-default-browser", "--site", "messenger", "--browser-app", "/Applications/Microsoft Edge.app"])
+
+        let msgJSON = #"[{"name":"c_user","value":"123"},{"name":"xs","value":"token"},{"name":"datr","value":"device"}]"#
+        #expect(DefaultBrowserCookieImportService.validateCookies(from: msgJSON, for: .messenger) == ["c_user": "123", "xs": "token", "datr": "device"])
+        #expect(DefaultBrowserCookieImportService.validateCookies(from: msgJSON, for: .instagram) == nil)
+
+        let igJSON = #"[{"name":"sessionid","value":"s"},{"name":"csrftoken","value":"c"},{"name":"ds_user_id","value":"42"}]"#
+        #expect(DefaultBrowserCookieImportService.validateCookies(from: igJSON, for: .instagram) == ["sessionid": "s", "csrftoken": "c", "ds_user_id": "42"])
+        #expect(DefaultBrowserCookieImportService.validateCookies(from: igJSON, for: .messenger) == nil)
     }
 }

@@ -71,7 +71,11 @@ struct FastTextHoverOverlay: View {
     let onHoveringOverlay: (Bool) -> Void
 
     private var selectedNormalizedEmojis: Set<String> {
-        Set(message.reactions.map { ReactionSummary.normalizeEmoji($0.emoji) })
+        ReactionToggle.ownNormalizedEmojis(
+            on: message,
+            selfID: config.selfAccountID,
+            aliases: config.isZaloReactionStyle ? ["0"] : []
+        )
     }
 
     private var actionButtonSize: CGFloat { config.isCompact ? 30 : 34 }
@@ -163,7 +167,7 @@ struct FastTextHoverOverlay: View {
                 }
             }
             .fixedSize()
-            .popover(isPresented: $controller.showFullEmojiPicker, arrowEdge: .top) {
+            .appPopover(isPresented: $controller.showFullEmojiPicker, arrowEdge: .top) {
                 EmojiPickerView { emoji in
                     actions.onReact(message, emoji)
                     controller.showFullEmojiPicker = false

@@ -77,8 +77,8 @@ struct SidebarView: View {
                                     .nativeGlass(in: Circle())
                             }
                             .buttonStyle(.plain)
-                            .help("Hide chat list")
-                            .accessibilityLabel("Hide chat list")
+                            .help(store.l10n.inbox.hideChatList)
+                            .accessibilityLabel(store.l10n.inbox.hideChatList)
                             .transition(.move(edge: .trailing).combined(with: .opacity))
                         }
                     }
@@ -88,10 +88,10 @@ struct SidebarView: View {
                 // Squircle Liquid Glass Search Bar (14pt continuous)
                 if isSelecting {
                     HStack {
-                        Text(store.l10n.text("Đã chọn", "Selected") + " \(selectedIDs.count)")
+                        Text(store.l10n.inbox.selectedCount(selectedIDs.count))
                             .font(.googleSans(size: 12, weight: .semibold))
                         Spacer()
-                        Button(store.l10n.text("Ghim", "Pin")) {
+                        Button(store.l10n.inbox.pin) {
                             if store.activeProviderID == .zalo {
                                 for item in zaloItems where selectedIDs.contains(item.id.storageKey) {
                                     store.setPinned(true, on: item)
@@ -103,7 +103,7 @@ struct SidebarView: View {
                             finishSelection()
                         }
                         .disabled(selectedIDs.isEmpty)
-                        Button(store.l10n.text("Bỏ ghim", "Unpin")) {
+                        Button(store.l10n.inbox.unpin) {
                             if store.activeProviderID == .zalo {
                                 for item in zaloItems where selectedIDs.contains(item.id.storageKey) {
                                     store.setPinned(false, on: item)
@@ -122,7 +122,7 @@ struct SidebarView: View {
                     SolarIcon(name: .magnifier, size: 13)
                         .foregroundStyle(.secondary)
 
-                    TextField(store.l10n.text("Tìm hội thoại", "Search conversations"), text: $store.searchQuery)
+                    TextField(store.l10n.chat.searchConversations, text: $store.searchQuery)
                         .textFieldStyle(.plain)
                         .font(.googleSans(size: 12))
                         .focused($isSearchFocused)
@@ -169,7 +169,7 @@ struct SidebarView: View {
                                 .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .help("Quick Switcher (⌘K)")
+                        .help(store.l10n.inbox.quickSwitcherHelp)
                     }
                 }
                 .padding(.horizontal, 11)
@@ -325,15 +325,15 @@ struct SidebarView: View {
                 title: Text(item.title),
                 message: Text(store.activeProviderID == .instagram && {
                     if case .delete = item.action { return true }; return false
-                }() ? "Deleting an Instagram group also leaves the group." : store.l10n.text("Bạn có chắc muốn thực hiện thao tác này?", "Are you sure you want to continue?")),
-                primaryButton: .destructive(Text(store.l10n.text("Xác nhận", "Confirm"))) {
+                }() ? store.l10n.inbox.deleteInstagramGroupNote : store.l10n.common.confirmContinue),
+                primaryButton: .destructive(Text(store.l10n.common.confirm)) {
                     if let conversation = item.workspaceItem { store.perform(item.action, on: conversation) }
                     else { store.performSidebarAction(item.action, threadID: item.threadID) }
                 },
-                secondaryButton: .cancel(Text(store.l10n.cancel))
+                secondaryButton: .cancel(Text(store.l10n.common.cancel))
             )
         }
-        .alert(store.l10n.text("Không thể thực hiện", "Action failed"), isPresented: Binding(
+        .alert(store.l10n.common.actionFailed, isPresented: Binding(
             get: { store.threadActionErrorMessage != nil },
             set: { if !$0 { store.threadActionErrorMessage = nil } }
         )) {
@@ -438,7 +438,7 @@ struct SidebarView: View {
         let direct = workspaceItem.map { store.isKnownDirectThread($0) } ?? store.isKnownDirectThread(thread.id)
         var actions: [AppMenuAction] = []
         if thread.isUnread {
-            actions.append(AppMenuAction(title: l.text("Đánh dấu đã đọc", "Mark as read"), icon: .letter) {
+            actions.append(AppMenuAction(title: l.inbox.markAsRead, icon: .letter) {
                 perform(.read)
             })
         }
@@ -446,12 +446,12 @@ struct SidebarView: View {
             perform(.mute(!thread.isMuted))
         })
         if direct {
-            actions.append(AppMenuAction(title: l.text("Xem trang cá nhân", "View profile"), icon: .userCircle) {
+            actions.append(AppMenuAction(title: l.inbox.viewProfile, icon: .userCircle) {
                 perform(.profile)
             })
         }
         if store.capabilities.contains(.pinning) {
-            actions.append(AppMenuAction(title: pinned ? l.text("Bỏ ghim chat", "Unpin chat") : l.text("Ghim chat", "Pin chat"), icon: .pin, startsSection: true) {
+            actions.append(AppMenuAction(title: pinned ? l.inbox.unpinChat : l.inbox.pinChat, icon: .pin, startsSection: true) {
                 if let workspaceItem { store.setPinned(!pinned, on: workspaceItem) }
                 else { store.setThreadsPinned([thread.id], pinned: !pinned) }
             })
@@ -468,18 +468,18 @@ struct SidebarView: View {
                     else { updated.insert(category.id) }
                     Task { await zalo.assignCategories(Array(updated), to: thread.id) }
                 }
-            } + [AppMenuAction(title: "Quản lý thẻ phân loại", icon: .settings, startsSection: true) {
+            } + [AppMenuAction(title: l.inbox.manageCategories, icon: .settings, startsSection: true) {
                 zalo.showCategoryManagement = true
             }]
-            actions.append(AppMenuAction(title: "Phân loại", icon: .layersMinimalistic, isSelected: !assigned.isEmpty, children: categoryActions))
+            actions.append(AppMenuAction(title: l.inbox.category, icon: .layersMinimalistic, isSelected: !assigned.isEmpty, children: categoryActions))
         }
         if store.capabilities.contains(.conversationManagement) {
-            actions.append(AppMenuAction(title: l.text("Chọn đoạn chat", "Select chats"), icon: .checkCircle) {
+            actions.append(AppMenuAction(title: l.inbox.selectChats, icon: .checkCircle) {
                 isSelecting = true
                 selectedIDs = [workspaceItem?.id.storageKey ?? thread.id]
             })
             if let url = store.conversationURL(for: thread.href) {
-                actions.append(AppMenuAction(title: l.text("Sao chép liên kết", "Copy link"), icon: .link) {
+                actions.append(AppMenuAction(title: l.inbox.copyLink, icon: .link) {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(url.absoluteString, forType: .string)
                 })
@@ -490,13 +490,13 @@ struct SidebarView: View {
         }
         if store.capabilities.contains(.blocking), direct {
             let blocked = workspaceItem.map { store.isThreadBlockedLocally($0) } ?? store.isThreadBlockedLocally(thread.id)
-            actions.append(AppMenuAction(title: blocked ? l.text("Bỏ chặn", "Unblock") : l.text("Chặn", "Block"), icon: .shield, startsSection: true) {
-                confirmation = SidebarConfirmation(threadID: thread.id, workspaceItem: workspaceItem, action: .block(!blocked), title: blocked ? l.text("Bỏ chặn", "Unblock") : l.text("Chặn", "Block"))
+            actions.append(AppMenuAction(title: blocked ? l.inbox.unblock : l.inbox.block, icon: .shield, startsSection: true) {
+                confirmation = SidebarConfirmation(threadID: thread.id, workspaceItem: workspaceItem, action: .block(!blocked), title: blocked ? l.inbox.unblock : l.inbox.block)
             })
         }
         if store.capabilities.contains(.deletion) {
-            actions.append(AppMenuAction(title: l.text("Xóa đoạn chat", "Delete chat"), icon: .trash, destructive: true) {
-                confirmation = SidebarConfirmation(threadID: thread.id, workspaceItem: workspaceItem, action: .delete, title: l.text("Xóa đoạn chat", "Delete chat"))
+            actions.append(AppMenuAction(title: l.inbox.deleteChat, icon: .trash, destructive: true) {
+                confirmation = SidebarConfirmation(threadID: thread.id, workspaceItem: workspaceItem, action: .delete, title: l.inbox.deleteChat)
             })
         }
         return actions
@@ -673,7 +673,7 @@ struct ThreadRowView: View, @MainActor Equatable {
                         Image(systemName: "pin.fill")
                             .font(.system(size: 9))
                             .foregroundStyle(.secondary)
-                            .help("Pinned")
+                            .help(L10n(language: AppLanguage(rawValue: UserDefaults.standard.string(forKey: SettingsService.PrefKey.appLanguage) ?? "") ?? .system).inbox.pinned)
                     }
 
                     if hasUncertainSend {
@@ -708,7 +708,7 @@ struct ThreadRowView: View, @MainActor Equatable {
                     if thread.isMuted {
                         SolarIcon(name: .bellOff, size: 10)
                             .foregroundStyle(.tertiary)
-                            .help("Muted")
+                            .help(L10n(language: AppLanguage(rawValue: UserDefaults.standard.string(forKey: SettingsService.PrefKey.appLanguage) ?? "") ?? .system).inbox.mutedBadge)
                     }
 
                     if thread.isUnread {
@@ -724,24 +724,23 @@ struct ThreadRowView: View, @MainActor Equatable {
         .padding(.trailing, trailingInset)
         .padding(.vertical, isCompact ? 6 : 8)
         .background {
-            if isSelected {
-                rowShape
-                    .fill(liquidGlassEnabled ? selectionTint.opacity(colorScheme == .dark ? 0.22 : 0.14) : selectionTint.opacity(colorScheme == .dark ? 0.18 : 0.12))
-                    .overlay {
-                        if liquidGlassEnabled {
-                            rowShape.strokeBorder(
-                                LinearGradient(
-                                    colors: [
-                                        selectionTint.opacity(0.45),
-                                        Color.white.opacity(colorScheme == .dark ? 0.16 : 0.45)
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: 0.85
-                            )
+            if isSelected && liquidGlassEnabled {
+                if #available(macOS 26.0, *) {
+                    Color.clear
+                        .glassEffect(
+                            .regular.tint(selectionTint.opacity(colorScheme == .dark ? 0.30 : 0.20)),
+                            in: rowShape
+                        )
+                } else {
+                    rowShape
+                        .fill(.regularMaterial)
+                        .overlay {
+                            rowShape.fill(selectionTint.opacity(colorScheme == .dark ? 0.22 : 0.14))
                         }
-                    }
+                }
+            } else if isSelected {
+                rowShape
+                    .fill(selectionTint.opacity(colorScheme == .dark ? 0.18 : 0.12))
             } else if isHoveredExternally ?? isHovering {
                 rowShape
                     .fill(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.045))

@@ -58,7 +58,7 @@ struct QuickSwitcherView: View {
                 SolarIcon(name: .magnifier, size: 14)
                     .foregroundStyle(.secondary)
 
-                TextField("Jump to conversation…", text: $query)
+                TextField(store.l10n.searchUI.jumpToConversation, text: $query)
                     .textFieldStyle(.plain)
                     .font(.googleSans(size: 12))
                     .focused($isFocused)
@@ -96,7 +96,7 @@ struct QuickSwitcherView: View {
             CustomScrollView {
                 LazyVStack(spacing: 4) {
                     if matches.isEmpty {
-                        Text("No matching conversations")
+                        Text(store.l10n.chat.noMatchingConversations)
                             .font(.googleSans(size: 13, weight: .regular))
                             .foregroundStyle(.secondary)
                             .padding(.vertical, 32)

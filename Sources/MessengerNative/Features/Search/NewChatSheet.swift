@@ -64,7 +64,7 @@ struct NewChatSheet: View {
                 HStack(spacing: 9) {
                     SolarIcon(name: .magnifier, size: 13)
                         .foregroundStyle(.secondary)
-                    TextField("Search people", text: $store.newChatSearchQuery)
+                    TextField(store.l10n.searchUI.people, text: $store.newChatSearchQuery)
                         .textFieldStyle(.plain)
                         .font(.googleSans(size: 12))
                         .focused($isSearchFocused)
@@ -89,7 +89,7 @@ struct NewChatSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
-                        .help("Clear search")
+                        .help(store.l10n.searchUI.clear)
                     }
                 }
                 .padding(.horizontal, 12)
@@ -146,7 +146,7 @@ struct NewChatSheet: View {
                                 if store.isCreatingGroup {
                                     ProgressView().controlSize(.small)
                                 } else {
-                                    Text("Create group")
+                                    Text(store.l10n.searchUI.createGroup)
                                         .font(.googleSans(size: 12.5, weight: .semibold))
                                 }
                             }
@@ -202,10 +202,10 @@ struct NewChatSheet: View {
             VStack(spacing: 8) {
                 SolarIcon(name: .usersGroupRounded, size: 25)
                     .foregroundStyle(.secondary)
-                Text("Search for a person")
+                Text(store.l10n.searchUI.forPerson)
                     .font(.googleSans(size: 13, weight: .medium))
                     .foregroundStyle(.secondary)
-                Text("Enter at least two characters.")
+                Text(store.l10n.searchUI.minTwoChars)
                     .font(.googleSans(size: 11.5, weight: .regular))
                     .foregroundStyle(.tertiary)
             }
@@ -213,7 +213,7 @@ struct NewChatSheet: View {
             VStack(spacing: 8) {
                 SolarIcon(name: .userCircle, size: 25)
                     .foregroundStyle(.secondary)
-                Text("No people found")
+                Text(store.l10n.searchUI.noPeopleFound)
                     .font(.googleSans(size: 13, weight: .medium))
                     .foregroundStyle(.secondary)
             }

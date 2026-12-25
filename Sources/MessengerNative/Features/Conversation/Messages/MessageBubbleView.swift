@@ -26,6 +26,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
     var capabilities: MessagingCapabilities = .messenger
     var isReplyHighlighted: Bool = false
     var zaloSearchQuery: String? = nil
+    var selfAccountID: String? = nil
     var initialHover: Bool = false
     var containerWidth: CGFloat = 0
     var onNavigateToReply: ((String, Bool) -> Void)? = nil
@@ -48,6 +49,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
         lhs.capabilities == rhs.capabilities &&
         lhs.isReplyHighlighted == rhs.isReplyHighlighted &&
         lhs.zaloSearchQuery == rhs.zaloSearchQuery &&
+        lhs.selfAccountID == rhs.selfAccountID &&
         lhs.message == rhs.message &&
         lhs.groupPosition == rhs.groupPosition &&
         lhs.isThreadFinal == rhs.isThreadFinal &&

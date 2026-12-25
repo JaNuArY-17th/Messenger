@@ -152,6 +152,8 @@ func loadMessageMetadata(ctx context.Context, db *sql.DB, messageIDs []string) (
 			if linkDescription != "" {
 				entry["previewDescription"] = linkDescription
 			}
+		} else if kind == "video" && previewURL != "" && previewURL != playableURL {
+			entry["previewURL"] = "messengernative-media://media/" + url.PathEscape(attachmentID) + "?variant=preview"
 		}
 		if previewWidth > 0 && previewHeight > 0 {
 			entry["aspectRatio"] = float64(previewWidth) / float64(previewHeight)

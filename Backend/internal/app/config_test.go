@@ -30,3 +30,9 @@ func TestZaloRegistered(t *testing.T) {
 		t.Fatal("Zalo provider is not registered")
 	}
 }
+
+func TestDefaultBrowserCookieImportRejectsInvalidSite(t *testing.T) {
+	if code := Run([]string{"cookie-import", "--from-default-browser", "--site", "zalo"}); code != 2 {
+		t.Fatalf("expected exit code 2, got %d", code)
+	}
+}

@@ -118,7 +118,7 @@ struct ChatView: View {
             }
             return .systemAction
         })
-        .popover(item: $mentionedProfile) { person in
+        .appPopover(item: $mentionedProfile) { person in
             ZaloMentionProfilePopover(
                 userID: person.contactID,
                 name: person.nickname.isEmpty ? person.name : person.nickname,
@@ -218,7 +218,7 @@ struct ChatView: View {
                             HeaderAvatarCutout(overlap: 3.4, clearance: 1)
                                 .fill(style: FillStyle(eoFill: true))
                         }
-                        .accessibilityLabel(store.l10n.text("Tài khoản gửi", "Sending account") + ": \(account.name)")
+                        .accessibilityLabel("\(store.l10n.chat.sendingAccount): \(account.name)")
                     ConversationAvatarView(urlString: avatar, title: title, members: store.activeThread?.avatarMembers, size: 34, memberCount: store.activeThread?.memberCount)
                         .zIndex(1)
                 }

@@ -10,9 +10,9 @@ struct InstagramAuthenticationView: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack {
-                Text("Sign in to Instagram").font(.headline)
+                Text(L10n(language: AppLanguage(rawValue: UserDefaults.standard.string(forKey: SettingsService.PrefKey.appLanguage) ?? "") ?? .system).auth.signInInstagram).font(.headline)
                 Spacer()
-                Button("Connect session") { connect() }
+                Button(L10n(language: AppLanguage(rawValue: UserDefaults.standard.string(forKey: SettingsService.PrefKey.appLanguage) ?? "") ?? .system).auth.connectSession) { connect() }
                     .font(.googleSans(size: 14, weight: .semibold))
                     .buttonStyle(ConnectButtonStyle(tint: InstagramConnectView.tint, fillsWidth: false))
                     .disabled(busy)
@@ -41,7 +41,7 @@ struct InstagramAuthenticationView: View {
                 }
             }
             guard ["sessionid", "csrftoken", "ds_user_id"].allSatisfy({ !(values[$0] ?? "").isEmpty }) else {
-                error = "Finish signing in on Instagram, then connect the session."
+                error = L10n(language: AppLanguage(rawValue: UserDefaults.standard.string(forKey: SettingsService.PrefKey.appLanguage) ?? "") ?? .system).auth.finishInstagramSignIn
                 return
             }
             do { try await store.connect(cookies: values) }

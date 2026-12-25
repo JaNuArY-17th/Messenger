@@ -90,8 +90,6 @@ public final class MessengerStore {
                 self.selectThreadByID(threadId)
             }
         }
-
-        NotificationManager.shared.requestAuthorizationIfNeeded()
     }
 
     public static func reconcileMessages(existing: [Message], incoming: [Message]) -> [Message] {

@@ -7,8 +7,8 @@ final class StoreAndLocalizationTests: XCTestCase {
         let vi = L10n(language: .vietnamese)
         let en = L10n(language: .english)
 
-        XCTAssertEqual(vi.settings, "Cài đặt")
-        XCTAssertEqual(en.settings, "Settings")
+        XCTAssertEqual(vi.common.settings, "Cài đặt")
+        XCTAssertEqual(en.common.settings, "Settings")
         XCTAssertEqual(vi.muteButton, "Tắt thông báo")
         XCTAssertEqual(en.muteButton, "Mute")
         XCTAssertEqual(vi.loadingMessages, "Đang tải tin nhắn...")
@@ -169,6 +169,68 @@ final class StoreAndLocalizationTests: XCTestCase {
         XCTAssertEqual(store2.appLanguage, .english)
         XCTAssertFalse(store2.notificationsEnabled)
         XCTAssertEqual(store2.accentTheme, .emerald)
+    }
+
+    func testCustomAccentColorPersistsAndConvertsFormats() {
+        let defaults = UserDefaults.standard
+        let keys = [
+            "messenger.pref.accentTheme",
+            "messenger.pref.customAccentHex",
+            "messenger.pref.recentAccentColors"
+        ]
+        let saved = Dictionary(uniqueKeysWithValues: keys.map { ($0, defaults.object(forKey: $0)) })
+        defer {
+            for (key, value) in saved {
+                if let value {
+                    defaults.set(value, forKey: key)
+                } else {
+                    defaults.removeObject(forKey: key)
+                }
+            }
+        }
+
+        // AccentColorValue parsing and round-trip conversions
+        XCTAssertNil(AccentColorValue(hex: "not-a-color"))
+        XCTAssertNil(AccentColorValue(hex: "#12345"))
+        XCTAssertEqual(AccentColorValue(hex: "#f0a")?.hexString, "#FF00AA")
+        XCTAssertEqual(AccentColorValue(hex: "3b82f6")?.hexString, "#3B82F6")
+
+        let sample = AccentColorValue(redInt: 59, greenInt: 130, blueInt: 246)
+        XCTAssertEqual(sample.rgb.r, 59)
+        XCTAssertEqual(sample.rgb.g, 130)
+        XCTAssertEqual(sample.rgb.b, 246)
+
+        let hsv = sample.hsv
+        let fromHSV = AccentColorValue(hue: hsv.h, saturation: hsv.s, brightness: hsv.v)
+        XCTAssertEqual(fromHSV.hexString, sample.hexString)
+
+        let hsl = sample.hsl
+        XCTAssertEqual(hsl.h, 217)
+        let fromHSL = AccentColorValue(hslHue: hsl.h, saturation: hsl.s, lightness: hsl.l)
+        XCTAssertEqual(fromHSL.rgb.r, 59, accuracy: 2)
+        XCTAssertEqual(fromHSL.rgb.g, 130, accuracy: 2)
+        XCTAssertEqual(fromHSL.rgb.b, 246, accuracy: 2)
+
+        // Persistence across SettingsService instances
+        let service1 = SettingsService()
+        service1.accentTheme = .custom(hex: "#8b5cf6")
+        XCTAssertEqual(service1.lastCustomAccentHex, "#8B5CF6")
+        service1.accentTheme = .emerald
+        XCTAssertEqual(service1.lastCustomAccentHex, "#8B5CF6")
+
+        service1.accentTheme = .custom(hex: "#8B5CF6")
+        let service2 = SettingsService()
+        XCTAssertEqual(service2.accentTheme, .custom(hex: "#8B5CF6"))
+        XCTAssertEqual(service2.lastCustomAccentHex, "#8B5CF6")
+
+        // Recent colors deduplication and 8-item cap
+        for i in 0..<10 {
+            let hex = String(format: "#%02X0000", i * 20)
+            service2.recordRecentAccentColor(hex)
+        }
+        service2.recordRecentAccentColor("#000000")
+        XCTAssertEqual(service2.recentAccentColors.count, 8)
+        XCTAssertEqual(service2.recentAccentColors.first, "#000000")
     }
 
     func testReactionSummaryCapsTopThreeAndComputesTotalCount() {

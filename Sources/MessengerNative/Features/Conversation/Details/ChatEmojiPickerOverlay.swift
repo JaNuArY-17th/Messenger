@@ -20,7 +20,7 @@ struct ChatEmojiPickerOverlay: View {
                 VStack(spacing: 0) {
                     HStack {
                         Spacer()
-                        Text(store.l10n.text("Biểu tượng cảm xúc", "Emoji"))
+                        Text(store.l10n.chat.emojiTitle)
                             .font(.googleSans(size: 18, weight: .bold))
                         Spacer()
                     }
@@ -34,7 +34,7 @@ struct ChatEmojiPickerOverlay: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(isSaving)
-                        .accessibilityLabel(store.l10n.text("Đóng", "Close"))
+                        .accessibilityLabel(store.l10n.common.close)
                         .padding(.trailing, 12)
                     }
                     Divider()

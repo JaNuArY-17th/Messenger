@@ -238,8 +238,12 @@ func sendE2EEMediaMessage(ctx context.Context, db *sql.DB, notifier *eventstore.
 			return "", "", fmt.Errorf("attachment acknowledged; local reply unavailable: %w", err)
 		}
 	}
+	var localData []byte = payload
+	if attKind == "video" && (uploaded.URL != "" || uploaded.DirectPath != "") {
+		localData = nil
+	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO message_attachments (attachment_id, message_id, filename, mime_type, attachment_kind, playable_url, preview_width, preview_height, file_size, media_key, file_sha256, file_enc_sha256, direct_path, media_type, object_id, server_media_type, is_encrypted, local_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT(attachment_id) DO UPDATE SET message_id=excluded.message_id, local_data=excluded.local_data`,
-		attID, msgID, filename, mimeType, attKind, uploaded.URL, imgW, imgH, int64(len(payload)), uploaded.MediaKey, uploaded.FileSHA256, uploaded.FileEncSHA256, uploaded.DirectPath, string(waMediaType), uploaded.ObjectID, attKind, payload); err != nil {
+		attID, msgID, filename, mimeType, attKind, uploaded.URL, imgW, imgH, int64(len(payload)), uploaded.MediaKey, uploaded.FileSHA256, uploaded.FileEncSHA256, uploaded.DirectPath, string(waMediaType), uploaded.ObjectID, attKind, localData); err != nil {
 		return "", "", fmt.Errorf("attachment acknowledged; local attachment unavailable: %w", err)
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE threads SET snippet='[Attachment]', unread=CASE WHEN updated_at<=? THEN 0 ELSE unread END, last_read_at=MAX(last_read_at, ?), updated_at=MAX(updated_at, ?) WHERE id=?`, ts, ts, ts, threadID); err != nil {

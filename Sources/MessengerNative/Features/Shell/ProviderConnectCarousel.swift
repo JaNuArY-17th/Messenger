@@ -27,7 +27,9 @@ struct ProviderConnectCarousel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            LiquidGlassBackground(accent: selected == .messenger ? store.accentTheme.color : selected.inboxThemeColor)
+            if !modal {
+                LiquidGlassBackground(accent: selected == .messenger ? store.accentTheme.color : selected.inboxThemeColor)
+            }
         }
         .clipped()
         .overlay {

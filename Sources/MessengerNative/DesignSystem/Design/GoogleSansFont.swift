@@ -4,9 +4,7 @@ import SwiftUI
 
 enum GoogleSansFont {
     private static let faces = [
-        "GoogleSansText-Regular",
-        "GoogleSansText-Medium",
-        "GoogleSansText-Bold"
+        "GoogleSans"
     ]
 
     @MainActor
@@ -21,9 +19,6 @@ enum GoogleSansFont {
 
     @MainActor
     static func font(size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        if AppFontManager.shared.activeFontID == AppFontManager.defaultFontID {
-            return .system(size: size, weight: weight)
-        }
         let ctFont = AppFontManager.shared.resolveCTFont(size: size, weight: weight)
         return Font(ctFont)
     }

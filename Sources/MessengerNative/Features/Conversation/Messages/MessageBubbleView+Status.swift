@@ -69,7 +69,7 @@ extension MessageBubbleView {
 
     var hoverToolbarSlot: some View {
         hoverActions
-            .popover(isPresented: $showFullEmojiPicker, arrowEdge: .top) {
+            .appPopover(isPresented: $showFullEmojiPicker, arrowEdge: .top) {
                 EmojiPickerView { emoji in
                     onReact(emoji)
                     showFullEmojiPicker = false

@@ -71,8 +71,8 @@ struct NavigationRailView: View {
                 }
                 .buttonStyle(.plain)
                 .frame(maxWidth: .infinity, alignment: .center)
-                .help(store.l10n.text("Thêm nền tảng", "Add platform"))
-                .accessibilityLabel(store.l10n.text("Thêm nền tảng", "Add platform"))
+                .help(store.l10n.inbox.addPlatform)
+                .accessibilityLabel(store.l10n.inbox.addPlatform)
             }
             Spacer(minLength: 12)
 
@@ -84,7 +84,7 @@ struct NavigationRailView: View {
         .padding(.bottom, 10)
         .frame(width: railWidth)
         .frame(maxHeight: .infinity)
-        .alert(store.l10n.text("Không thể đăng xuất", "Unable to sign out"), isPresented: Binding(
+        .alert(store.l10n.inbox.unableToSignOut, isPresented: Binding(
             get: { signOutError != nil }, set: { if !$0 { signOutError = nil } }
         )) {
             Button(store.l10n.close) { signOutError = nil }
@@ -92,13 +92,13 @@ struct NavigationRailView: View {
             Text(signOutError ?? "")
         }
         .alert(
-            store.l10n.text("Đăng xuất tài khoản Zalo?", "Sign out of Zalo account?"),
+            store.l10n.inbox.signOutZaloTitle,
             isPresented: Binding(
                 get: { pendingZaloSignOut != nil },
                 set: { if !$0 { pendingZaloSignOut = nil } }
             )
         ) {
-            Button(store.l10n.text("Hủy", "Cancel"), role: .cancel) {
+            Button(store.l10n.common.cancel, role: .cancel) {
                 pendingZaloSignOut = nil
             }
             Button(store.l10n.signOut, role: .destructive) {
@@ -111,10 +111,7 @@ struct NavigationRailView: View {
             }
         } message: {
             let name = pendingZaloSignOut?.name ?? "Zalo"
-            Text(store.l10n.text(
-                "Đăng xuất \(name) sẽ xóa toàn bộ tin nhắn, media và dữ liệu đã lưu cục bộ của tài khoản này. Khi đăng nhập lại, bạn sẽ cần import lại dữ liệu.",
-                "Signing out of \(name) will permanently delete all locally stored messages, media, and data for this account. You will need to re-import data when signing back in."
-            ))
+            Text(store.l10n.inbox.signOutZaloMessage(name))
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             store.lockZaloHiddenThreads()
@@ -353,12 +350,28 @@ struct NavigationRailView: View {
                 SolarIcon(name: .downloadMinimalistic, size: 14)
                     .foregroundStyle(.white)
                     .frame(width: 36, height: 36)
-                    .background(selectionBlue, in: Circle())
+                    .background { updateButtonBackground }
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .help("Cập nhật Messenger \(version)")
-            .accessibilityLabel("Cập nhật Messenger \(version)")
+            .help(store.l10n.inbox.updateAvailable(version))
+            .accessibilityLabel(store.l10n.inbox.updateAvailable(version))
+        }
+    }
+
+    @ViewBuilder
+    private var updateButtonBackground: some View {
+        if !liquidGlassEnabled {
+            Circle().fill(selectionBlue)
+        } else if #available(macOS 26.0, *) {
+            Circle()
+                .fill(Color.clear)
+                .glassEffect(.regular.tint(selectionBlue), in: Circle())
+        } else {
+            Circle()
+                .fill(.regularMaterial)
+                .overlay { Circle().fill(selectionBlue.opacity(0.75)) }
+                .overlay { Circle().strokeBorder(Color.white.opacity(0.32), lineWidth: 0.75) }
         }
     }
 
@@ -455,9 +468,9 @@ struct NavigationRailView: View {
                     .onChange(of: frame) { _, value in profileAnchor = value }
             }.allowsHitTesting(false)
         }
-        .help("Account menu")
-        .accessibilityLabel("Account menu")
-        .popover(isPresented: $isProfileMenuPresented, arrowEdge: .trailing) {
+        .help(store.l10n.inbox.accountMenu)
+        .accessibilityLabel(store.l10n.inbox.accountMenu)
+        .appPopover(isPresented: $isProfileMenuPresented, arrowEdge: .trailing) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(profileName)
                     .font(.googleSans(size: 13.5, weight: .semibold))
@@ -466,7 +479,7 @@ struct NavigationRailView: View {
                     isProfileMenuPresented = false
                     onOpenSettings()
                 } label: {
-                    Label(store.l10n.settings, systemImage: "gearshape")
+                    Label(store.l10n.common.settings, systemImage: "gearshape")
                         .font(.googleSans(size: 12, weight: .medium))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }.buttonStyle(.plain)
@@ -486,7 +499,7 @@ struct NavigationRailView: View {
     }
 
     private func showProfileMenu() {
-        var actions = [AppMenuAction(title: store.l10n.settings, icon: .settings) { onOpenSettings() }]
+        var actions = [AppMenuAction(title: store.l10n.common.settings, icon: .settings) { onOpenSettings() }]
         if store.activeProviderID == .zalo, let zalo = store.zaloSession, let adapter = store.zaloAdapter {
             for accountStore in adapter.connectedStores {
                 let slot = accountStore.fixedAccountSlot
@@ -500,7 +513,7 @@ struct NavigationRailView: View {
                     if slot != zalo.fixedAccountSlot { Task { await adapter.selectSlot(slot) } }
                 })
             }
-            actions.append(AppMenuAction(title: store.l10n.text("Thêm tài khoản…", "Add account…"), icon: .addCircle, startsSection: true) {
+            actions.append(AppMenuAction(title: store.l10n.inbox.addAccount, icon: .addCircle, startsSection: true) {
                 Task { await adapter.addAccount() }
             })
         }
@@ -514,8 +527,8 @@ struct NavigationRailView: View {
             SolarIcon(name: isExpanded ? .panelLeftClose : .panelLeftOpen, size: 14)
                 .frame(width: 36, height: 36)
                 .foregroundStyle(.secondary)
+                .nativeGlass(in: Circle())
                 .contentShape(Circle())
-                .background(liquidGlassEnabled ? Color.primary.opacity(0.08) : Color(nsColor: .controlBackgroundColor), in: Circle())
         }
         .buttonStyle(.plain)
         .help(isExpanded ? "Collapse navigation" : "Expand navigation")

@@ -183,7 +183,8 @@ struct MessageListView: View {
                 zaloSearchQuery: store.activeProviderID == .zalo && store.zaloSearchHighlightThreadID == tid
                     ? store.zaloSearchHighlightQuery : nil,
                 zaloCanModerate: store.activeProviderID == .zalo && store.zaloSession?.moderationThreadID == tid,
-                themeChatBackground: theme?.color(theme?.background)
+                themeChatBackground: theme?.color(theme?.background),
+                selfAccountID: store.accountID(for: store.activeProviderID)?.value
             )
             let tableActions = ChatTableActions(
                 l10n: store.l10n,
@@ -508,7 +509,7 @@ struct MessageListView: View {
             }
             guard isCurrent() else { return }
             guard !unavailable, store.activeMessages.contains(where: { $0.id == targetID }) else {
-                replyNotice = store.l10n.text("Không thể tìm thấy tin nhắn gốc", "Original message unavailable")
+                replyNotice = store.l10n.chat.originalMessageUnavailable
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 if isCurrent() { replyNotice = nil }
                 return
@@ -560,7 +561,7 @@ struct MessageListView: View {
             }
             guard isCurrent() else { return }
             guard store.activeMessages.contains(where: { $0.id == match.id }) else {
-                replyNotice = store.l10n.text("Không thể tìm thấy tin nhắn", "Message unavailable")
+                replyNotice = store.l10n.chat.messageUnavailable
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 if isCurrent() { replyNotice = nil }
                 return

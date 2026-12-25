@@ -62,13 +62,48 @@ enum MetaEmojiText {
 
     /// Optical square size for an inline emoji drawn alongside text of `pointSize`.
     static func inlineEmojiSize(for pointSize: CGFloat) -> CGFloat {
-        round(pointSize * 1.15)
+        round(pointSize * 1.08)
+    }
+
+    /// Optical square size clamped strictly inside `font`'s vertical line box (`ascender - descender`)
+    /// so inline emoji attachments never inflate line height above sibling plain-text lines.
+    static func inlineEmojiSize(for font: NSFont) -> CGFloat {
+        let lineBox = max(1, floor(font.ascender - font.descender))
+        return min(inlineEmojiSize(for: font.pointSize), lineBox)
     }
 
     /// Vertical baseline adjustment centering an inline emoji against `fontCapHeight`
     /// without pushing the line box excessively below the font descender.
     static func inlineEmojiVerticalOffset(fontCapHeight: CGFloat, side: CGFloat) -> CGFloat {
         max(-2, round((fontCapHeight - side) * 0.5))
+    }
+
+    /// Vertical baseline offset guaranteed to keep `[offset, offset + side]` strictly inside
+    /// `[font.descender, font.ascender]`.
+    static func inlineEmojiVerticalOffset(for font: NSFont, side: CGFloat) -> CGFloat {
+        let centered = round((font.capHeight - side) * 0.5)
+        let minOffset = ceil(font.descender)
+        let maxOffset = floor(font.ascender - side)
+        if minOffset <= maxOffset {
+            return max(minOffset, min(maxOffset, centered))
+        }
+        return minOffset
+    }
+
+    /// Exact integer line height for `font`, locking mixed text/emoji lines to a uniform height.
+    static func fixedLineHeight(for font: NSFont) -> CGFloat {
+        ceil(font.ascender - font.descender + font.leading)
+    }
+
+    /// Paragraph style locking `minimumLineHeight` and `maximumLineHeight` to `fixedLineHeight(for: font)`
+    /// so neither `NSTextAttachment` nor rare fallback emoji fonts can expand a single line box.
+    static func fixedLineParagraphStyle(for font: NSFont) -> NSParagraphStyle {
+        let lh = fixedLineHeight(for: font)
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = lh
+        style.maximumLineHeight = lh
+        style.lineBreakMode = .byWordWrapping
+        return style
     }
 
     /// Creates an `NSAttributedString` replacing mapped emojis with inline `NSTextAttachment`s
@@ -85,10 +120,15 @@ enum MetaEmojiText {
         searchQuery: String? = nil,
         store: MetaEmojiStore = .shared
     ) -> NSAttributedString {
+        let paragraphStyle = fixedLineParagraphStyle(for: font)
         // First apply mention styling on the raw UTF-16 string so offsets match exactly.
         let base = NSMutableAttributedString(
             string: text,
-            attributes: [.font: font, .foregroundColor: textColor]
+            attributes: [
+                .font: font,
+                .foregroundColor: textColor,
+                .paragraphStyle: paragraphStyle
+            ]
         )
         if let mentions, !mentions.isEmpty {
             let bold = mentionFont ?? font
@@ -111,8 +151,8 @@ enum MetaEmojiText {
             return base
         }
 
-        let side = Self.inlineEmojiSize(for: font.pointSize)
-        let yOffset = Self.inlineEmojiVerticalOffset(fontCapHeight: font.capHeight, side: side)
+        let side = Self.inlineEmojiSize(for: font)
+        let yOffset = Self.inlineEmojiVerticalOffset(for: font, side: side)
         let result = NSMutableAttributedString()
         var utf16Cursor = 0
 
@@ -126,6 +166,7 @@ enum MetaEmojiText {
                 attachment.image = image
                 attachment.bounds = CGRect(x: 0, y: yOffset, width: side, height: side)
                 let attachAttr = NSMutableAttributedString(attachment: attachment)
+                attachAttr.addAttribute(.paragraphStyle, value: paragraphStyle, range: NSRange(location: 0, length: attachAttr.length))
                 if let bg = base.attribute(.backgroundColor, at: utf16Cursor, effectiveRange: nil) {
                     attachAttr.addAttribute(.backgroundColor, value: bg, range: NSRange(location: 0, length: attachAttr.length))
                 }
@@ -150,6 +191,7 @@ enum MetaEmojiText {
         includeLinks: Bool = false,
         mentionLinkScheme: String? = nil,
         searchQuery: String? = nil,
+        linkColor: Color? = nil,
         store: MetaEmojiStore = .shared
     ) -> Text {
         var styled = AttributedString(text)
@@ -167,6 +209,9 @@ enum MetaEmojiText {
                    !mention.userID.isEmpty,
                    let url = URL(string: "\(scheme)://\(mention.userID)") {
                     styled[lower..<upper].link = url
+                    if isOutgoing {
+                        styled[lower..<upper].foregroundColor = linkColor ?? .white
+                    }
                 }
             }
         }
@@ -178,6 +223,10 @@ enum MetaEmojiText {
                       let lower = AttributedString.Index(range.lowerBound, within: styled),
                       let upper = AttributedString.Index(range.upperBound, within: styled) else { continue }
                 styled[lower..<upper].link = url
+                if let resolvedLinkColor = linkColor ?? (isOutgoing ? .white : nil) {
+                    styled[lower..<upper].foregroundColor = resolvedLinkColor
+                }
+                styled[lower..<upper].underlineStyle = .single
             }
         }
         for range in MessageSearchHighlight.ranges(in: text, query: searchQuery) {
@@ -192,8 +241,9 @@ enum MetaEmojiText {
             return Text(styled).font(font)
         }
 
-        let side = Self.inlineEmojiSize(for: pointSize)
-        let baselineOffset = Self.inlineEmojiVerticalOffset(fontCapHeight: pointSize * 0.72, side: side)
+        let nsFont = GoogleSansFont.nsFont(size: pointSize, weight: .regular)
+        let side = Self.inlineEmojiSize(for: nsFont)
+        let baselineOffset = Self.inlineEmojiVerticalOffset(for: nsFont, side: side)
         var combined = Text("")
         var currentRun = ""
 

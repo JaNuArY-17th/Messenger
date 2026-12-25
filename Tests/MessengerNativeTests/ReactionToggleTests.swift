@@ -48,4 +48,49 @@ final class ReactionToggleTests: XCTestCase {
         let msg = message(reactions: [MessageReaction(emoji: "🔥", count: 1, actorIDs: [])])
         XCTAssertEqual(ReactionToggle.sendEmoji(tapped: "🔥", on: msg, selfID: "100"), "🔥")
     }
+
+    func testOwnNormalizedEmojisExcludesOthersReactions() {
+        let msg = message(reactions: [
+            MessageReaction(emoji: "👍", count: 1, actorIDs: ["200"]),
+            MessageReaction(emoji: "❤️", count: 1, actorIDs: ["300"]),
+        ])
+        XCTAssertEqual(ReactionToggle.ownNormalizedEmojis(on: msg, selfID: "100"), [])
+    }
+
+    func testOwnNormalizedEmojisIncludesOwnAndMixedReactions() {
+        let msg = message(reactions: [
+            MessageReaction(emoji: "👍", count: 2, actorIDs: ["100", "200"]),
+            MessageReaction(emoji: "❤\u{FE0F}", count: 1, actorIDs: ["100"]),
+            MessageReaction(emoji: "😆", count: 1, actorIDs: ["200"]),
+        ])
+        XCTAssertEqual(
+            ReactionToggle.ownNormalizedEmojis(on: msg, selfID: "100"),
+            Set([ReactionSummary.normalizeEmoji("👍"), ReactionSummary.normalizeEmoji("❤️")])
+        )
+    }
+
+    func testOwnNormalizedEmojisHandlesMissingSelfIDAndEmptyActorIDs() {
+        let msg = message(reactions: [
+            MessageReaction(emoji: "👍", count: 1, actorIDs: ["100"]),
+            MessageReaction(emoji: "🔥", count: 1, actorIDs: []),
+        ])
+        XCTAssertEqual(ReactionToggle.ownNormalizedEmojis(on: msg, selfID: nil), [])
+        XCTAssertEqual(ReactionToggle.ownNormalizedEmojis(on: msg, selfID: ""), [])
+        XCTAssertEqual(
+            ReactionToggle.ownNormalizedEmojis(on: msg, selfID: "100"),
+            Set([ReactionSummary.normalizeEmoji("👍")])
+        )
+    }
+
+    func testOwnNormalizedEmojisSupportsAliases() {
+        let msg = message(reactions: [
+            MessageReaction(emoji: "👍", count: 1, actorIDs: ["0"]),
+            MessageReaction(emoji: "😆", count: 1, actorIDs: ["200"]),
+        ])
+        XCTAssertEqual(ReactionToggle.ownNormalizedEmojis(on: msg, selfID: "100"), [])
+        XCTAssertEqual(
+            ReactionToggle.ownNormalizedEmojis(on: msg, selfID: "100", aliases: ["0"]),
+            Set([ReactionSummary.normalizeEmoji("👍")])
+        )
+    }
 }

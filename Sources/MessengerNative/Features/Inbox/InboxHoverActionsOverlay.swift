@@ -2,11 +2,18 @@ import AppKit
 import SwiftUI
 
 func inboxHoverOverlayColor(isSelected: Bool, selectionColor: Color, liquidGlassEnabled: Bool, colorScheme: ColorScheme) -> Color {
-    let base = NSColor.windowBackgroundColor
-    let tint = isSelected ? NSColor(selectionColor) : NSColor.labelColor
+    let appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
+    var base = NSColor(white: colorScheme == .dark ? 0.155 : 1.0, alpha: 1.0)
+    var tint = isSelected
+        ? NSColor(selectionColor)
+        : NSColor(white: colorScheme == .dark ? 1.0 : 0.0, alpha: 1.0)
+    appearance?.performAsCurrentDrawingAppearance {
+        if let resolvedBase = base.usingColorSpace(.sRGB) { base = resolvedBase }
+        if let resolvedTint = tint.usingColorSpace(.sRGB) { tint = resolvedTint }
+    }
     let amount: CGFloat = isSelected
-        ? (liquidGlassEnabled ? (colorScheme == .dark ? 0.22 : 0.14) : (colorScheme == .dark ? 0.18 : 0.12))
-        : (colorScheme == .dark ? 0.07 : 0.045)
+        ? (liquidGlassEnabled ? (colorScheme == .dark ? 0.22 : 0.26) : (colorScheme == .dark ? 0.18 : 0.22))
+        : (colorScheme == .dark ? 0.07 : 0.16)
     return Color(nsColor: base.blended(withFraction: amount, of: tint) ?? base)
 }
 
@@ -26,8 +33,15 @@ struct InboxHoverActionsOverlay: View {
                 Rectangle().fill(overlayColor)
                     .frame(width: menuDiameter * 3)
                     .mask {
-                        LinearGradient(colors: [.clear, .black],
-                                       startPoint: .leading, endPoint: .trailing)
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0.0),
+                                .init(color: .black.opacity(colorScheme == .dark ? 0.7 : 0.85), location: 0.52),
+                                .init(color: .black, location: 1.0)
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
                     }
                     .scaleEffect(x: isVisible ? 1 : 0, y: 1, anchor: .trailing)
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isVisible)
@@ -43,7 +57,7 @@ struct InboxHoverActionsOverlay: View {
                         .background { menuButtonSurface }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Chat actions")
+                .accessibilityLabel(L10n(language: AppLanguage(rawValue: UserDefaults.standard.string(forKey: SettingsService.PrefKey.appLanguage) ?? "") ?? .system).inbox.chatActions)
                 .scaleEffect(isVisible ? 1 : 0.72)
                 .opacity(isVisible ? 1 : 0)
                 .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.72).delay(isVisible ? 0.10 : 0), value: isVisible)

@@ -20,7 +20,7 @@ extension MessageBubbleView {
 
     func hasReaction(_ emoji: String) -> Bool {
         let target = ReactionSummary.normalizeEmoji(emoji)
-        return message.reactions.contains { ReactionSummary.normalizeEmoji($0.emoji) == target }
+        return selectedNormalizedEmojis.contains(target)
     }
 
     var reactionBadgePill: some View {
@@ -58,7 +58,7 @@ extension MessageBubbleView {
             .shadow(color: .black.opacity(isDark ? 0.40 : 0.14), radius: isDark ? 4 : 3, y: isDark ? 1.5 : 1)
         }
         .buttonStyle(.plain)
-        .popover(isPresented: $showReactionDetails, arrowEdge: .bottom) {
+        .appPopover(isPresented: $showReactionDetails, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(message.reactions) { reaction in
                     Button {
@@ -85,7 +85,11 @@ extension MessageBubbleView {
     }
 
     var selectedNormalizedEmojis: Set<String> {
-        Set(message.reactions.map { ReactionSummary.normalizeEmoji($0.emoji) })
+        ReactionToggle.ownNormalizedEmojis(
+            on: message,
+            selfID: selfAccountID,
+            aliases: isZaloReactionStyle ? ["0"] : []
+        )
     }
 
     var actionButtonBackground: Color {

@@ -340,7 +340,7 @@ final class ZaloCallController {
             session = (media["sessId"] ?? media["session"] ?? data["sessId"])?.text ?? ""
             relays = ZaloCallRelay.extract(media.isEmpty ? data : media)
             phase = .ringing
-            if !NSApp.isActive, NotificationManager.shared.isEnabled {
+            if !NSApp.isActive, NotificationManager.shared.isEnabled(for: .zalo) {
                 NotificationManager.shared.notifyIncomingCall(account: MessagingAccountID(provider: .zalo, value: account))
             }
             let id = idValue

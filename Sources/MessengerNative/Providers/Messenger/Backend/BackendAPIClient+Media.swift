@@ -1,12 +1,35 @@
 import Foundation
 
 extension BackendAPIClient {
-    func media(attachmentID: String) async throws -> Data {
+    func media(attachmentID: String, variant: String? = nil) async throws -> Data {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
         let encoded = attachmentID.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        var path = "/v1/media/\(encoded)"
+        if let variant, !variant.isEmpty {
+            let encodedVariant = variant.addingPercentEncoding(withAllowedCharacters: allowed) ?? variant
+            path += "?variant=\(encodedVariant)"
+        }
         return try await Task.detached(priority: .userInitiated) {
-            try UnixHTTPTransport(socketPath: socketPath).request("GET", path: "/v1/media/\(encoded)", body: nil, accountID: accountID)
+            try UnixHTTPTransport(socketPath: socketPath).request("GET", path: path, body: nil, accountID: accountID)
         }.value
+    }
+
+    struct MediaStorageStats: Decodable, Sendable {
+        let dbVideoBlobCount: Int64
+        let dbVideoBlobBytes: Int64
+    }
+
+    struct MediaStorageClearResult: Decodable, Sendable {
+        let clearedCount: Int64
+        let freedBytes: Int64
+    }
+
+    func mediaStorageStats() async throws -> MediaStorageStats {
+        try await get("/v1/media/storage-stats")
+    }
+
+    func clearMediaVideoBlobs() async throws -> MediaStorageClearResult {
+        try await request("POST", path: "/v1/media/storage-clear", body: nil)
     }
 
     func media(url: String) async throws -> Data {

@@ -70,6 +70,8 @@ struct CachedAvatarView: View {
 }
 
 struct CachedPhotoView: View {
+    @AppStorage(SettingsService.PrefKey.appLanguage) private var appLanguageRaw = AppLanguage.system.rawValue
+    private var l10n: L10n { L10n(language: AppLanguage(rawValue: appLanguageRaw) ?? .system) }
     let urlString: String
     let maxWidth: CGFloat
     var ratio: CGFloat? = nil
@@ -117,7 +119,7 @@ struct CachedPhotoView: View {
                     .background(Color.primary.opacity(0.06), in: shape)
                 }
                 .buttonStyle(.plain)
-                .help("Retry loading image")
+                .help(l10n.common.retryLoadingImage)
             } else {
                 SkeletonBone(
                     width: placeholderWidth,

@@ -78,8 +78,8 @@ struct ComposerView: View {
             participants: store.threadParticipants,
             isGroup: store.activeThreadIsGroup,
             query: mentionQuery.query,
-            everyoneTitle: store.l10n.text("mọi người", "everyone"),
-            everyoneSubtitle: store.l10n.text("Nhắc đến mọi người trong cuộc trò chuyện này", "Mention everyone in this chat")
+            everyoneTitle: store.l10n.chat.mentionEveryoneTitle,
+            everyoneSubtitle: store.l10n.chat.mentionEveryoneSubtitle
         )
     }
 
@@ -183,7 +183,7 @@ struct ComposerView: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(accent)
                     if store.capabilities.contains(.outboxResolution) {
-                        Button(store.l10n.text("Đã kiểm tra, chưa gửi", "Checked, not sent")) {
+                        Button(store.l10n.chat.checkedNotSent) {
                             store.resolveUncertainSendAsNotSent(uncertainSend)
                         }
                         .font(.googleSans(size: 10.5, weight: .semibold))
@@ -244,7 +244,7 @@ struct ComposerView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
-                        .help("Cancel Reply (Esc)")
+                        .help(store.l10n.chat.cancelReplyHelp)
                     }
                     .padding(.horizontal, 14)
                     .padding(.bottom, 2)
@@ -274,7 +274,7 @@ struct ComposerView: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("Cancel Edit (Esc)")
+                    .help(store.l10n.chat.cancelEditHelp)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -291,9 +291,9 @@ struct ComposerView: View {
                                 .foregroundStyle(accent)
                         }
                         .buttonStyle(.plain)
-                        .help("Tin nhắn nhanh")
-                        .accessibilityLabel("Tin nhắn nhanh")
-                        .popover(isPresented: $showZaloQuickMessages, arrowEdge: .bottom) {
+                        .help(store.l10n.chat.quickMessages)
+                        .accessibilityLabel(store.l10n.chat.quickMessages)
+                        .appPopover(isPresented: $showZaloQuickMessages, arrowEdge: .bottom) {
                             ZaloQuickMessagesPicker(api: api) { item in
                                 if item.type == 1 {
                                     store.zaloSession?.sendQuickMedia(item)
@@ -338,10 +338,10 @@ struct ComposerView: View {
                                 .foregroundStyle(accent)
                         }
                         .buttonStyle(.plain)
-                        .help("Gửi danh thiếp Zalo")
-                        .accessibilityLabel("Gửi danh thiếp Zalo")
+                        .help(store.l10n.chat.sendZaloCard)
+                        .accessibilityLabel(store.l10n.chat.sendZaloCard)
                         .disabled(zalo.isSendingFile || store.selectedThreadID == nil)
-                        .popover(isPresented: $showZaloContacts, arrowEdge: .bottom) {
+                        .appPopover(isPresented: $showZaloContacts, arrowEdge: .bottom) {
                             ZaloContactPicker(api: api) { contact in
                                 showZaloContacts = false
                                 zalo.sendContactCard(contact)
@@ -363,7 +363,7 @@ struct ComposerView: View {
                         .help(store.l10n.sendSticker)
                         .accessibilityLabel(store.l10n.sendSticker)
                         .disabled(store.isSendingFile || store.isSendingPickerMedia || store.selectedThreadID == nil)
-                        .popover(isPresented: $isStickerPickerPresented, arrowEdge: .bottom) {
+                        .appPopover(isPresented: $isStickerPickerPresented, arrowEdge: .bottom) {
                             StickerPickerView(
                                 store: store,
                                 onSelect: { item in
@@ -394,7 +394,7 @@ struct ComposerView: View {
                         .help(store.l10n.sendGif)
                         .accessibilityLabel(store.l10n.sendGif)
                         .disabled(store.isSendingFile || store.isSendingPickerMedia || store.selectedThreadID == nil)
-                        .popover(isPresented: $isGifPickerPresented, arrowEdge: .bottom) {
+                        .appPopover(isPresented: $isGifPickerPresented, arrowEdge: .bottom) {
                             GifPickerView(
                                 store: store,
                                 onSelect: { item in
@@ -422,7 +422,7 @@ struct ComposerView: View {
                         .help(store.l10n.createPoll)
                         .accessibilityLabel(store.l10n.createPoll)
                         .disabled(store.isSendingFile || store.isSendingPickerMedia)
-                        .popover(isPresented: $isPollComposerPresented, arrowEdge: .bottom) {
+                        .appPopover(isPresented: $isPollComposerPresented, arrowEdge: .bottom) {
                             PollCreationView(store: store, onClose: { isPollComposerPresented = false })
                         }
                     }
@@ -455,8 +455,8 @@ struct ComposerView: View {
                                         Image(systemName: "doc")
                                         Text(file.name).lineLimit(1)
                                         if file.uncertain {
-                                            Button("Đã gửi") { store.zaloSession?.removePendingFile(file.id, delivered: true) }
-                                            Button("Chưa gửi") { store.zaloSession?.confirmPendingFileNotSent(file.id) }
+                                            Button(store.l10n.chat.statusDeliveredShort) { store.zaloSession?.removePendingFile(file.id, delivered: true) }
+                                            Button(store.l10n.chat.statusNotSentShort) { store.zaloSession?.confirmPendingFileNotSent(file.id) }
                                         } else {
                                             Button { store.zaloSession?.removePendingFile(file.id) } label: {
                                                 Image(systemName: "xmark.circle.fill")
@@ -475,13 +475,13 @@ struct ComposerView: View {
                             HStack(spacing: 0) {
                                 ForEach(visiblePastedImages) { image in
                                     PastedImageThumbnail(image: image, canRemove: !store.isSendingPastedImages,
-                                        removeLabel: store.l10n.text("Xóa ảnh", "Remove image")) {
+                                        removeLabel: store.l10n.chat.removeImage) {
                                         store.removePastedImage(image.id)
                                     }
                                     if store.activeProviderID == .zalo && image.state == .uncertain {
                                         VStack {
-                                            Button("Đã gửi") { store.removePastedImage(image.id) }
-                                            Button("Chưa gửi") { store.zaloSession?.confirmPastedImageNotSent(image.id) }
+                                            Button(store.l10n.chat.statusDeliveredShort) { store.removePastedImage(image.id) }
+                                            Button(store.l10n.chat.statusNotSentShort) { store.zaloSession?.confirmPastedImageNotSent(image.id) }
                                         }.font(.caption)
                                     }
                                 }
@@ -568,7 +568,7 @@ struct ComposerView: View {
                     .disabled(store.isSendingPastedImages)
                     .help(store.l10n.insertEmoji)
                     .accessibilityLabel(store.l10n.insertEmoji)
-                    .popover(isPresented: $isEmojiPickerPresented, arrowEdge: .bottom) {
+                    .appPopover(isPresented: $isEmojiPickerPresented, arrowEdge: .bottom) {
                         emojiPicker
                     }
                 }

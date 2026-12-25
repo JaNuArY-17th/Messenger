@@ -17,6 +17,7 @@ import (
 func registerMediaDownloadRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.DB) {
 	mux.HandleFunc("GET /v1/media/{attachmentID}", func(w http.ResponseWriter, r *http.Request) {
 		attID := r.PathValue("attachmentID")
+		isPreviewOnly := r.URL.Query().Get("variant") == "preview"
 		var messageID, playableURL, previewURL, mimeType, directPath, mediaType, objectID, serverMediaType string
 		var mediaKey, fileSHA256, fileEncSHA256, localData []byte
 		var attachmentKind string
@@ -27,6 +28,10 @@ func registerMediaDownloadRoute(mux *http.ServeMux, state *messengerRuntime, db 
 			return
 		}
 		if len(localData) > 0 {
+			if isPreviewOnly && strings.HasPrefix(strings.ToLower(mimeType), "video/") {
+				http.Error(w, "preview image is unavailable", http.StatusNotFound)
+				return
+			}
 			writeMedia(w, localData, mimeType)
 			return
 		}
@@ -60,6 +65,10 @@ func registerMediaDownloadRoute(mux *http.ServeMux, state *messengerRuntime, db 
 		}
 
 		if isEncrypted != 0 && len(mediaKey) > 0 {
+			if isPreviewOnly {
+				http.Error(w, "preview image is unavailable", http.StatusNotFound)
+				return
+			}
 			waType := waMediaTypeFromString(mediaType)
 			effectiveDirectPath := directPath
 			if effectiveDirectPath == "" && strings.HasPrefix(playableURL, "/") {
@@ -128,6 +137,26 @@ func registerMediaDownloadRoute(mux *http.ServeMux, state *messengerRuntime, db 
 				playableURL = firstNonEmpty(freshPlayable, playableURL)
 				previewURL = firstNonEmpty(freshPreview, previewURL)
 			}
+		}
+
+		if isPreviewOnly {
+			if previewURL == "" {
+				http.Error(w, "preview image is unavailable", http.StatusNotFound)
+				return
+			}
+			payload, remoteMIME, err := fetchMetaMedia(ctx, state, previewURL, "")
+			if err != nil && isMediaExpiredHTTPStatus(err) {
+				if _, freshPreview, refreshErr := refreshLightspeedAttachmentURL(ctx, state, attID, playableURL, previewURL); refreshErr == nil && freshPreview != "" {
+					previewURL = freshPreview
+					payload, remoteMIME, err = fetchMetaMedia(ctx, state, previewURL, "")
+				}
+			}
+			if err != nil || len(payload) == 0 {
+				http.Error(w, "Messenger preview download failed", http.StatusBadGateway)
+				return
+			}
+			writeMedia(w, payload, remoteMIME)
+			return
 		}
 
 		downloadFirstCandidate := func(pURL, prevURL string) ([]byte, string, error) {

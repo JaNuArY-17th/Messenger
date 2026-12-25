@@ -79,7 +79,7 @@ struct InThreadSearchView: View {
                 .foregroundStyle(.secondary)
 
             TextField(
-                store.l10n.text("Tìm kiếm trong cuộc trò chuyện", "Search in conversation"),
+                store.l10n.chat.searchInConversation,
                 text: $query
             )
             .textFieldStyle(.plain)
@@ -94,7 +94,7 @@ struct InThreadSearchView: View {
             if !trimmedQuery.isEmpty {
                 Text(store.activeProviderID == .zalo && selectedMatchIndex != nil
                      ? "\((selectedMatchIndex ?? 0) + 1)/\(matches.count)"
-                     : store.l10n.text("\(matches.count) kết quả", "\(matches.count) results"))
+                     : store.l10n.chat.searchResultsCount(matches.count))
                     .font(.googleSans(size: 11.5, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -134,11 +134,11 @@ struct InThreadSearchView: View {
         } else if matches.isEmpty {
             VStack(spacing: 6) {
                 Spacer()
-                Text(store.l10n.text("Không tìm thấy tin nhắn nào", "No messages found"))
+                Text(store.l10n.chat.noMessagesFound)
                     .font(.googleSans(size: 13.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                 if store.activeProviderID == .messenger {
-                    Text(store.l10n.text("Tìm trong tin nhắn đã đồng bộ", "Searched synced messages"))
+                    Text(store.l10n.chat.searchedSyncedMessages)
                         .font(.googleSans(size: 11.5))
                         .foregroundStyle(.tertiary)
                 }
@@ -166,7 +166,7 @@ struct InThreadSearchView: View {
 
     private func resultRow(_ match: InThreadMessageMatch) -> some View {
         let sender = match.senderName.isEmpty
-            ? (match.outgoing ? store.l10n.text("Bạn", "You") : (store.activeThread?.title ?? ""))
+            ? (match.outgoing ? store.l10n.common.you : (store.activeThread?.title ?? ""))
             : match.senderName
         let timeText = InThreadSearchFormatting.relativeTime(
             timestampMs: match.timestamp,

@@ -4,6 +4,8 @@ struct ErrorToastView: View {
     let message: String
     let onDismiss: () -> Void
 
+    @AppStorage(SettingsService.PrefKey.appLanguage) private var appLanguageRaw = AppLanguage.system.rawValue
+    private var l10n: L10n { L10n(language: AppLanguage(rawValue: appLanguageRaw) ?? .system) }
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
 
@@ -29,7 +31,7 @@ struct ErrorToastView: View {
                     .foregroundStyle(liquidGlassEnabled ? Color.secondary : Color.white.opacity(0.82))
             }
             .buttonStyle(.plain)
-            .help("Dismiss")
+            .help(l10n.common.dismiss)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)

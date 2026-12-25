@@ -106,17 +106,25 @@ final class ChatRowHeightCache {
         if let reply = msg.replyTo, let size = reply.mediaSize(maxWidth: min(112, config.maxBubbleWidth)) {
             total += 20 + size.height
         } else if let reply = msg.replyTo {
+            let replyHeaderFont = GoogleSansFont.nsFont(size: 12, weight: .regular)
+            let replyHeaderHeight = MetaEmojiText.fixedLineHeight(for: replyHeaderFont)
             let replyFont = GoogleSansFont.nsFont(size: 13, weight: .regular)
+            let replyLineHeight = MetaEmojiText.fixedLineHeight(for: replyFont)
+            let maxQuoteTextHeight = ceil(replyLineHeight * 2)
             let replyText = reply.snippet.isEmpty ? "Quote unavailable" : reply.snippet
             let maxReplyW = max(80, config.maxBubbleWidth - 24)
-            let rect = (replyText as NSString).boundingRect(
-                with: CGSize(width: maxReplyW, height: 34),
-                options: [.usesLineFragmentOrigin, .usesFontLeading],
-                attributes: [.font: replyFont]
+            let replyAttr = MetaEmojiText.makeNSAttributedString(
+                text: replyText,
+                font: replyFont,
+                textColor: .secondaryLabelColor
             )
-            // header (16) + spacing (4) + quote padding (14) = 34
+            let rect = replyAttr.boundingRect(
+                with: CGSize(width: maxReplyW, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading]
+            )
+            // header line + spacing (4) + quote padding (14)
             // (VStack spacing 3 cancels replyPreview's padding(.bottom, -3))
-            total += 34 + min(34, ceil(rect.height))
+            total += replyHeaderHeight + 4 + min(maxQuoteTextHeight, ceil(rect.height)) + 14
         }
 
         // Attachments
@@ -132,11 +140,7 @@ final class ChatRowHeightCache {
                 let h = min(112, max(56, 96 / ratio))
                 total += ceil(h) + 4
             case "video":
-                if config.isZaloReactionStyle {
-                    total += ceil(ZaloInlineVideoView.size(for: att, maxWidth: min(280, config.maxBubbleWidth)).height) + 4
-                } else {
-                    total += 184
-                }
+                total += ceil(VideoPreviewBubble.size(for: att, maxWidth: min(280, config.maxBubbleWidth)).height) + 4
             case "audio":
                 total += 56
             case "file":
@@ -192,25 +196,12 @@ final class ChatRowHeightCache {
                 let vPad: CGFloat = config.isCompact ? 14 : 18
                 let font = GoogleSansFont.nsFont(size: config.fontSize, weight: .regular)
                 let textWidth = max(44, config.maxBubbleWidth - hPad)
-                let rect = (msg.text as NSString).boundingRect(
-                    with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
-                    options: [.usesLineFragmentOrigin, .usesFontLeading],
-                    attributes: [.font: font]
+                let textHeight = measureTextBubbleHeight(
+                    message: msg,
+                    config: config,
+                    font: font,
+                    maxTextWidth: textWidth
                 )
-                var textHeight = ceil(rect.height)
-                if MetaEmojiText.containsMetaEmoji(msg.text) {
-                    let emojiAttr = MetaEmojiText.makeNSAttributedString(
-                        text: msg.text,
-                        font: font,
-                        textColor: .labelColor
-                    )
-                    let emojiRect = emojiAttr.boundingRect(
-                        with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
-                        options: [.usesLineFragmentOrigin, .usesFontLeading]
-                    )
-                    let minLine = ceil(MetaEmojiText.inlineEmojiSize(for: config.fontSize))
-                    textHeight = max(textHeight, ceil(emojiRect.height), minLine)
-                }
                 total += max(config.isCompact ? 30 : 34, textHeight + (showZaloTime ? 17 : 0) + vPad)
             }
         }
@@ -223,5 +214,29 @@ final class ChatRowHeightCache {
         }
 
         return max(config.isCompact ? 30 : 34, ceil(total))
+    }
+
+    /// Single source of truth for text-bubble vertical measurement shared by
+    /// `ChatRowHeightCache` and `FastTextMessageCellView.layout()`.
+    static func measureTextBubbleHeight(
+        message: Message,
+        config: ChatTableRenderConfig,
+        font: NSFont,
+        maxTextWidth: CGFloat
+    ) -> CGFloat {
+        let boldFont = GoogleSansFont.nsFont(size: config.fontSize, weight: .semibold)
+        let attr = MetaEmojiText.makeNSAttributedString(
+            text: message.text,
+            font: font,
+            textColor: .labelColor,
+            mentions: message.mentions,
+            mentionFont: boldFont
+        )
+        let rect = attr.boundingRect(
+            with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        )
+        let minLine = MetaEmojiText.fixedLineHeight(for: font)
+        return max(minLine, ceil(rect.height))
     }
 }

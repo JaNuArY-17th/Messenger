@@ -43,12 +43,13 @@ final class ThreadPageMergerTests: XCTestCase {
         let page = [
             backendThread("thread-1", title: "First", snippet: "new message", unread: true),
             backendThread("thread-new", title: "New", snippet: "hello", unread: true),
-            backendThread("thread-muted", title: "Muted", snippet: "hidden", unread: true, muted: true)
+            backendThread("thread-muted", title: "Muted", snippet: "hidden", unread: true, muted: true),
+            backendThread("thread-outgoing", title: "Sent", snippet: "me", unread: true, lastMessageOutgoing: true)
         ]
 
         let result = ThreadPageMerger.replacingFirstPage(page, in: existing, retainExistingPages: true)
 
-        XCTAssertEqual(result.threads.map(\.id), ["thread-1", "thread-new", "thread-muted", "thread-older"])
+        XCTAssertEqual(result.threads.map(\.id), ["thread-1", "thread-new", "thread-muted", "thread-outgoing", "thread-older"])
         XCTAssertEqual(result.unreadNotificationCandidates.map(\.id), ["thread-1", "thread-new"])
     }
 
@@ -66,7 +67,14 @@ final class ThreadPageMergerTests: XCTestCase {
         ThreadItem(id: id, href: "/t/\(id)/", title: title, snippet: snippet, timestampText: "", isUnread: isUnread)
     }
 
-    private func backendThread(_ id: String, title: String, snippet: String = "", unread: Bool = false, muted: Bool = false) -> BackendThread {
-        BackendThread(id: id, title: title, snippet: snippet, updatedAt: 0, unread: unread, muted: muted)
+    private func backendThread(
+        _ id: String,
+        title: String,
+        snippet: String = "",
+        unread: Bool = false,
+        muted: Bool = false,
+        lastMessageOutgoing: Bool = false
+    ) -> BackendThread {
+        BackendThread(id: id, title: title, snippet: snippet, lastMessageOutgoing: lastMessageOutgoing, updatedAt: 0, unread: unread, muted: muted)
     }
 }

@@ -2,7 +2,7 @@ import SwiftUI
 
 extension ZaloStore {
     func rescheduleLocalReminders() async {
-        guard let api, let account, NotificationManager.shared.isEnabled,
+        guard let api, let account, NotificationManager.shared.isEnabled(for: .zalo),
               let reminders = try? await api.allLocalReminders() else { return }
         for item in reminders where !item.completed && item.remindAt > Int64(Date().timeIntervalSince1970 * 1000) {
             guard self.account == account, !Task.isCancelled else { return }

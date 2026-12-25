@@ -136,8 +136,13 @@ extension ZaloStore {
             unreadTotalCount = visibleZaloThreads.filter(\.isUnread).count
             if notify {
                 for thread in ZaloNotificationCandidates.newMessages(previous: previousVisible, current: visibleZaloThreads) {
-                    NotificationManager.shared.notifyZaloMessage(thread, account: account,
-                        accountName: profile?.name ?? "Zalo")
+                    NotificationManager.shared.notifyZaloMessage(
+                        thread,
+                        account: account,
+                        accountName: profile?.name ?? "Zalo",
+                        isSelectedThread: thread.id == selectedThreadID,
+                        isGroup: groupIDs.contains(thread.id) || thread.id.hasPrefix("g-")
+                    )
                 }
             }
             return true

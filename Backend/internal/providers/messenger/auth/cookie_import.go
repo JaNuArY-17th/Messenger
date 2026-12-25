@@ -211,7 +211,7 @@ func tableHasColumn(db *sql.DB, table, column string) bool {
 func chromiumSafeStorageKey(service string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	secret, err := exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password", "-wa", service).Output()
+	secret, err := exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password", "-w", "-s", service).Output()
 	password := []byte("peanuts")
 	if err == nil && strings.TrimSpace(string(secret)) != "" {
 		password = []byte(strings.TrimSpace(string(secret)))

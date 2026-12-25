@@ -262,20 +262,15 @@ final class FastTextMessageCellView: NSTableCellView {
         let pillColor = message.isOutgoing
             ? NSColor.white.withAlphaComponent(0.18)
             : NSColor.systemBlue.withAlphaComponent(isDark ? 0.28 : 0.16)
-        if (message.mentions?.isEmpty == false) || MetaEmojiText.containsMetaEmoji(message.text)
-            || config.zaloSearchQuery?.isEmpty == false {
-            messageLabel.attributedStringValue = MetaEmojiText.makeNSAttributedString(
-                text: message.text,
-                font: font,
-                textColor: textColor,
-                mentions: message.mentions,
-                mentionFont: boldFont,
-                mentionBackground: pillColor,
-                searchQuery: config.zaloSearchQuery
-            )
-        } else {
-            messageLabel.stringValue = message.text
-        }
+        messageLabel.attributedStringValue = MetaEmojiText.makeNSAttributedString(
+            text: message.text,
+            font: font,
+            textColor: textColor,
+            mentions: message.mentions,
+            mentionFont: boldFont,
+            mentionBackground: pillColor,
+            searchQuery: config.zaloSearchQuery
+        )
         bubbleContainer.alphaValue = message.isOptimistic ? 0.7 : 1.0
         if isHighlighted {
             bubbleContainer.layer?.borderWidth = 2
@@ -451,17 +446,12 @@ final class FastTextMessageCellView: NSTableCellView {
         let fitted = messageLabel.sizeThatFits(NSSize(width: maxTextW, height: .greatestFiniteMagnitude))
         let textW = min(maxTextW, ceil(fitted.width))
         let font = messageLabel.font ?? GoogleSansFont.nsFont(size: config.fontSize, weight: .regular)
-        let measuredH = ceil((message.text as NSString).boundingRect(
-            with: CGSize(width: maxTextW, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: font]
-        ).height)
-        let textH: CGFloat
-        if MetaEmojiText.containsMetaEmoji(message.text) {
-            textH = max(measuredH, ceil(fitted.height))
-        } else {
-            textH = min(ceil(fitted.height), measuredH)
-        }
+        let textH = ChatRowHeightCache.measureTextBubbleHeight(
+            message: message,
+            config: config,
+            font: font,
+            maxTextWidth: maxTextW
+        )
         let timeExtraH: CGFloat = !timeLabel.isHidden ? 17 : 0
         let timeW: CGFloat = !timeLabel.isHidden ? ceil(timeLabel.sizeThatFits(NSSize(width: maxTextW, height: 16)).width) : 0
         let contentW = max(textW, timeW)
@@ -621,7 +611,7 @@ final class FastTextMessageCellView: NSTableCellView {
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let msg = currentMessage, let actions = currentActions, let config = currentConfig else { return nil }
         let menu = NSMenu()
-        let copyItem = NSMenuItem(title: actions.l10n.text("Sao chép", "Copy"), action: #selector(handleCopy), keyEquivalent: "")
+        let copyItem = NSMenuItem(title: actions.l10n.common.copy, action: #selector(handleCopy), keyEquivalent: "")
         copyItem.target = self
         menu.addItem(copyItem)
         if actions.onZaloPin != nil && !msg.isOptimistic {
@@ -636,7 +626,7 @@ final class FastTextMessageCellView: NSTableCellView {
         }
 
         if config.capabilities.contains(.replies) {
-            let replyItem = NSMenuItem(title: actions.l10n.text("Trả lời", "Reply"), action: #selector(handleReply), keyEquivalent: "")
+            let replyItem = NSMenuItem(title: actions.l10n.chat.reply, action: #selector(handleReply), keyEquivalent: "")
             replyItem.target = self
             menu.addItem(replyItem)
         }
@@ -648,17 +638,17 @@ final class FastTextMessageCellView: NSTableCellView {
                 item.target = self
                 reactMenu.addItem(item)
             }
-            let reactRoot = NSMenuItem(title: actions.l10n.text("Thả cảm xúc", "React"), action: nil, keyEquivalent: "")
+            let reactRoot = NSMenuItem(title: actions.l10n.chat.react, action: nil, keyEquivalent: "")
             reactRoot.submenu = reactMenu
             menu.addItem(reactRoot)
         }
         if config.capabilities.contains(.forwarding) && msg.canForward {
-            let forwardItem = NSMenuItem(title: actions.l10n.text("Chuyển tiếp", "Forward"), action: #selector(handleForward), keyEquivalent: "")
+            let forwardItem = NSMenuItem(title: actions.l10n.chat.forwardMessage, action: #selector(handleForward), keyEquivalent: "")
             forwardItem.target = self
             menu.addItem(forwardItem)
         }
         if config.capabilities.contains(.editing) && msg.isOutgoing {
-            let editItem = NSMenuItem(title: actions.l10n.text("Chỉnh sửa", "Edit"), action: #selector(handleEdit), keyEquivalent: "")
+            let editItem = NSMenuItem(title: actions.l10n.chat.editMessage, action: #selector(handleEdit), keyEquivalent: "")
             editItem.target = self
             menu.addItem(editItem)
         }

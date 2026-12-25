@@ -53,7 +53,7 @@ struct PollCreationView: View {
             pollField(store.l10n.pollQuestionPlaceholder, text: $question, field: .question)
 
             ScrollViewReader { proxy in
-                ScrollView {
+                CustomScrollView {
                     VStack(spacing: 8) {
                         ForEach(options.indices, id: \.self) { index in
                             HStack(spacing: 6) {

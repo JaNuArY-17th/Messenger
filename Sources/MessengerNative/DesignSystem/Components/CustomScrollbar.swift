@@ -159,11 +159,15 @@ struct CustomScrollView<Content: View>: View {
     }
 }
 
-/// Minimal floating capsule scrollbar thumb without any background track or container.
+/// Minimal floating capsule scrollbar thumb that switches between Liquid Glass and Solid style.
 struct CustomScrollbarOverlay: View {
     @Bindable var model: ScrollMetricsModel
     @State private var dragStartOffset: CGFloat?
     @State private var dragGestureID = UUID()
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private let verticalInset: CGFloat = 6
     private let trailingInset: CGFloat = 4
@@ -171,6 +175,10 @@ struct CustomScrollbarOverlay: View {
     #if DEBUG && INJECTION
     @ObservedObject var injection = InjectionObserver.shared
     #endif
+
+    private var usesGlass: Bool {
+        liquidGlassEnabled && !reduceTransparency
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -189,9 +197,7 @@ struct CustomScrollbarOverlay: View {
                         .frame(width: 16, height: geo.size.height)
                         .contentShape(Rectangle())
 
-                    Capsule()
-                        .fill(Color.primary.opacity(isActive ? 0.42 : 0.28))
-                        .frame(width: isActive ? 7 : 6, height: thumbHeight)
+                    scrollbarThumb(isActive: isActive, thumbHeight: thumbHeight)
                         .offset(x: -trailingInset, y: thumbY)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
@@ -229,6 +235,33 @@ struct CustomScrollbarOverlay: View {
             }
         }
         .frame(width: 16)
+    }
+
+    @ViewBuilder
+    private func scrollbarThumb(isActive: Bool, thumbHeight: CGFloat) -> some View {
+        if usesGlass {
+            Capsule()
+                .fill(Color.primary.opacity(isActive ? 0.28 : 0.16))
+                .frame(width: isActive ? 8 : 6.5, height: thumbHeight)
+                .nativeGlass(in: Capsule())
+                .overlay {
+                    Capsule()
+                        .strokeBorder(
+                            Color.white.opacity(colorScheme == .dark ? 0.24 : 0.55),
+                            lineWidth: 0.5
+                        )
+                        .allowsHitTesting(false)
+                }
+                .shadow(
+                    color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.10),
+                    radius: isActive ? 4 : 2.5,
+                    y: 1
+                )
+        } else {
+            Capsule()
+                .fill(Color.primary.opacity(isActive ? 0.45 : 0.28))
+                .frame(width: isActive ? 7 : 6, height: thumbHeight)
+        }
     }
 }
 

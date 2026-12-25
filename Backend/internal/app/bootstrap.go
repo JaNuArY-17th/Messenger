@@ -34,6 +34,18 @@ func Run(args []string) int {
 		}
 		return 0
 	}
+	if len(args) > 0 && args[0] == "cookie-import" && len(args) >= 2 && args[1] == "--from-default-browser" {
+		site, browserApp, err := auth.ParseDefaultBrowserCookieArgs(args[1:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		if err := auth.RunDefaultBrowserCookieImport(context.Background(), site, browserApp, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
 	if len(args) > 0 && args[0] == "instagram-cookie-login" {
 		if len(args) != 1 {
 			fmt.Fprintln(os.Stderr, "instagram-cookie-login takes no arguments")

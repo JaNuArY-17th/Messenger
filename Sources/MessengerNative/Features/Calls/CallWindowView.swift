@@ -42,15 +42,15 @@ struct CallWindowView: View {
                     Button { session.closeWindow() } label: {
                         Image(systemName: "xmark").frame(width: 32, height: 32)
                             .background(.white.opacity(0.12), in: Circle())
-                    }.help("Hide call window")
+                    }.help(L10n(language: AppLanguage(rawValue: UserDefaults.standard.string(forKey: SettingsService.PrefKey.appLanguage) ?? "") ?? .system).calls.hideWindow)
                 }
                 Spacer()
                 HStack(spacing: 18) {
                     if session.phase == .signIn {
-                        Button("Sign in") { session.authenticate() }
+                        Button(L10n(language: AppLanguage(rawValue: UserDefaults.standard.string(forKey: SettingsService.PrefKey.appLanguage) ?? "") ?? .system).auth.signIn) { session.authenticate() }
                     } else if session.phase == .incoming {
-                        Button("Decline") { session.decline() }.tint(.red)
-                        Button("Answer") { session.answer() }.tint(.green)
+                        Button(L10n(language: AppLanguage(rawValue: UserDefaults.standard.string(forKey: SettingsService.PrefKey.appLanguage) ?? "") ?? .system).calls.decline) { session.decline() }.tint(.red)
+                        Button(L10n(language: AppLanguage(rawValue: UserDefaults.standard.string(forKey: SettingsService.PrefKey.appLanguage) ?? "") ?? .system).calls.answer) { session.answer() }.tint(.green)
                     } else if session.phase == .inCall {
                         control(session.muted ? "mic.slash.fill" : "mic.fill", label: "Toggle microphone") {
                             session.toggleMicrophone()
@@ -62,18 +62,18 @@ struct CallWindowView: View {
                         }
                         control("phone.down.fill", label: "End call", destructive: true) { session.end() }
                     } else if session.phase == .listening, session.retryDestination != nil {
-                        Button("Call again") { session.retryCall() }
+                        Button(L10n(language: AppLanguage(rawValue: UserDefaults.standard.string(forKey: SettingsService.PrefKey.appLanguage) ?? "") ?? .system).calls.callAgain) { session.retryCall() }
                     } else if session.phase == .unconfirmed {
                         if session.retryDestination != nil {
-                            Button("Call again") { session.retryCall() }
+                            Button(L10n(language: AppLanguage(rawValue: UserDefaults.standard.string(forKey: SettingsService.PrefKey.appLanguage) ?? "") ?? .system).calls.callAgain) { session.retryCall() }
                         }
-                        Button("Show page") { session.toggleWebFallback() }
-                        Button("Reconnect") { session.reload() }
+                        Button(L10n(language: AppLanguage(rawValue: UserDefaults.standard.string(forKey: SettingsService.PrefKey.appLanguage) ?? "") ?? .system).calls.showPage) { session.toggleWebFallback() }
+                        Button(L10n(language: AppLanguage(rawValue: UserDefaults.standard.string(forKey: SettingsService.PrefKey.appLanguage) ?? "") ?? .system).calls.reconnect) { session.reload() }
                     } else if case .failed = session.phase {
                         if session.retryDestination != nil {
-                            Button("Call again") { session.retryCall() }
+                            Button(L10n(language: AppLanguage(rawValue: UserDefaults.standard.string(forKey: SettingsService.PrefKey.appLanguage) ?? "") ?? .system).calls.callAgain) { session.retryCall() }
                         }
-                        Button("Reconnect") { session.reload() }
+                        Button(L10n(language: AppLanguage(rawValue: UserDefaults.standard.string(forKey: SettingsService.PrefKey.appLanguage) ?? "") ?? .system).calls.reconnect) { session.reload() }
                     }
                 }
             }

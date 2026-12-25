@@ -20,7 +20,7 @@ extension MessengerStore {
               let tid = selectedThreadID ?? activeHeader?.threadId else { return }
         let key = draftKey(accountID: BackendProcess.shared.activeAccountID, threadID: tid)
         if !mediaService.appendPastedImages(images, key: key) {
-            fileSendErrorMessage = l10n.text("Ảnh vượt quá giới hạn 50 MB.", "An image exceeds the 50 MB limit.")
+            fileSendErrorMessage = l10n.errors.imageExceedsLimit
         }
     }
 

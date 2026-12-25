@@ -50,6 +50,7 @@ struct ChatTableRenderConfig: Equatable {
     var zaloSearchQuery: String? = nil
     var zaloCanModerate: Bool = false
     var themeChatBackground: Color? = nil
+    var selfAccountID: String? = nil
 }
 
 struct ChatTableActions {
@@ -155,7 +156,7 @@ final class ChatHostingCellView: NSTableCellView {
         hostingView = NSHostingView(rootView: AnyView(EmptyView()))
         hostingView.translatesAutoresizingMaskIntoConstraints = false
         if #available(macOS 13.0, *) {
-            hostingView.sizingOptions = .intrinsicContentSize
+            hostingView.sizingOptions = []
         }
         hostingView.wantsLayer = true
         hostingView.layer?.masksToBounds = false
@@ -1320,6 +1321,7 @@ struct NativeMessageTableView: NSViewRepresentable {
                     capabilities: config.capabilities,
                     isReplyHighlighted: isHighlighted,
                     zaloSearchQuery: config.zaloSearchQuery,
+                    selfAccountID: config.selfAccountID,
                     containerWidth: tableView.bounds.width,
                     onNavigateToReply: { id, unavailable in actions.onNavigateToReply(id, unavailable) },
                     onReply: { actions.onReply(msg) },

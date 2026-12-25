@@ -381,7 +381,7 @@ struct ZaloFloatingCallView: View {
         ) {
             showDevices = true
         }
-        .popover(isPresented: $showDevices) {
+        .appPopover(isPresented: $showDevices) {
             ZaloCallDeviceSettings()
                 .padding(16)
                 .frame(width: 300)

@@ -71,7 +71,7 @@ extension MessengerStore {
               let tid = selectedThreadID ?? activeHeader?.threadId,
               let socketPath = nativeBackendSocketPath,
               let staging = BackendProcess.shared.stagingDirectory else {
-            fileSendErrorMessage = l10n.text("Không thể gửi ảnh lúc này.", "Cannot send images right now.")
+            fileSendErrorMessage = l10n.errors.cannotSendImagesNow
             return
         }
         let account = BackendProcess.shared.activeAccountID
@@ -79,7 +79,7 @@ extension MessengerStore {
         let images = pastedImages.filter { $0.state == .ready }
         // An uncertain image must be resolved or removed before sending the draft.
         guard !pastedImages.contains(where: { $0.state == .uncertain }), !images.isEmpty else {
-            fileSendErrorMessage = l10n.text("Kiểm tra tin nhắn trước khi gửi lại ảnh chưa xác nhận.", "Check the conversation before retrying an unconfirmed image.")
+            fileSendErrorMessage = l10n.errors.checkUnconfirmedImage
             return
         }
         let text = currentDraft
@@ -154,7 +154,7 @@ extension MessengerStore {
                             mimeType: image.mimeType,
                             threadID: tid
                         )
-                        self.fileSendErrorMessage = self.l10n.text("Gửi ảnh thất bại.", "Image send failed.")
+                        self.fileSendErrorMessage = self.l10n.errors.imageSendFailed
                         continue
                     }
                     guard result.state == "sent" else {
@@ -191,9 +191,9 @@ extension MessengerStore {
                         if case .connectionFailed = error { return true }
                         return false
                     }) == true {
-                        self.fileSendErrorMessage = self.l10n.text("Gửi ảnh thất bại. Bạn có thể thử lại.", "Image send failed. You can retry.")
+                        self.fileSendErrorMessage = self.l10n.errors.imageSendFailedRetry
                     } else {
-                        self.fileSendErrorMessage = self.l10n.text("Kiểm tra hội thoại trước khi gửi lại ảnh chưa xác nhận.", "Check the conversation before retrying an unconfirmed image.")
+                        self.fileSendErrorMessage = self.l10n.errors.checkUnconfirmedImage
                         await self.reloadUncertainSends(socketPath: socketPath)
                     }
                 }

@@ -49,7 +49,12 @@ struct NativeGlass<S: Shape>: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if !liquidGlassEnabled || reduceTransparency {
-            content.background(Color(nsColor: .controlBackgroundColor), in: shape)
+            content.background(
+                colorScheme == .dark
+                    ? Color(white: 0.20)
+                    : Color(red: 0.89, green: 0.90, blue: 0.92),
+                in: shape
+            )
         } else if #available(macOS 26.0, *) {
             content.glassEffect(clear ? .clear : .regular, in: shape)
         } else {
@@ -165,7 +170,7 @@ struct LiquidGlassBackground: View {
             if liquidGlassEnabled && !reduceTransparency {
                 ZStack {
                     Rectangle().fill(.ultraThinMaterial)
-                    (colorScheme == .dark ? Color(white: 0.10) : Color(white: 0.95))
+                    (colorScheme == .dark ? Color(white: 0.20) : Color(white: 0.95))
                         .opacity(0.10)
                 }
             } else {

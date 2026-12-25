@@ -25,7 +25,7 @@ struct PastedImageThumbnail: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.yellow)
                     .padding(4)
-                    .accessibilityLabel("Send unconfirmed")
+                    .accessibilityLabel(L10n(language: AppLanguage(rawValue: UserDefaults.standard.string(forKey: SettingsService.PrefKey.appLanguage) ?? "") ?? .system).chat.sendUnconfirmed)
             }
         }
         .padding(.top, 9)

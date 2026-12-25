@@ -33,11 +33,11 @@ struct E2EEPinOverlayView: View {
                 }
 
                 VStack(spacing: 7) {
-                    Text("Mở khóa đoạn chat")
+                    Text(store.l10n.auth.unlockChatsTitle)
                         .font(.googleSans(size: 18, weight: .bold))
                         .multilineTextAlignment(.center)
 
-                    Text("Nhập mã PIN 6 chữ số để đồng bộ và mở khóa lịch sử chat được mã hóa đầu cuối.")
+                    Text(store.l10n.auth.unlockChatsBody)
                         .font(.googleSans(size: 12.5))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -71,9 +71,9 @@ struct E2EEPinOverlayView: View {
                         ProgressView()
                             .controlSize(.small)
                             .tint(accent)
-                        Text("Đang xác minh mã PIN…")
+                        Text(store.l10n.auth.verifyingPin)
                     } else {
-                        Text("Mã PIN sẽ được xác minh khi nhập đủ 6 số")
+                        Text(store.l10n.auth.pinAutoVerifyHint)
                     }
                 }
                 .font(.googleSans(size: 11.5, weight: .medium))
@@ -81,7 +81,7 @@ struct E2EEPinOverlayView: View {
                 .multilineTextAlignment(.center)
 
                 VStack(spacing: 8) {
-                    Button("Dùng mã khôi phục") {
+                    Button(store.l10n.auth.useRecoveryCode) {
                         store.openRestoreMessagesSheet()
                     }
                     .buttonStyle(.plain)
@@ -89,7 +89,7 @@ struct E2EEPinOverlayView: View {
                     .foregroundStyle(accent)
                     .disabled(store.isSubmittingRestore)
 
-                    Button("Bỏ qua tạm thời") {
+                    Button(store.l10n.auth.skipForNow) {
                         store.dismissE2EEPinChallenge()
                     }
                     .buttonStyle(.plain)

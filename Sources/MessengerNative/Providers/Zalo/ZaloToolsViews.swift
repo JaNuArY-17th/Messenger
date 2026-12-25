@@ -15,13 +15,13 @@ enum ZaloToolPage: String, Identifiable {
 
     func title(_ l10n: L10n) -> String {
         switch self {
-        case .savedMessages: l10n.text("Tin đã lưu trên máy", "Saved messages")
-        case .wallpaper: l10n.text("Hình nền hội thoại", "Chat wallpaper")
-        case .category: l10n.text("Phân loại hội thoại", "Conversation category")
-        case .scheduledMessages: l10n.text("Tin nhắn hẹn giờ", "Scheduled messages")
-        case .reminders: l10n.text("Nhắc hẹn", "Reminders")
-        case .localReminders: l10n.text("Nhắc hẹn trên máy", "Local reminders")
-        case .groupTools: l10n.text("Công cụ nhóm Zalo", "Zalo group tools")
+        case .savedMessages: l10n.threadInfo.savedMessages
+        case .wallpaper: l10n.threadInfo.chatWallpaper
+        case .category: l10n.threadInfo.conversationCategory
+        case .scheduledMessages: l10n.threadInfo.scheduledMessages
+        case .reminders: l10n.threadInfo.reminders
+        case .localReminders: l10n.threadInfo.localReminders
+        case .groupTools: l10n.threadInfo.zaloGroupTools
         }
     }
 }

@@ -179,4 +179,112 @@ final class ChatRowHeightCalculatorTests: XCTestCase {
         XCTAssertEqual(wideBadgeFrame.minX, shortIncoming.minX)
         XCTAssertEqual(wideBadgeFrame.minY, shortIncoming.maxY - ReactionBadgeStyle.bubbleOverlap)
     }
+
+    @MainActor
+    func testInlineEmojiDoesNotInflateSingleLineBubbleHeight() {
+        GoogleSansFont.registerBundledFaces()
+        let cache = ChatRowHeightCache()
+        let config = ChatTableRenderConfig(
+            threadID: "t1",
+            isGroup: false,
+            headerTitle: "Alice",
+            headerAvatarURL: nil,
+            maxBubbleWidth: 360,
+            accentColor: .blue,
+            themeGradient: [],
+            themeIncoming: nil,
+            themeOutgoingText: nil,
+            themeIncomingText: nil,
+            fontSize: 14,
+            fontID: AppFontManager.defaultFontID,
+            cornerRadius: 18,
+            isCompact: false,
+            isVietnamese: true,
+            capabilities: .messenger,
+            colorScheme: .dark,
+            liquidGlassEnabled: false
+        )
+        let grouping = MessageGroupInfo(position: .middle, samePrev: true, sameNext: true, isThreadFinal: false)
+        let plain = Message(id: "p1", senderName: "Alice", isOutgoing: false, text: "Mai chưa biết có thời gian k. Sáng thì YEP r")
+        let withEmoji = Message(id: "e1", senderName: "Alice", isOutgoing: false, text: "E cứ tl đi mai c đọc nhé 🤣")
+
+        let plainH = cache.height(for: .message(id: plain.id, message: plain, grouping: grouping, isFirstMessage: false, isHighlighted: false), config: config)
+        let emojiH = cache.height(for: .message(id: withEmoji.id, message: withEmoji, grouping: grouping, isFirstMessage: false, isHighlighted: false), config: config)
+        XCTAssertEqual(plainH, emojiH, "Single-line emoji bubble must have exact same height as sibling plain-text bubble")
+
+        for pt in [12.0, 13.0, 14.0, 16.0, 18.0] {
+            let font = GoogleSansFont.nsFont(size: CGFloat(pt), weight: .regular)
+            let side = MetaEmojiText.inlineEmojiSize(for: font)
+            let offset = MetaEmojiText.inlineEmojiVerticalOffset(for: font, side: side)
+            XCTAssertGreaterThanOrEqual(offset, ceil(font.descender))
+            XCTAssertLessThanOrEqual(offset + side, floor(font.ascender))
+        }
+    }
+
+    @MainActor
+    func testReplyPreviewWithEmojiReservesFullQuoteHeightAndFastTextNeverOverflowsRow() {
+        GoogleSansFont.registerBundledFaces()
+        let cache = ChatRowHeightCache()
+        let config = ChatTableRenderConfig(
+            threadID: "t1",
+            isGroup: false,
+            headerTitle: "Alice",
+            headerAvatarURL: nil,
+            maxBubbleWidth: 360,
+            accentColor: .blue,
+            themeGradient: [],
+            themeIncoming: nil,
+            themeOutgoingText: nil,
+            themeIncomingText: nil,
+            fontSize: 14,
+            fontID: AppFontManager.defaultFontID,
+            cornerRadius: 18,
+            isCompact: false,
+            isVietnamese: true,
+            capabilities: .messenger,
+            colorScheme: .dark,
+            liquidGlassEnabled: false
+        )
+        let grouping = MessageGroupInfo(position: .top, samePrev: false, sameNext: true, isThreadFinal: false)
+        let reply = ReplyPreview(
+            senderName: "Nguyễn Hoàng Long",
+            snippet: "cho c xem trước giao diện liquid glass e đang làm 😹😹😹",
+            targetID: "orig"
+        )
+        let replyMsg = Message(id: "r1", senderName: "Alice", isOutgoing: false, text: "Mai c mò xem", replyTo: reply)
+        let rowHeight = cache.height(for: .message(id: replyMsg.id, message: replyMsg, grouping: grouping, isFirstMessage: true, isHighlighted: false), config: config)
+
+        let headerH = MetaEmojiText.fixedLineHeight(for: GoogleSansFont.nsFont(size: 12, weight: .regular))
+        let quoteLineH = MetaEmojiText.fixedLineHeight(for: GoogleSansFont.nsFont(size: 13, weight: .regular))
+        let bodyLineH = MetaEmojiText.fixedLineHeight(for: GoogleSansFont.nsFont(size: 14, weight: .regular))
+        XCTAssertGreaterThanOrEqual(rowHeight, headerH + 4 + quoteLineH + 14 + bodyLineH + 18)
+
+        // Verify FastTextMessageCellView layout never overflows rowHeight.
+        let emojiMsg = Message(id: "e2", senderName: "Alice", isOutgoing: false, text: "E cứ tl đi mai c đọc nhé 🤣")
+        let midGrouping = MessageGroupInfo(position: .middle, samePrev: true, sameNext: true, isThreadFinal: false)
+        let emojiRowH = cache.height(for: .message(id: emojiMsg.id, message: emojiMsg, grouping: midGrouping, isFirstMessage: false, isHighlighted: false), config: config)
+        let cell = FastTextMessageCellView(identifier: NSUserInterfaceItemIdentifier("parity"))
+        let actions = ChatTableActions(
+            l10n: L10n(language: .vietnamese),
+            onRetryLoadOlder: {},
+            onNavigateToReply: { _, _ in },
+            onReply: { _ in },
+            onReact: { _, _ in },
+            onPreviewImage: { _ in },
+            onOpenAttachment: { _ in },
+            onRetrySend: { _ in },
+            onDeleteFailed: { _ in },
+            onShowReactionDetails: { _ in },
+            onEdit: { _ in },
+            onUnsend: { _ in },
+            onForward: { _ in },
+            onVotePoll: { _, _ in },
+            onUserScrolled: {},
+            onVisibleTopIndexChanged: { _ in }
+        )
+        cell.frame = CGRect(x: 0, y: 0, width: 520, height: emojiRowH)
+        cell.configure(message: emojiMsg, grouping: midGrouping, isFirstMessage: false, isHighlighted: false, config: config, actions: actions)
+        cell.layout()
+        XCTAssertLessThanOrEqual(cell.bubbleFrameInCell.maxY, emojiRowH)
+    }
 }

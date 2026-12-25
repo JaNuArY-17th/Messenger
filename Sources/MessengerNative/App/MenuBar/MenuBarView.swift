@@ -24,7 +24,7 @@ struct MenuBarContentView: View {
                     .font(.googleSans(size: 13.5, weight: .bold))
                 Spacer()
                 if store.totalUnreadCount > 0 {
-                    Text("\(store.totalUnreadCount) unread")
+                    Text(store.l10n.menu.unreadCount(store.totalUnreadCount))
                         .font(.googleSans(size: 11, weight: .semibold))
                         .foregroundStyle(accent)
                         .padding(.horizontal, 8)
@@ -39,7 +39,7 @@ struct MenuBarContentView: View {
                 .frame(height: 0.5)
 
             if store.allConversations.isEmpty {
-                Text(store.hasConnectedAccount ? "No recent conversations" : "Sign in to view messages")
+                Text(store.hasConnectedAccount ? store.l10n.menu.noRecentConversations : store.l10n.menu.signInToView)
                     .font(.googleSans(size: 12))
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 10)
@@ -64,7 +64,7 @@ struct MenuBarContentView: View {
                 Button {
                     activateMainWindow()
                 } label: {
-                    Text("Open Messenger")
+                    Text(store.l10n.menu.openMessenger)
                         .font(.googleSans(size: 12, weight: .semibold))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
@@ -82,12 +82,12 @@ struct MenuBarContentView: View {
                         .liquidGlassPill(accent: accent)
                 }
                 .buttonStyle(.plain)
-                .help("Sync")
+                .help(store.l10n.common.sync)
 
                 Button {
                     NSApp.terminate(nil)
                 } label: {
-                    Text("Quit")
+                    Text(store.l10n.common.quit)
                         .font(.googleSans(size: 12, weight: .medium))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)

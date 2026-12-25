@@ -73,7 +73,7 @@ struct InboxFolderTitle: View {
             }
             .allowsHitTesting(false)
         }
-        .accessibilityHint(store.l10n.text("Chọn thư mục", "Choose folder"))
+        .accessibilityHint(store.l10n.inbox.chooseFolder)
     }
 }
 
@@ -86,12 +86,12 @@ struct InboxFilterPill: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.googleSans(size: 11.5, weight: isSelected ? .semibold : .medium))
+                .font(.googleSans(size: 12, weight: .semibold))
                 .foregroundStyle(isSelected ? accent : .secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .liquidGlassPill(selected: isSelected, accent: accent)
+                .padding(.horizontal, 2)
+                .frame(height: 24)
                 .fixedSize(horizontal: true, vertical: true)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -145,12 +145,12 @@ struct InboxSyncButton: View {
 
     private var helpText: String {
         switch state {
-        case .online: l10n.text("Đồng bộ tin nhắn", "Synchronize messages")
-        case .syncing: l10n.text("Đang đồng bộ", "Synchronizing")
-        case .reconnecting: l10n.text("Đang kết nối lại", "Reconnecting")
-        case .failed: l10n.text("Không thể đồng bộ — Nhấn để thử lại", "Unable to synchronize — Click to retry")
-        case .offline: l10n.text("Mất kết nối mạng — Nhấn để thử lại", "Network offline — Click to retry")
-        case .expired: l10n.text("Phiên đăng nhập đã hết hạn — Nhấn để đăng nhập lại", "Session expired — Click to sign in again")
+        case .online: l10n.inbox.syncOnline
+        case .syncing: l10n.inbox.syncSyncing
+        case .reconnecting: l10n.inbox.syncReconnecting
+        case .failed: l10n.inbox.syncFailed
+        case .offline: l10n.inbox.syncOffline
+        case .expired: l10n.inbox.syncExpired
         }
     }
 

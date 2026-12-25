@@ -81,7 +81,7 @@ extension InstagramStore {
         }
     }
 
-    func refreshInbox() async {
+    func refreshInbox(notify: Bool = false) async {
         guard let api, let account else { return }
         let folder = selectedFolder
         inboxRefreshSequence &+= 1
@@ -99,8 +99,10 @@ extension InstagramStore {
         do {
             let page = try await api.inbox(requests: folder == .requests)
             guard self.account == account, selectedFolder == folder, inboxRefreshSequence == sequence else { return }
+            let previousChats = chatThreads
+            let fresh = page.threads.map(\.conversation)
             let older = threads.filter { item in !page.threads.contains { $0.id == item.id } }
-            threads = page.threads.map(\.conversation) + (hasLoadedMoreThreads ? older : older.filter { draftThreadIDs.contains($0.id) })
+            threads = fresh + (hasLoadedMoreThreads ? older : older.filter { draftThreadIDs.contains($0.id) })
             groupIDs.formUnion(page.threads.filter(\.isGroup).map(\.id))
             for thread in page.threads { if let blocked = thread.blocked { blockedThreads[thread.id] = blocked } }
             let pinned = page.threads.filter(\.pinned).map(\.id)
@@ -115,6 +117,16 @@ extension InstagramStore {
                 chatThreads = threads
                 chatCursor = inboxCursor
                 chatHasLoadedMore = hasLoadedMoreThreads
+                if notify {
+                    for thread in ZaloNotificationCandidates.newMessages(previous: previousChats, current: fresh) {
+                        NotificationManager.shared.notifyInstagramMessage(
+                            thread,
+                            account: account,
+                            isSelectedThread: thread.id == selectedThreadID,
+                            isGroup: groupIDs.contains(thread.id)
+                        )
+                    }
+                }
             }
             recoveryState = .online
             if let target = visibleReadTarget {
@@ -176,7 +188,7 @@ extension InstagramStore {
                         if self.selectedThreadID == id { self.isOtherTyping = typing ?? false }
                     }
                     if last != revision || ticks >= 30 {
-                        await self.refreshInbox()
+                        await self.refreshInbox(notify: last != nil)
                         await self.refreshOutbox()
                         if let id = self.selectedThreadID { await self.loadMessages(id, refresh: true) }
                         last = revision

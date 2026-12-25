@@ -27,7 +27,7 @@ struct ZaloCategoryFilterButton: View {
         .fixedSize(horizontal: true, vertical: true)
         .help("Lọc theo thẻ phân loại")
         .accessibilityLabel("Phân loại hội thoại")
-        .popover(isPresented: $isPresented, arrowEdge: .top) {
+        .appPopover(isPresented: $isPresented, arrowEdge: .top) {
             filterPanel
         }
         .sheet(isPresented: $isManaging) {
@@ -42,7 +42,7 @@ struct ZaloCategoryFilterButton: View {
 
     private var filterPanel: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ScrollView {
+            CustomScrollView {
                 VStack(spacing: 2) {
                     if !accounts.isEmpty {
                         sectionTitle("Phân loại theo tài khoản")

@@ -13,10 +13,15 @@ struct CookieLoginForm<Logo: View>: View {
     @Environment(\.connectLanguage) private var language
     @State private var draft = CookieLoginDraft()
     @State private var values: [String: String] = [:]
+    @State private var isImporting = false
+    @State private var importStatus: DefaultBrowserCookieImportService.ImportStatus?
+    @State private var importError: String?
+    @State private var importTask: Task<Void, Never>?
     @FocusState private var focusedField: String?
 
     private var l: L10n { L10n(language: language) }
     private var busy: Bool { draft.status == .submitting }
+    private var controlsDisabled: Bool { isImporting || busy }
 
     private func style(secondary: Bool) -> ConnectButtonStyle {
         ConnectButtonStyle(tint: tint, isSecondary: secondary, solidSecondaryFill: Color.primary.opacity(0.12))
@@ -29,20 +34,32 @@ struct CookieLoginForm<Logo: View>: View {
     var body: some View {
         VStack(spacing: 16) {
             logo().accessibilityHidden(true)
-            Text(l.text("Chào mừng đến \(provider.title)", "Welcome to \(provider.title)"))
+            Text(l.auth.welcomeTitle(provider.title))
                 .font(.googleSans(size: 23, weight: .bold))
 
             ConnectHelpPanel(lines: [
-                l.text("Mở \(site) trong trình duyệt và đăng nhập.",
-                       "Open \(site) in your browser and sign in."),
-                l.text("Trong công cụ nhà phát triển, mở Application → Cookies. Sao chép giá trị từng cookie vào các ô bên dưới.",
-                       "In developer tools, open Application → Cookies. Copy each cookie value into the fields below.")
+                l.auth.cookieStepOpen(site),
+                l.auth.cookieStepDevTools
             ])
             .frame(maxWidth: formInnerWidth)
 
+            Button {
+                startBrowserImport()
+            } label: {
+                HStack(spacing: 8) {
+                    if isImporting { ProgressView().controlSize(.small) }
+                    Text(importButtonTitle)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(style(secondary: true))
+            .disabled(controlsDisabled)
+            .opacity(controlsDisabled ? 0.62 : 1)
+            .frame(maxWidth: 360)
+
             HStack(alignment: .top, spacing: columnSpacing) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(l.text("Bắt buộc", "Required"))
+                    Text(l.auth.required)
                         .font(.googleSans(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 4)
@@ -53,7 +70,7 @@ struct CookieLoginForm<Logo: View>: View {
                 .frame(width: columnWidth, alignment: .top)
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(l.text("Tùy chọn", "Optional"))
+                    Text(l.auth.optional)
                         .font(.googleSans(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 4)
@@ -75,17 +92,17 @@ struct CookieLoginForm<Logo: View>: View {
             } label: {
                 HStack(spacing: 8) {
                     if busy { ProgressView().controlSize(.small).tint(.white) }
-                    Text(busy ? l.text("Đang đăng nhập…", "Signing in…") : l.text("Đăng nhập", "Sign in"))
+                    Text(busy ? l.auth.signingIn : l.auth.signIn)
                 }
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(style(secondary: !draft.canSubmit && !busy))
-            .disabled(!draft.canSubmit)
+            .disabled(!draft.canSubmit || isImporting)
             .opacity(draft.canSubmit || busy ? 1 : 0.62)
             .frame(maxWidth: 360)
 
             HStack(spacing: 6) {
-                if draft.status == .ready {
+                if draft.status == .ready && importError == nil && !isImporting {
                     SolarIcon(name: .checkCircle, size: 14).foregroundStyle(.green)
                 }
                 Text(message)
@@ -100,9 +117,60 @@ struct CookieLoginForm<Logo: View>: View {
         .padding(.horizontal, 24)
         .padding(.vertical, 16)
         .onDisappear {
+            importTask?.cancel()
+            importTask = nil
+            isImporting = false
+            importStatus = nil
+            importError = nil
             draft.clear()
             values.removeAll()
             focusedField = nil
+        }
+    }
+
+    private var importButtonTitle: String {
+        guard isImporting else { return l.auth.cookieImportButton }
+        return importStatus == .waiting ? l.auth.cookieImportWaiting : l.auth.cookieImportReading
+    }
+
+    private func startBrowserImport() {
+        guard !controlsDisabled else { return }
+        importTask?.cancel()
+        focusedField = nil
+        importError = nil
+        importStatus = .reading
+        isImporting = true
+        importTask = Task { @MainActor in
+            do {
+                let imported = try await DefaultBrowserCookieImportService.importCookies(
+                    for: provider,
+                    onStatus: { status in
+                        importStatus = status
+                    }
+                )
+                guard !Task.isCancelled else { return }
+                values = imported
+                draft.adopt(imported, for: provider)
+                isImporting = false
+                importStatus = nil
+                importTask = nil
+                if let task = draft.submit(login) {
+                    await task.value
+                    if draft.status == .rejected { values.removeAll() }
+                }
+            } catch is CancellationError {
+                isImporting = false
+                importStatus = nil
+                importTask = nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                isImporting = false
+                importStatus = nil
+                importTask = nil
+                importError = error.localizedDescription.isEmpty
+                    ? l.auth.cookieImportFailed
+                    : error.localizedDescription
+            }
         }
     }
 
@@ -142,30 +210,36 @@ struct CookieLoginForm<Logo: View>: View {
     }
 
     private var hasError: Bool {
-        switch draft.status {
+        if importError != nil { return true }
+        if isImporting { return false }
+        return switch draft.status {
         case .empty, .ready, .submitting: false
         default: true
         }
     }
 
     private var message: String {
-        switch draft.status {
+        if let importError { return importError }
+        if isImporting {
+            return importStatus == .waiting ? l.auth.cookieImportWaiting : l.auth.cookieImportReading
+        }
+        return switch draft.status {
         case .empty:
-            l.text("Nhập cookie của \(provider.title) để tiếp tục.", "Enter your \(provider.title) cookies to continue.")
+            l.auth.cookieEmpty(provider.title)
         case .missingText:
-            l.text("Bộ nhớ tạm không có văn bản.", "There’s no text on the clipboard.")
+            l.auth.cookieNoClipboard
         case .incomplete:
-            l.text("Cookie chưa đủ hoặc sai định dạng. Hãy kiểm tra lại.", "Missing or invalid cookies. Please check the fields.")
+            l.auth.cookieIncomplete
         case .wrongPlatform:
-            l.text("Chỉ dán cookie của \(provider.title).", "Paste cookies for \(provider.title) only.")
+            l.auth.cookieWrongPlatform(provider.title)
         case .ready:
-            l.text("Đã nhận đủ cookie. Bạn có thể đăng nhập.", "Cookies received. Ready to sign in.")
+            l.auth.cookieReady
         case .submitting:
-            l.text("Đang xác thực phiên \(provider.title)…", "Verifying your \(provider.title) session…")
+            l.auth.cookieSubmitting(provider.title)
         case .rejected:
-            l.text("Không thể xác thực phiên. Hãy nhập cookie mới.", "Couldn’t verify this session. Enter fresh cookies.")
+            l.auth.cookieRejected
         case .retry:
-            l.text("Chưa thể đăng nhập. Kiểm tra kết nối và thử lại.", "Couldn’t sign in. Check your connection and try again.")
+            l.auth.cookieRetry
         }
     }
 }

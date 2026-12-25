@@ -101,7 +101,7 @@ struct MainSplitView: View {
                                 VStack(spacing: 0) {
                                 if store.isE2EEPinChallengeActive {
                                     HStack {
-                                        Button("Restore encrypted history") { store.openRestoreMessagesSheet() }
+                                        Button(store.l10n.inbox.restoreEncryptedHistory) { store.openRestoreMessagesSheet() }
                                         Spacer()
                                         Button { store.dismissE2EEPinChallenge() } label: { Image(systemName: "xmark") }
                                     }.font(.caption).padding(10)
@@ -557,8 +557,8 @@ struct MainSplitView: View {
                     frozenBubbleWidth = nil
                 }
         )
-        .help("Drag to resize chat list")
-        .accessibilityLabel("Resize chat list")
+        .help(store.l10n.inbox.dragResizeSidebar)
+        .accessibilityLabel(store.l10n.inbox.resizeSidebar)
         .frame(width: 8)
         .frame(maxHeight: .infinity)
     }

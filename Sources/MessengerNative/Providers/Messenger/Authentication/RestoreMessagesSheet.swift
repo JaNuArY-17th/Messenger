@@ -68,7 +68,7 @@ struct RestoreMessagesSheet: View {
                 header
 
                 if let historyStatus = store.encryptedHistoryStatus, !historyStatus.available {
-                    Text("This Messenger account has no secure history backup.")
+                    Text(store.l10n.auth.noSecureHistoryBackup)
                         .font(.googleSans(size: 12.5))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)

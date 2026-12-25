@@ -5,16 +5,17 @@ import SwiftUI
 
 extension MessengerStore {
     func notifyNewUnread(_ candidates: [Conversation]) {
-        guard notificationsEnabled else { return }
+        guard settingsService.isNotificationsEnabled(for: .messenger) else { return }
         for thread in candidates {
-            if thread.id != selectedThreadID || !NSApp.isActive {
-                NotificationManager.shared.notifyIncomingMessage(
-                    threadTitle: thread.title,
-                    body: thread.snippet,
-                    threadId: thread.id,
-                    accountID: BackendProcess.shared.activeAccountID
-                )
-            }
+            NotificationManager.shared.notifyIncomingMessage(
+                threadTitle: thread.title,
+                body: thread.snippet,
+                threadId: thread.id,
+                accountID: BackendProcess.shared.activeAccountID,
+                isSelectedThread: thread.id == selectedThreadID,
+                senderName: thread.lastSenderName,
+                isGroup: threadIsGroupByID[thread.id] ?? false
+            )
         }
     }
 
@@ -69,12 +70,12 @@ extension MessengerStore {
             }
         }
         guard threadGeneration == generation, let merge else { return }
-        if !existing.isEmpty { notifyNewUnread(merge.unreadNotificationCandidates.filter { pageIDs.contains($0.id) }) }
         for row in combinedRows {
             if let isGroup = row.isGroup {
                 threadIsGroupByID[row.id] = isGroup
             }
         }
+        if !existing.isEmpty { notifyNewUnread(merge.unreadNotificationCandidates.filter { pageIDs.contains($0.id) }) }
         threads = merge.threads
         cacheUnifiedInboxIfNeeded()
         threadGeneration &+= 1

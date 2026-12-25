@@ -7,9 +7,11 @@ import XCTest
 final class CustomFontTests: XCTestCase {
     func testBundledGoogleSansSupportsVietnamese() {
         GoogleSansFont.registerBundledFaces()
-        XCTAssertTrue(AppFontManager.supportsVietnamese(postScriptName: "GoogleSansText-Regular"))
-        XCTAssertTrue(AppFontManager.supportsVietnamese(postScriptName: "GoogleSansText-Medium"))
-        XCTAssertTrue(AppFontManager.supportsVietnamese(postScriptName: "GoogleSansText-Bold"))
+        XCTAssertTrue(AppFontManager.supportsVietnamese(ctFont: AppFontManager.googleSansCTFont(size: 14, weight: .regular)))
+        XCTAssertTrue(AppFontManager.supportsVietnamese(ctFont: AppFontManager.googleSansCTFont(size: 14, weight: .medium)))
+        XCTAssertTrue(AppFontManager.supportsVietnamese(ctFont: AppFontManager.googleSansCTFont(size: 14, weight: .semibold)))
+        XCTAssertTrue(AppFontManager.supportsVietnamese(ctFont: AppFontManager.googleSansCTFont(size: 14, weight: .bold)))
+        XCTAssertEqual(CTFontCopyFamilyName(AppFontManager.googleSansCTFont(size: 14, weight: .regular)) as String, "Google Sans")
     }
 
     func testCustomFontCascadeFallsBackToGoogleSansForMissingVietnameseGlyphs() {
@@ -35,11 +37,11 @@ final class CustomFontTests: XCTestCase {
         let firstFallbackName = cascade?.first.flatMap {
             CTFontDescriptorCopyAttribute($0, kCTFontNameAttribute) as? String
         }
-        XCTAssertEqual(firstFallbackName, "GoogleSansText-Regular")
+        XCTAssertEqual(firstFallbackName, "GoogleSans-Regular")
 
         let resolvedFont = CTFontCreateForString(ctFont, sample, CFRange(location: 0, length: CFStringGetLength(sample)))
         let resolvedName = CTFontCopyPostScriptName(resolvedFont) as String
-        XCTAssertEqual(resolvedName, "GoogleSansText-Regular")
+        XCTAssertEqual(resolvedName, "GoogleSans-Regular")
     }
 
     func testImportPersistSelectAndRemoveFontLifecycle() throws {
@@ -62,7 +64,7 @@ final class CustomFontTests: XCTestCase {
 
         // Use a bundled font file copied to a temp input URL to verify file import & copying.
         let bundledURL = try XCTUnwrap(
-            Bundle.module.url(forResource: "GoogleSansText-Regular", withExtension: "ttf", subdirectory: "Fonts")
+            Bundle.module.url(forResource: "GoogleSans", withExtension: "ttf", subdirectory: "Fonts")
         )
         let inputURL = tempDir.appendingPathComponent("TestCustomFont.ttf")
         try FileManager.default.copyItem(at: bundledURL, to: inputURL)

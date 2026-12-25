@@ -14,7 +14,7 @@ struct InstagramConnectView: View {
             }
             switch store.authState {
             case .loading, .ready:
-                ProgressView(L10n(language: language).text("Đang kết nối Instagram…", "Connecting to Instagram…"))
+                ProgressView(L10n(language: language).auth.connectingToInstagram)
             case .needsAuth:
                 CookieLoginForm(provider: .instagram, tint: Self.tint, login: { cookies in
                     try await store.connect(cookies: cookies)
