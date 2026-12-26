@@ -55,14 +55,14 @@ impl SlashCommandItem {
 }
 
 /// Renders the floating slash command picker card above the Zalo composer.
-pub fn render(
+pub fn render<F: Fn(usize, &mut Window, &mut App) + 'static + Clone>(
     items: &[SlashCommandItem],
     selected: usize,
     scroll: &ScrollHandle,
     accent: Hsla,
     cx: &App,
-    on_select: impl Fn(usize, &mut Window, &mut App) + 'static + Clone,
-) -> impl IntoElement + use<> {
+    on_select: F,
+) -> impl IntoElement + use<F> {
     let colors = palette(cx);
     let body_height = if items.is_empty() {
         64.
