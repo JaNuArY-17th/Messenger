@@ -44,4 +44,8 @@ final class AppUpdateController: NSObject, SPUUpdaterDelegate {
     func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: Error) {
         availableVersion = nil
     }
+
+    func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
+        AppDelegate.shared?.prepareForTermination()
+    }
 }

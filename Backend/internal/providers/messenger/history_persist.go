@@ -226,7 +226,7 @@ func persistEncryptedHistoryPage(ctx context.Context, db *sql.DB, userID int64, 
 		}
 	}
 	if newestTimestamp > 0 && newestSnippet != "" {
-		if _, err := tx.ExecContext(ctx, `UPDATE threads SET snippet=CASE WHEN ? >= updated_at OR snippet='' THEN ? ELSE snippet END, updated_at=MAX(updated_at, ?) WHERE id=?`, newestTimestamp, newestSnippet, newestTimestamp, threadID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE threads SET snippet=CASE WHEN ? >= updated_at OR (? >= 1000000000000 AND ?/1000 >= updated_at/1000) OR snippet='' THEN ? ELSE snippet END, updated_at=MAX(updated_at, ?) WHERE id=?`, newestTimestamp, newestTimestamp, newestTimestamp, newestSnippet, newestTimestamp, threadID); err != nil {
 			return err
 		}
 	}

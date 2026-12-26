@@ -252,7 +252,7 @@ func sendE2EEMediaMessage(ctx context.Context, db *sql.DB, notifier *eventstore.
 	if sentSnippet == "" {
 		sentSnippet = "[Attachment]"
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE threads SET snippet=?, unread=CASE WHEN updated_at<=? THEN 0 ELSE unread END, last_read_at=MAX(last_read_at, ?), updated_at=MAX(updated_at, ?) WHERE id=?`, sentSnippet, ts, ts, ts, threadID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE threads SET snippet=?, unread=CASE WHEN updated_at<=? OR (? >= 1000000000000 AND ?/1000 >= updated_at/1000) THEN 0 ELSE unread END, last_read_at=MAX(last_read_at, ?, CASE WHEN ? >= 1000000000000 AND ?/1000 >= updated_at/1000 THEN updated_at ELSE 0 END), updated_at=MAX(updated_at, ?) WHERE id=?`, sentSnippet, ts, ts, ts, ts, ts, ts, ts, threadID); err != nil {
 		return "", "", fmt.Errorf("attachment acknowledged; local thread unavailable: %w", err)
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID); err != nil {
@@ -289,6 +289,13 @@ func ensureSentLightspeedMediaPersisted(ctx context.Context, db *sql.DB, notifie
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO message_attachments (attachment_id, message_id, filename, mime_type, attachment_kind, preview_width, preview_height, file_size, local_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(attachment_id) DO UPDATE SET message_id=CASE WHEN message_attachments.message_id='' THEN excluded.message_id ELSE message_attachments.message_id END, attachment_kind=CASE WHEN message_attachments.attachment_kind='' THEN excluded.attachment_kind ELSE message_attachments.attachment_kind END, preview_width=CASE WHEN message_attachments.preview_width=0 THEN excluded.preview_width ELSE message_attachments.preview_width END, preview_height=CASE WHEN message_attachments.preview_height=0 THEN excluded.preview_height ELSE message_attachments.preview_height END, local_data=CASE WHEN message_attachments.playable_url='' AND message_attachments.preview_url='' THEN excluded.local_data ELSE message_attachments.local_data END`,
 		fbIDStr, sentMsgID, filename, mimeType, attKind, imgW, imgH, int64(len(payload)), localData); err != nil {
+		return "", err
+	}
+	sentSnippet := domain.MediaPreviewLabel(attKind, filename)
+	if sentSnippet == "" {
+		sentSnippet = "[Attachment]"
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE threads SET snippet=?, unread=CASE WHEN updated_at<=? THEN 0 ELSE unread END, last_read_at=MAX(last_read_at, ?), updated_at=MAX(updated_at, ?) WHERE id=?`, sentSnippet, ts, ts, ts, threadID); err != nil {
 		return "", err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID); err != nil {

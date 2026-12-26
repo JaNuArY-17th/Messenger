@@ -157,16 +157,28 @@ func registerMessageEditRoute(mux *http.ServeMux, state *messengerRuntime) {
 
 // applyLocalEdit updates the message body and marks it as edited.
 func applyLocalEdit(ctx context.Context, db *sql.DB, notifier *eventstore.Notifier, messageID, newText string) error {
-	// Update thread_id lookup first to get the thread for sync events.
-	var threadID string
-	if err := db.QueryRowContext(ctx, `SELECT thread_id FROM messages WHERE id=?`, messageID).Scan(&threadID); err != nil {
-		return err
-	}
-	_, err := db.ExecContext(ctx, `UPDATE messages SET body=?, is_edited=1 WHERE id=?`, newText, messageID)
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID); err != nil {
+	defer tx.Rollback()
+	var threadID string
+	if err := tx.QueryRowContext(ctx, `SELECT thread_id FROM messages WHERE id=?`, messageID).Scan(&threadID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE messages SET body=?, is_edited=1 WHERE id=?`, newText, messageID); err != nil {
+		return err
+	}
+	if err := refreshThreadSnippet(ctx, tx, threadID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sync_events WHERE sequence <= COALESCE((SELECT MAX(sequence) - 10000 FROM sync_events), 0)`); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	if notifier != nil {

@@ -35,11 +35,12 @@ extension MessengerStore {
 
     func loadNativeThreads(socketPath: String) async throws {
         let folder = selectedFolder
+        let unreadOnly = showUnreadOnly
         if threads.isEmpty {
             isLoadingThreads = true
         }
         defer { isLoadingThreads = false }
-        let page = try await BackendAPIClient(socketPath: socketPath).threadPage(folder: folder)
+        let page = try await BackendAPIClient(socketPath: socketPath).threadPage(folder: folder, unreadOnly: unreadOnly)
         let pinIDs = pinnedThreadIDs
         var pinnedRows: [BackendThread] = []
         let api = BackendAPIClient(socketPath: socketPath)
@@ -49,9 +50,9 @@ extension MessengerStore {
                 pinnedRows.append(contentsOf: rows)
             }
         }
-        guard selectedFolder == folder, nativeBackendSocketPath == socketPath else { return }
+        guard selectedFolder == folder, showUnreadOnly == unreadOnly, nativeBackendSocketPath == socketPath else { return }
         let pageIDs = Set(page.threads.map(\.id))
-        let combinedRows = page.threads + pinnedRows.filter { !pageIDs.contains($0.id) }
+        let combinedRows = page.threads + pinnedRows.filter { !pageIDs.contains($0.id) && (!unreadOnly || $0.unread) }
         var existing: [Conversation] = []
         var generation: UInt64 = 0
         var merge: ThreadPageMergeResult?
@@ -63,7 +64,7 @@ extension MessengerStore {
             let candidate = await Task.detached(priority: .userInitiated) {
                 ThreadPageMerger.replacingFirstPage(combinedRows, in: existingSnapshot, retainExistingPages: retainExistingPages)
             }.value
-            guard selectedFolder == folder, nativeBackendSocketPath == socketPath else { return }
+            guard selectedFolder == folder, showUnreadOnly == unreadOnly, nativeBackendSocketPath == socketPath else { return }
             if threadGeneration == generation {
                 merge = candidate
                 break
@@ -141,15 +142,17 @@ extension MessengerStore {
         }
         guard let cursor = threadPageCursor else { return }
         let folder = selectedFolder
+        let unreadOnly = showUnreadOnly
         let generation = threadGeneration
         isLoadingMoreThreads = true
         Task { [weak self] in
             guard let self else { return }
             defer { self.isLoadingMoreThreads = false }
             do {
-                let page = try await BackendAPIClient(socketPath: socketPath).threadPage(folder: folder, cursor: cursor)
+                let page = try await BackendAPIClient(socketPath: socketPath).threadPage(folder: folder, cursor: cursor, unreadOnly: unreadOnly)
                 guard self.nativeBackendSocketPath == socketPath,
                       self.selectedFolder == folder,
+                      self.showUnreadOnly == unreadOnly,
                       self.threadGeneration == generation else { return }
                 let existing = self.threads
                 let appended = await Task.detached(priority: .userInitiated) {
@@ -157,6 +160,7 @@ extension MessengerStore {
                 }.value
                 guard self.nativeBackendSocketPath == socketPath,
                       self.selectedFolder == folder,
+                      self.showUnreadOnly == unreadOnly,
                       self.threadGeneration == generation else { return }
                 for row in page.threads {
                     if let isGroup = row.isGroup {

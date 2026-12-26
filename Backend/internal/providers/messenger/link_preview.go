@@ -42,34 +42,40 @@ func incompleteLinkPreview(attachments []map[string]any) bool {
 func refreshThreadSnippet(ctx context.Context, tx *sql.Tx, threadID string) error {
 	var body, title, kind string
 	var timestamp int64
+	var unsent int
 	if !schema.TxTableExists(ctx, tx, "messages") {
 		return nil
 	}
-	unsent := ""
+	unsentSelect := "0"
 	if schema.TxColumnExists(ctx, tx, "messages", "unsent") {
-		unsent = " AND m.unsent=0"
+		unsentSelect = "COALESCE(m.unsent, 0)"
 	}
 	titleQuery, kindQuery := "''", "''"
 	if schema.TxTableExists(ctx, tx, "message_attachments") && schema.TxColumnExists(ctx, tx, "message_attachments", "attachment_kind") {
 		titleQuery = "COALESCE((SELECT a.filename FROM message_attachments a WHERE a.message_id=m.id ORDER BY CASE WHEN a.attachment_kind='link' THEN 0 ELSE 1 END, a.attachment_id LIMIT 1),'')"
 		kindQuery = "COALESCE((SELECT a.attachment_kind FROM message_attachments a WHERE a.message_id=m.id ORDER BY CASE WHEN a.attachment_kind='link' THEN 0 ELSE 1 END, a.attachment_id LIMIT 1),'')"
 	}
-	err := tx.QueryRowContext(ctx, "SELECT m.body, m.timestamp, "+titleQuery+", "+kindQuery+
-		" FROM messages m WHERE m.thread_id=?"+unsent+" ORDER BY m.timestamp DESC, m.id DESC LIMIT 1", threadID).Scan(&body, &timestamp, &title, &kind)
+	err := tx.QueryRowContext(ctx, "SELECT m.body, m.timestamp, "+unsentSelect+", "+titleQuery+", "+kindQuery+
+		" FROM messages m WHERE m.thread_id=? ORDER BY m.timestamp DESC, m.id DESC LIMIT 1", threadID).Scan(&body, &timestamp, &unsent, &title, &kind)
 	if err == sql.ErrNoRows {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	snippet, _, _ := domain.InferMessagePreview(body, kind, title)
-	if (strings.TrimSpace(body) == "" || strings.TrimSpace(body) == "...") && kind == "link" && strings.TrimSpace(title) != "" {
-		snippet = strings.TrimSpace(title)
+	var snippet string
+	if unsent != 0 {
+		snippet = "[Message unsent]"
+	} else {
+		snippet, _, _ = domain.InferMessagePreview(body, kind, title)
+		if (strings.TrimSpace(body) == "" || strings.TrimSpace(body) == "...") && kind == "link" && strings.TrimSpace(title) != "" {
+			snippet = strings.TrimSpace(title)
+		}
 	}
 	if snippet == "" {
 		return nil
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE threads SET snippet=?, updated_at=MAX(updated_at,?) WHERE id=? AND updated_at<=?`, snippet, timestamp, threadID, timestamp)
+	_, err = tx.ExecContext(ctx, `UPDATE threads SET snippet=?, updated_at=MAX(updated_at,?) WHERE id=? AND (updated_at<=? OR (? >= 1000000000000 AND ?/1000 >= updated_at/1000))`, snippet, timestamp, threadID, timestamp, timestamp, timestamp)
 	return err
 }
 

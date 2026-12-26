@@ -192,13 +192,14 @@ pub(super) async fn open_account(
     identity: Identity,
     cx: &mut AsyncApp,
 ) -> Result<Account, BackendError> {
-    let folder = this.read_with(cx, |s, _| s.selected_folder).unwrap_or_default();
+    let (folder, unread_only) =
+        this.read_with(cx, |s, _| (s.selected_folder, s.unread_only)).unwrap_or_default();
     let client = client.scoped(&identity.account_id);
     let api = MessengerApi::new(client.clone());
     let (cursor, page) = cx
         .background_spawn(async move {
             let cursor = api.current_event_cursor().await?;
-            Ok((cursor, api.thread_page(folder, None, false, inbox::PAGE_SIZE).await?))
+            Ok((cursor, api.thread_page(folder, None, unread_only, inbox::PAGE_SIZE).await?))
         })
         .await?;
     Ok(Account { client, identity, cursor, folder, page })

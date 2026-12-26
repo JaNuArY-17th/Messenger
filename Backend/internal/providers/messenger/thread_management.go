@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"messenger-native/backend/internal/providers/messenger/storage/schema"
 	"net/http"
 	"strconv"
 	"strings"
@@ -56,8 +57,10 @@ func registerThreadManagementRoutes(mux *http.ServeMux, state *messengerRuntime)
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
+		threadIDStr := r.PathValue("threadID")
+		upstreamKey := resolveLightspeedThreadKey(ctx, state.db, threadIDStr, threadKey)
 		response, err := executor.ExecuteTasks(ctx, &socket.DeleteThreadTask{
-			ThreadKey:  threadKey,
+			ThreadKey:  upstreamKey,
 			RemoveType: int64(command.RemoveType),
 			SyncGroup:  1,
 		})
@@ -72,7 +75,7 @@ func registerThreadManagementRoutes(mux *http.ServeMux, state *messengerRuntime)
 				copyResponse := *response
 				copyResponse.LSDeleteThread = nil
 				for _, deleted := range response.LSDeleteThread {
-					if deleted.ThreadKey != threadKey {
+					if deleted.ThreadKey != threadKey && deleted.ThreadKey != upstreamKey {
 						copyResponse.LSDeleteThread = append(copyResponse.LSDeleteThread, deleted)
 					}
 				}
@@ -83,11 +86,23 @@ func registerThreadManagementRoutes(mux *http.ServeMux, state *messengerRuntime)
 				return
 			}
 		}
-		var localErr error
-		if command.RemoveType == 1 {
-			_, localErr = state.db.ExecContext(ctx, `UPDATE threads SET folder='archived' WHERE id=?`, r.PathValue("threadID"))
-		} else {
-			_, localErr = state.db.ExecContext(ctx, `DELETE FROM threads WHERE id=?`, r.PathValue("threadID"))
+		tx, localErr := state.db.BeginTx(ctx, nil)
+		if localErr == nil {
+			defer tx.Rollback()
+			if command.RemoveType == 1 {
+				_, localErr = tx.ExecContext(ctx, `UPDATE threads SET folder='archived' WHERE id=?`, threadIDStr)
+			} else {
+				localErr = deleteThreadCascade(ctx, tx, threadIDStr)
+			}
+			if localErr == nil {
+				_, localErr = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadIDStr)
+			}
+			if localErr == nil {
+				_, localErr = tx.ExecContext(ctx, `DELETE FROM sync_events WHERE sequence <= COALESCE((SELECT MAX(sequence) - 10000 FROM sync_events), 0)`)
+			}
+			if localErr == nil {
+				localErr = tx.Commit()
+			}
 		}
 		if localErr != nil {
 			http.Error(w, "thread action sent but local update failed", http.StatusInternalServerError)
@@ -114,7 +129,8 @@ func registerThreadManagementRoutes(mux *http.ServeMux, state *messengerRuntime)
 			http.Error(w, "thread name must be 1-100 characters", http.StatusBadRequest)
 			return
 		}
-		threadKey, err := strconv.ParseInt(r.PathValue("threadID"), 10, 64)
+		threadIDStr := r.PathValue("threadID")
+		threadKey, err := strconv.ParseInt(threadIDStr, 10, 64)
 		if err != nil || threadKey <= 0 {
 			http.Error(w, "invalid thread ID", http.StatusBadRequest)
 			return
@@ -131,8 +147,9 @@ func registerThreadManagementRoutes(mux *http.ServeMux, state *messengerRuntime)
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
+		upstreamKey := resolveLightspeedThreadKey(ctx, state.db, threadIDStr, threadKey)
 		response, err := executor.ExecuteTasks(ctx, &socket.RenameThreadTask{
-			ThreadKey:  threadKey,
+			ThreadKey:  upstreamKey,
 			ThreadName: newName,
 			SyncGroup:  1,
 		})
@@ -145,8 +162,14 @@ func registerThreadManagementRoutes(mux *http.ServeMux, state *messengerRuntime)
 				// Non-fatal.
 			}
 		}
-		// Update local thread title.
-		_, _ = state.db.ExecContext(ctx, `UPDATE threads SET title=? WHERE id=?`, newName, r.PathValue("threadID"))
+		// Update local thread title and emit a sync event so clients refresh immediately.
+		if tx, txErr := state.db.BeginTx(ctx, nil); txErr == nil {
+			defer tx.Rollback()
+			_, _ = tx.ExecContext(ctx, `UPDATE threads SET title=? WHERE id=?`, newName, threadIDStr)
+			_, _ = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadIDStr)
+			_, _ = tx.ExecContext(ctx, `DELETE FROM sync_events WHERE sequence <= COALESCE((SELECT MAX(sequence) - 10000 FROM sync_events), 0)`)
+			_ = tx.Commit()
+		}
 		if state.events != nil {
 			state.events.Notify()
 		}
@@ -155,7 +178,8 @@ func registerThreadManagementRoutes(mux *http.ServeMux, state *messengerRuntime)
 
 	// POST /v1/threads/{threadID}/accept-request — accept a message request.
 	mux.HandleFunc("POST /v1/threads/{threadID}/accept-request", func(w http.ResponseWriter, r *http.Request) {
-		threadKey, err := strconv.ParseInt(r.PathValue("threadID"), 10, 64)
+		threadIDStr := r.PathValue("threadID")
+		threadKey, err := strconv.ParseInt(threadIDStr, 10, 64)
 		if err != nil || threadKey <= 0 {
 			http.Error(w, "invalid thread ID", http.StatusBadRequest)
 			return
@@ -172,8 +196,9 @@ func registerThreadManagementRoutes(mux *http.ServeMux, state *messengerRuntime)
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
+		upstreamKey := resolveLightspeedThreadKey(ctx, state.db, threadIDStr, threadKey)
 		response, err := executor.ExecuteTasks(ctx, &socket.AcceptMessageRequestTask{
-			ThreadKey: threadKey,
+			ThreadKey: upstreamKey,
 			SyncGroup: 1,
 		})
 		if err != nil {
@@ -184,6 +209,16 @@ func registerThreadManagementRoutes(mux *http.ServeMux, state *messengerRuntime)
 			if err := persistTable(ctx, state.db, response, state.events); err != nil {
 				// Non-fatal.
 			}
+		}
+		if tx, txErr := state.db.BeginTx(ctx, nil); txErr == nil {
+			defer tx.Rollback()
+			_, _ = tx.ExecContext(ctx, `UPDATE threads SET folder='inbox' WHERE id=?`, threadIDStr)
+			_, _ = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadIDStr)
+			_, _ = tx.ExecContext(ctx, `DELETE FROM sync_events WHERE sequence <= COALESCE((SELECT MAX(sequence) - 10000 FROM sync_events), 0)`)
+			_ = tx.Commit()
+		}
+		if state.events != nil {
+			state.events.Notify()
 		}
 		writeJSON(w, map[string]string{"state": "accepted"})
 	})
@@ -228,6 +263,16 @@ func directThreadPeer(ctx context.Context, state *messengerRuntime, threadID str
 		return 0, err
 	}
 	if peer == 0 {
+		// Hybrid 1:1 threads store the WhatsApp JID in threads.id while
+		// hybrid_thread_mappings links back to the peer's Facebook user ID.
+		if exists, _ := schema.TableExists(ctx, state.db, "hybrid_thread_mappings"); exists {
+			var fbID string
+			if err := state.db.QueryRowContext(ctx, `SELECT fb_thread_key FROM hybrid_thread_mappings WHERE wa_thread_jid=? AND fb_thread_key != ? LIMIT 1`, threadID, strconv.FormatInt(self, 10)).Scan(&fbID); err == nil {
+				if parsed, parseErr := strconv.ParseInt(fbID, 10, 64); parseErr == nil && parsed > 0 && parsed != self {
+					return parsed, nil
+				}
+			}
+		}
 		// One-to-one thread keys can also be contact IDs. Require a
 		// synced contact row before using that identity.
 		var raw string

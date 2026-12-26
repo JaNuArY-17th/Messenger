@@ -107,7 +107,7 @@ func handleRealtimeE2EEMessage(state *messengerRuntime, userID int64, evt *event
 	if outgoing {
 		initialReadAt = timestamp
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO threads (id, title, snippet, updated_at, unread, folder, last_read_at, is_group, is_e2ee) VALUES (?, '', ?, ?, ?, 'inbox', ?, ?, 1) ON CONFLICT(id) DO UPDATE SET snippet=CASE WHEN excluded.updated_at >= threads.updated_at OR threads.snippet='' THEN excluded.snippet ELSE threads.snippet END, updated_at=MAX(threads.updated_at, excluded.updated_at), last_read_at=CASE WHEN excluded.last_read_at > 0 THEN MAX(threads.last_read_at, excluded.last_read_at) ELSE threads.last_read_at END, unread=CASE WHEN excluded.unread=1 THEN 1 WHEN excluded.last_read_at > 0 AND excluded.updated_at >= threads.updated_at THEN 0 ELSE threads.unread END`, threadID, snippet, timestamp, !outgoing, initialReadAt, isGroup); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO threads (id, title, snippet, updated_at, unread, folder, last_read_at, is_group, is_e2ee) VALUES (?, '', ?, ?, ?, 'inbox', ?, ?, 1) ON CONFLICT(id) DO UPDATE SET snippet=CASE WHEN excluded.updated_at >= threads.updated_at OR (excluded.updated_at >= 1000000000000 AND excluded.updated_at/1000 >= threads.updated_at/1000) OR threads.snippet='' THEN excluded.snippet ELSE threads.snippet END, updated_at=MAX(threads.updated_at, excluded.updated_at), last_read_at=CASE WHEN excluded.last_read_at > 0 THEN MAX(threads.last_read_at, excluded.last_read_at) ELSE threads.last_read_at END, unread=CASE WHEN excluded.unread=1 THEN 1 WHEN excluded.last_read_at > 0 AND (excluded.updated_at >= threads.updated_at OR (excluded.updated_at >= 1000000000000 AND excluded.updated_at/1000 >= threads.updated_at/1000)) THEN 0 ELSE threads.unread END`, threadID, snippet, timestamp, !outgoing, initialReadAt, isGroup); err != nil {
 		return
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, reply_to_id, reply_to_sender_id, reply_to_snippet) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET sender_id=excluded.sender_id, body=CASE WHEN excluded.body='' THEN messages.body ELSE excluded.body END, timestamp=excluded.timestamp, outgoing=excluded.outgoing, reply_to_id=CASE WHEN excluded.reply_to_id!='' THEN excluded.reply_to_id ELSE messages.reply_to_id END, reply_to_sender_id=CASE WHEN excluded.reply_to_sender_id!='' THEN excluded.reply_to_sender_id ELSE messages.reply_to_sender_id END, reply_to_snippet=CASE WHEN excluded.reply_to_snippet!='' THEN excluded.reply_to_snippet ELSE messages.reply_to_snippet END`, evt.Info.ID, threadID, senderID, body, timestamp, outgoing, replyToID, replyToSenderID, replySnippet); err != nil {
@@ -159,8 +159,10 @@ func applyRealtimeE2EERevoke(state *messengerRuntime, userID int64, threadID, ta
 		if _, err := tx.ExecContext(ctx, `DELETE FROM message_attachments WHERE message_id=?`, targetID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE messages SET body='', unsent=1 WHERE id=? AND thread_id=?`, targetID, threadID)
-		return err
+		if _, err := tx.ExecContext(ctx, `UPDATE messages SET body='', unsent=1 WHERE id=? AND thread_id=?`, targetID, threadID); err != nil {
+			return err
+		}
+		return refreshThreadSnippet(ctx, tx, threadID)
 	})
 }
 
@@ -191,8 +193,10 @@ func applyRealtimeE2EEEdit(state *messengerRuntime, userID int64, threadID, targ
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = persistLocalThreadMutation(ctx, state.db, state.events, threadID, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE messages SET body=? WHERE id=? AND thread_id=?`, strings.TrimSpace(newText), targetID, threadID)
-		return err
+		if _, err := tx.ExecContext(ctx, `UPDATE messages SET body=? WHERE id=? AND thread_id=?`, strings.TrimSpace(newText), targetID, threadID); err != nil {
+			return err
+		}
+		return refreshThreadSnippet(ctx, tx, threadID)
 	})
 }
 
@@ -226,6 +230,7 @@ func handleRealtimeE2EEGroupInfo(state *messengerRuntime, userID int64, evt *eve
 		}
 	}
 	_, _ = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID)
+	_, _ = tx.ExecContext(ctx, `DELETE FROM sync_events WHERE sequence <= COALESCE((SELECT MAX(sequence) - 10000 FROM sync_events), 0)`)
 	if err := tx.Commit(); err != nil {
 		return
 	}
@@ -249,12 +254,19 @@ func handleRealtimeE2EEChatPresence(state *messengerRuntime, userID int64, evt *
 	threadID := evt.Chat.User
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	if exists, _ := schema.TableExists(ctx, state.db, "backend_meta"); exists {
+		var storedAccountID string
+		if err := state.db.QueryRowContext(ctx, `SELECT value FROM backend_meta WHERE key='messenger_user_id'`).Scan(&storedAccountID); err != nil || storedAccountID != strconv.FormatInt(userID, 10) {
+			return
+		}
+	}
 	if evt.State == waTypes.ChatPresencePaused {
 		_, _ = state.db.ExecContext(ctx, `DELETE FROM typing_indicators WHERE thread_id=? AND sender_id=?`, threadID, senderID)
 	} else {
 		_, _ = state.db.ExecContext(ctx, `INSERT INTO typing_indicators (thread_id, sender_id, expires_at) VALUES (?, ?, ?) ON CONFLICT(thread_id, sender_id) DO UPDATE SET expires_at=excluded.expires_at`, threadID, senderID, time.Now().Add(8*time.Second).UnixMilli())
 	}
 	_, _ = state.db.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, "typing:"+threadID)
+	_, _ = state.db.ExecContext(ctx, `DELETE FROM sync_events WHERE sequence <= COALESCE((SELECT MAX(sequence) - 10000 FROM sync_events), 0)`)
 	if state.events != nil {
 		state.events.Notify()
 	}
@@ -291,10 +303,6 @@ func handleRealtimeE2EEReceipt(state *messengerRuntime, userID int64, evt *event
 		})
 	case waTypes.ReceiptTypeRead, waTypes.ReceiptTypeReadSelf:
 		_ = persistLocalThreadMutation(ctx, state.db, state.events, threadID, func(tx *sql.Tx) error {
-			if evt.Type == waTypes.ReceiptTypeReadSelf || evt.Sender.User == "" || evt.Sender.User == selfStr {
-				_, err := tx.ExecContext(ctx, `UPDATE threads SET unread=0, last_read_at=MAX(last_read_at, ?) WHERE id=?`, receiptAt, threadID)
-				return err
-			}
 			effectiveReadAt := receiptAt
 			if len(evt.MessageIDs) > 0 {
 				args := make([]any, 0, len(evt.MessageIDs)+1)
@@ -314,6 +322,14 @@ func handleRealtimeE2EEReceipt(state *messengerRuntime, userID int64, evt *event
 						effectiveReadAt = maxMsgTs
 					}
 				}
+			}
+			if evt.Type == waTypes.ReceiptTypeReadSelf || evt.Sender.User == "" || evt.Sender.User == selfStr {
+				if schema.TxColumnExists(ctx, tx, "threads", "updated_at") {
+					_, err := tx.ExecContext(ctx, `UPDATE threads SET unread=0, last_read_at=MAX(last_read_at, ?, CASE WHEN ? >= 1000000000000 AND ?/1000 >= updated_at/1000 THEN updated_at ELSE 0 END) WHERE id=?`, effectiveReadAt, effectiveReadAt, effectiveReadAt, threadID)
+					return err
+				}
+				_, err := tx.ExecContext(ctx, `UPDATE threads SET unread=0, last_read_at=MAX(last_read_at, ?) WHERE id=?`, effectiveReadAt, threadID)
+				return err
 			}
 			log.Printf("messenger_read_receipt source=e2ee thread=%s read_at=%d", threadID, effectiveReadAt)
 			_, err := tx.ExecContext(ctx, `INSERT INTO thread_read_receipts (thread_id, contact_id, read_at) VALUES (?, ?, ?) ON CONFLICT(thread_id, contact_id) DO UPDATE SET read_at=MAX(thread_read_receipts.read_at, excluded.read_at)`, threadID, evt.Sender.User, effectiveReadAt)

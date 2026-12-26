@@ -59,7 +59,8 @@ func registerThreadReadRoute(mux *http.ServeMux, state *messengerRuntime) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
-		response, err := executor.ExecuteTasks(ctx, &socket.ThreadMarkReadTask{ThreadId: threadID, LastReadWatermarkTs: watermark, SyncGroup: 1})
+		upstreamKey := resolveLightspeedThreadKey(ctx, state.db, r.PathValue("threadID"), threadID)
+		response, err := executor.ExecuteTasks(ctx, &socket.ThreadMarkReadTask{ThreadId: upstreamKey, LastReadWatermarkTs: watermark, SyncGroup: 1})
 		if err != nil {
 			http.Error(w, "Messenger read receipt failed", http.StatusBadGateway)
 			return

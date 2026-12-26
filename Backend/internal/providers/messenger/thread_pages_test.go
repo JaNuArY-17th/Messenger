@@ -89,8 +89,8 @@ func TestThreadPagesUseStableUpdatedAtAndIDCursor(t *testing.T) {
 	if len(firstPage.Threads) != 2 || firstPage.Threads[0].ID != "c" || firstPage.Threads[1].ID != "b" || !firstPage.HasMore || firstPage.NextCursor == nil {
 		t.Fatalf("first page = %#v", firstPage)
 	}
-	if firstPage.UnreadCount != 4 {
-		t.Fatalf("unread count = %d, want total across folders of 4", firstPage.UnreadCount)
+	if firstPage.UnreadCount != 3 {
+		t.Fatalf("unread count = %d, want folder-scoped count of 3", firstPage.UnreadCount)
 	}
 	secondURL := "/v1/threads/page?folder=chats&limit=2&beforeUpdatedAt=100&beforeID=b"
 	second := httptest.NewRecorder()

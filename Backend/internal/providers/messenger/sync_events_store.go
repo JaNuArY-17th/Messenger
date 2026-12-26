@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	eventstore "messenger-native/backend/internal/providers/messenger/storage/events"
+	"messenger-native/backend/internal/providers/messenger/storage/schema"
+	"strconv"
 )
 
 func persistLocalThreadMutation(ctx context.Context, db *sql.DB, notifier *eventstore.Notifier, threadID string, update func(*sql.Tx) error) error {
@@ -55,7 +57,15 @@ func enforceTransactionAccountScope(ctx context.Context, tx *sql.Tx) error {
 
 func persistLocalReadState(ctx context.Context, db *sql.DB, notifier *eventstore.Notifier, threadID string, watermark int64) error {
 	return persistLocalThreadMutation(ctx, db, notifier, threadID, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `UPDATE threads SET unread=0, last_read_at=MAX(last_read_at, ?) WHERE id=?`, watermark, threadID)
+		var (
+			result sql.Result
+			err    error
+		)
+		if schema.TxColumnExists(ctx, tx, "threads", "updated_at") {
+			result, err = tx.ExecContext(ctx, `UPDATE threads SET unread=0, last_read_at=MAX(last_read_at, ?, CASE WHEN ? >= 1000000000000 AND ?/1000 >= updated_at/1000 THEN updated_at ELSE 0 END) WHERE id=?`, watermark, watermark, watermark, threadID)
+		} else {
+			result, err = tx.ExecContext(ctx, `UPDATE threads SET unread=0, last_read_at=MAX(last_read_at, ?) WHERE id=?`, watermark, threadID)
+		}
 		if err != nil {
 			return err
 		}
@@ -68,6 +78,60 @@ func persistLocalReadState(ctx context.Context, db *sql.DB, notifier *eventstore
 		}
 		return nil
 	})
+}
+
+func resolveLightspeedThreadKey(ctx context.Context, db *sql.DB, threadID string, fallback int64) int64 {
+	if db == nil || threadID == "" {
+		return fallback
+	}
+	if exists, err := schema.TableExists(ctx, db, "hybrid_thread_mappings"); err != nil || !exists {
+		return fallback
+	}
+	var mapped string
+	if err := db.QueryRowContext(ctx, `SELECT fb_thread_key FROM hybrid_thread_mappings WHERE wa_thread_jid=? LIMIT 1`, threadID).Scan(&mapped); err != nil || mapped == "" {
+		return fallback
+	}
+	if parsed, err := strconv.ParseInt(mapped, 10, 64); err == nil && parsed > 0 {
+		return parsed
+	}
+	return fallback
+}
+
+func deleteThreadCascade(ctx context.Context, tx *sql.Tx, threadID string) error {
+	if schema.TxTableExists(ctx, tx, "messages") {
+		if schema.TxTableExists(ctx, tx, "message_attachments") {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM message_attachments WHERE message_id IN (SELECT id FROM messages WHERE thread_id=?)`, threadID); err != nil {
+				return err
+			}
+		}
+		if schema.TxTableExists(ctx, tx, "reactions") {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE thread_id=?)`, threadID); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE thread_id=?`, threadID); err != nil {
+			return err
+		}
+	}
+	for _, tbl := range []string{
+		"pinned_messages",
+		"drafts",
+		"thread_participants",
+		"thread_mutes",
+		"thread_themes",
+		"thread_read_receipts",
+		"thread_delivery_receipts",
+		"thread_message_ranges",
+		"typing_indicators",
+	} {
+		if schema.TxTableExists(ctx, tx, tbl) {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM `+tbl+` WHERE thread_id=?`, threadID); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM threads WHERE id=?`, threadID)
+	return err
 }
 
 func persistLocalMuteState(ctx context.Context, db *sql.DB, notifier *eventstore.Notifier, threadID string, muted bool) error {

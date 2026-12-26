@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	msgstore "messenger-native/backend/internal/providers/messenger/storage/messages"
+	"messenger-native/backend/internal/providers/messenger/storage/schema"
 	"net/http"
 	"strconv"
 	"strings"
@@ -93,7 +94,14 @@ func registerOpenChatRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.
 		} else if len(response.LSDeleteThenInsertThread) > 0 {
 			threadID = response.LSDeleteThenInsertThread[len(response.LSDeleteThenInsertThread)-1].ThreadKey
 		}
-		writeJSON(w, map[string]string{"threadID": strconv.FormatInt(threadID, 10)})
+		resolvedID := strconv.FormatInt(threadID, 10)
+		if exists, _ := schema.TableExists(ctx, db, "hybrid_thread_mappings"); exists {
+			var waID string
+			if err := db.QueryRowContext(ctx, `SELECT wa_thread_jid FROM hybrid_thread_mappings WHERE fb_thread_key=? LIMIT 1`, resolvedID).Scan(&waID); err == nil && waID != "" {
+				resolvedID = waID
+			}
+		}
+		writeJSON(w, map[string]string{"threadID": resolvedID})
 	})
 }
 
@@ -177,7 +185,8 @@ func registerThreadMuteRoute(mux *http.ServeMux, state *messengerRuntime, db *sq
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
-		response, err := client.ExecuteTasks(ctx, &socket.MuteThreadTask{ThreadKey: threadID, MailboxType: 0, MuteExpireTimeMS: muteUntil, SyncGroup: 1})
+		upstreamKey := resolveLightspeedThreadKey(ctx, db, r.PathValue("threadID"), threadID)
+		response, err := client.ExecuteTasks(ctx, &socket.MuteThreadTask{ThreadKey: upstreamKey, MailboxType: 0, MuteExpireTimeMS: muteUntil, SyncGroup: 1})
 		if err != nil {
 			http.Error(w, "Messenger mute update failed", http.StatusBadGateway)
 			return

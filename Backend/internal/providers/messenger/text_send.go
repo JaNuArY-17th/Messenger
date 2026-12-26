@@ -106,7 +106,7 @@ func (s textSend) save(ctx context.Context, db *sql.DB, ack sendAck) error {
 			return err
 		}
 		tid := strconv.FormatInt(s.thread, 10)
-		if _, err = tx.ExecContext(ctx, `UPDATE threads SET snippet=?, unread=CASE WHEN updated_at<=? THEN 0 ELSE unread END, last_read_at=MAX(last_read_at, ?), updated_at=? WHERE id=? AND updated_at<=?`, s.body, ack.timestamp, ack.timestamp, ack.timestamp, tid, ack.timestamp); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE threads SET snippet=?, unread=CASE WHEN updated_at<=? OR (? >= 1000000000000 AND ?/1000 >= updated_at/1000) THEN 0 ELSE unread END, last_read_at=MAX(last_read_at, ?, CASE WHEN ? >= 1000000000000 AND ?/1000 >= updated_at/1000 THEN updated_at ELSE 0 END), updated_at=MAX(updated_at, ?) WHERE id=?`, s.body, ack.timestamp, ack.timestamp, ack.timestamp, ack.timestamp, ack.timestamp, ack.timestamp, ack.timestamp, tid); err != nil {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO sync_events(thread_id) VALUES (?)`, tid); err != nil {

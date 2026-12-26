@@ -3,6 +3,8 @@ import SwiftUI
 
 @main
 struct MessengerApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @Environment(\.openWindow) private var openWindow
     @State private var store = WorkspaceStore()
     @State private var calls = CallCoordinator()
     @State private var backendProcess = BackendProcess.shared
@@ -51,6 +53,9 @@ struct MessengerApp: App {
                     await checkFirstLaunchNotificationPrompt()
                 }
                 .task {
+                    appDelegate.onOpenMainWindow = { [openWindow] in
+                        openWindow(id: "main")
+                    }
                     await store.startSession()
                     NotificationManager.shared.updateDockBadge(unreadCount: store.totalUnreadCount)
                     updateZaloFloatingChat()

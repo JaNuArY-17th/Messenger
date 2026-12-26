@@ -34,6 +34,19 @@ func (s Store) SearchThreads(ctx context.Context, query string) ([]map[string]an
 		return rows.Err()
 	}
 	indexedSearch := len([]rune(query)) >= 3 && !strings.ContainsRune(query, '\x00')
+	hasHybrid, _ := schema.TableExists(ctx, db, "hybrid_thread_mappings")
+	titleExpr := `COALESCE(NULLIF(t.title, ''), NULLIF(c.name, ''), '')`
+	avatarExpr := `COALESCE(NULLIF(t.avatar_url, ''), NULLIF(c.avatar_url, ''), '')`
+	hybridJoin := ""
+	hybridWhere := ""
+	args := []any{pattern, pattern, pattern}
+	if hasHybrid {
+		titleExpr = `COALESCE(NULLIF(t.title, ''), NULLIF(c.name, ''), NULLIF(hc.name, ''), '')`
+		avatarExpr = `COALESCE(NULLIF(t.avatar_url, ''), NULLIF(c.avatar_url, ''), NULLIF(hc.avatar_url, ''), '')`
+		hybridJoin = ` LEFT JOIN hybrid_thread_mappings hm ON hm.wa_thread_jid = t.id LEFT JOIN contacts hc ON hc.id = hm.fb_thread_key`
+		hybridWhere = ` OR hc.name LIKE ? ESCAPE '\' COLLATE NOCASE`
+		args = append(args, pattern)
+	}
 	var rows *sql.Rows
 	var err error
 	if indexedSearch {
@@ -42,9 +55,10 @@ func (s Store) SearchThreads(ctx context.Context, query string) ([]map[string]an
 			unsentFilter = "m.unsent=0 AND "
 		}
 		match := `"` + strings.ReplaceAll(query, `"`, `""`) + `"*`
-		rows, err = db.QueryContext(ctx, `SELECT t.id, COALESCE(NULLIF(t.title, ''), NULLIF(c.name, ''), ''), t.snippet, COALESCE(NULLIF(t.avatar_url, ''), NULLIF(c.avatar_url, ''), '') FROM threads t LEFT JOIN contacts c ON c.id = t.id WHERE t.title LIKE ? ESCAPE '\' COLLATE NOCASE OR c.name LIKE ? ESCAPE '\' COLLATE NOCASE OR t.snippet LIKE ? ESCAPE '\' COLLATE NOCASE OR t.id IN (SELECT m.thread_id FROM message_search JOIN messages m ON m.rowid=message_search.rowid WHERE `+unsentFilter+`message_search MATCH ?) ORDER BY t.updated_at DESC LIMIT 30`, pattern, pattern, pattern, match)
+		args = append(args, match)
+		rows, err = db.QueryContext(ctx, `SELECT DISTINCT t.id, `+titleExpr+`, t.snippet, `+avatarExpr+` FROM threads t LEFT JOIN contacts c ON c.id = t.id`+hybridJoin+` WHERE t.title LIKE ? ESCAPE '\' COLLATE NOCASE OR c.name LIKE ? ESCAPE '\' COLLATE NOCASE OR t.snippet LIKE ? ESCAPE '\' COLLATE NOCASE`+hybridWhere+` OR t.id IN (SELECT m.thread_id FROM message_search JOIN messages m ON m.rowid=message_search.rowid WHERE `+unsentFilter+`message_search MATCH ?) ORDER BY t.updated_at DESC LIMIT 30`, args...)
 	} else {
-		rows, err = db.QueryContext(ctx, `SELECT t.id, COALESCE(NULLIF(t.title, ''), NULLIF(c.name, ''), ''), t.snippet, COALESCE(NULLIF(t.avatar_url, ''), NULLIF(c.avatar_url, ''), '') FROM threads t LEFT JOIN contacts c ON c.id = t.id WHERE t.title LIKE ? ESCAPE '\' COLLATE NOCASE OR c.name LIKE ? ESCAPE '\' COLLATE NOCASE OR t.snippet LIKE ? ESCAPE '\' COLLATE NOCASE ORDER BY t.updated_at DESC LIMIT 30`, pattern, pattern, pattern)
+		rows, err = db.QueryContext(ctx, `SELECT DISTINCT t.id, `+titleExpr+`, t.snippet, `+avatarExpr+` FROM threads t LEFT JOIN contacts c ON c.id = t.id`+hybridJoin+` WHERE t.title LIKE ? ESCAPE '\' COLLATE NOCASE OR c.name LIKE ? ESCAPE '\' COLLATE NOCASE OR t.snippet LIKE ? ESCAPE '\' COLLATE NOCASE`+hybridWhere+` ORDER BY t.updated_at DESC LIMIT 30`, args...)
 	}
 	if err == nil {
 		err = collect(rows)

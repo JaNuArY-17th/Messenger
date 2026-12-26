@@ -199,15 +199,29 @@ func registerMessageUnsendRoute(mux *http.ServeMux, state *messengerRuntime) {
 // remove it from the local DB entirely (matching Messenger behavior where
 // the message disappears for all parties).
 func applyLocalUnsend(ctx context.Context, db *sql.DB, notifier *eventstore.Notifier, messageID string) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	var threadID string
-	if err := db.QueryRowContext(ctx, `SELECT thread_id FROM messages WHERE id=?`, messageID).Scan(&threadID); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT thread_id FROM messages WHERE id=?`, messageID).Scan(&threadID); err != nil {
 		return err
 	}
 	// Mark as unsent (soft delete — the row stays but is filtered out in queries).
-	if _, err := db.ExecContext(ctx, `UPDATE messages SET unsent=1, body='' WHERE id=?`, messageID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE messages SET unsent=1, body='' WHERE id=?`, messageID); err != nil {
 		return err
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID); err != nil {
+	if err := refreshThreadSnippet(ctx, tx, threadID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sync_events WHERE sequence <= COALESCE((SELECT MAX(sequence) - 10000 FROM sync_events), 0)`); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	if notifier != nil {

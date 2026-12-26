@@ -65,6 +65,38 @@ func TestTextAckPersistenceAndEcho(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+
+func TestTextAckUpdatesSnippetWhenE2EETimestampIsSecondTruncated(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`CREATE TABLE messages(id TEXT PRIMARY KEY,thread_id TEXT,sender_id TEXT,body TEXT,timestamp INTEGER,outgoing INTEGER,send_status INTEGER,reply_to_id TEXT,reply_to_sender_id TEXT,reply_to_snippet TEXT);
+ CREATE TABLE threads(id TEXT PRIMARY KEY,snippet TEXT,updated_at INTEGER,unread INTEGER NOT NULL DEFAULT 0,last_read_at INTEGER NOT NULL DEFAULT 0);
+ INSERT INTO threads VALUES ('2','Thấy chưa c',1798303405789,0,1798303405789);
+ CREATE TABLE outbox(request_id TEXT PRIMARY KEY,state TEXT,message_id TEXT);
+ INSERT INTO outbox VALUES('r2','sending','');
+ CREATE TABLE sync_events(thread_id TEXT);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := textSend{request: "r2", thread: 2, self: 1, body: "Hẹn cả c nữa"}
+	if err = s.save(t.Context(), db, sendAck{"sent", "m2", 1798303405000}); err != nil {
+		t.Fatal(err)
+	}
+	var snippet string
+	var updatedAt int64
+	if err = db.QueryRow(`SELECT snippet, updated_at FROM threads WHERE id='2'`).Scan(&snippet, &updatedAt); err != nil {
+		t.Fatal(err)
+	}
+	if snippet != "Hẹn cả c nữa" {
+		t.Fatalf("snippet=%q want %q", snippet, "Hẹn cả c nữa")
+	}
+	if updatedAt != 1798303405789 {
+		t.Fatalf("updated_at=%d want 1798303405789", updatedAt)
+	}
+}
 func TestRepairAvatarFallbackAndHybrid(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {

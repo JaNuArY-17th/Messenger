@@ -30,8 +30,10 @@ func persistSyncThreads(ctx context.Context, tx *sql.Tx, batch *table.LSTable, s
 		threadKey := mapThreadKey(thread.ThreadKey)
 		touchedThreads[strconv.FormatInt(threadKey, 10)] = struct{}{}
 		avatarURL := mapping.AvatarURLForDisplay(strings.TrimSpace(thread.ThreadPictureUrl), strings.TrimSpace(thread.ThreadPictureUrlFallback))
-		if _, err = tx.ExecContext(ctx, `INSERT INTO threads (id, title, snippet, avatar_url, updated_at, unread, folder, last_read_at, is_group, is_e2ee) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title=CASE WHEN excluded.title='' THEN threads.title ELSE excluded.title END, snippet=CASE WHEN excluded.snippet='' THEN threads.snippet ELSE excluded.snippet END, avatar_url=CASE WHEN excluded.avatar_url='' THEN threads.avatar_url ELSE excluded.avatar_url END, updated_at=MAX(threads.updated_at, excluded.updated_at), unread=CASE WHEN threads.last_read_at>=excluded.updated_at AND excluded.updated_at>0 THEN 0 ELSE excluded.unread END, folder=excluded.folder, last_read_at=MAX(threads.last_read_at, excluded.last_read_at), is_group=excluded.is_group, is_e2ee=excluded.is_e2ee`,
-			strconv.FormatInt(threadKey, 10), thread.ThreadName, thread.Snippet, avatarURL, thread.LastActivityTimestampMs, thread.UnreadMessageCount > 0, schema.NormalizeFolder(thread.FolderName), thread.LastReadWatermarkTimestampMs, !thread.ThreadType.IsOneToOne(), thread.ThreadType.IsWhatsApp()); err != nil {
+		rawFolder := strings.TrimSpace(thread.FolderName)
+		isE2EE := thread.ThreadType.IsWhatsApp() || threadKey != thread.ThreadKey
+		if _, err = tx.ExecContext(ctx, `INSERT INTO threads (id, title, snippet, avatar_url, updated_at, unread, folder, last_read_at, is_group, is_e2ee) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title=CASE WHEN excluded.title='' THEN threads.title ELSE excluded.title END, snippet=CASE WHEN excluded.snippet!='' AND (excluded.updated_at >= threads.updated_at OR threads.snippet='') THEN excluded.snippet ELSE threads.snippet END, avatar_url=CASE WHEN excluded.avatar_url='' THEN threads.avatar_url ELSE excluded.avatar_url END, updated_at=MAX(threads.updated_at, excluded.updated_at), unread=CASE WHEN excluded.updated_at < threads.updated_at AND threads.updated_at > 0 THEN threads.unread WHEN threads.last_read_at>=excluded.updated_at AND excluded.updated_at>0 THEN 0 ELSE excluded.unread END, folder=CASE WHEN ? != '' AND (excluded.updated_at >= threads.updated_at OR threads.updated_at=0) THEN excluded.folder ELSE threads.folder END, last_read_at=MAX(threads.last_read_at, excluded.last_read_at), is_group=excluded.is_group, is_e2ee=MAX(threads.is_e2ee, excluded.is_e2ee)`,
+			strconv.FormatInt(threadKey, 10), thread.ThreadName, thread.Snippet, avatarURL, thread.LastActivityTimestampMs, thread.UnreadMessageCount > 0, schema.NormalizeFolder(rawFolder), thread.LastReadWatermarkTimestampMs, !thread.ThreadType.IsOneToOne(), isE2EE, rawFolder); err != nil {
 			return err
 		}
 		// Only the full thread payload carries Meta's unread message count.
@@ -56,8 +58,10 @@ func persistSyncThreads(ctx context.Context, tx *sql.Tx, batch *table.LSTable, s
 		threadKey := mapThreadKey(thread.ThreadKey)
 		touchedThreads[strconv.FormatInt(threadKey, 10)] = struct{}{}
 		avatarURL := mapping.AvatarURLForDisplay(strings.TrimSpace(thread.ThreadPictureUrl), strings.TrimSpace(thread.ThreadPictureUrlFallback))
-		if _, err = tx.ExecContext(ctx, `INSERT INTO threads (id, title, snippet, avatar_url, updated_at, unread, folder, last_read_at, is_group, is_e2ee) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title=CASE WHEN excluded.title='' THEN threads.title ELSE excluded.title END, snippet=CASE WHEN excluded.snippet='' THEN threads.snippet ELSE excluded.snippet END, avatar_url=CASE WHEN excluded.avatar_url='' THEN threads.avatar_url ELSE excluded.avatar_url END, updated_at=MAX(threads.updated_at, excluded.updated_at), folder=excluded.folder, last_read_at=MAX(threads.last_read_at, excluded.last_read_at), is_group=excluded.is_group, is_e2ee=excluded.is_e2ee`,
-			strconv.FormatInt(threadKey, 10), thread.ThreadName, thread.Snippet, avatarURL, thread.LastActivityTimestampMs, schema.NormalizeFolder(thread.FolderName), thread.LastReadWatermarkTimestampMs, !thread.ThreadType.IsOneToOne(), thread.ThreadType.IsWhatsApp()); err != nil {
+		rawFolder := strings.TrimSpace(thread.FolderName)
+		isE2EE := thread.ThreadType.IsWhatsApp() || threadKey != thread.ThreadKey
+		if _, err = tx.ExecContext(ctx, `INSERT INTO threads (id, title, snippet, avatar_url, updated_at, unread, folder, last_read_at, is_group, is_e2ee) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title=CASE WHEN excluded.title='' THEN threads.title ELSE excluded.title END, snippet=CASE WHEN excluded.snippet!='' AND (excluded.updated_at >= threads.updated_at OR threads.snippet='') THEN excluded.snippet ELSE threads.snippet END, avatar_url=CASE WHEN excluded.avatar_url='' THEN threads.avatar_url ELSE excluded.avatar_url END, updated_at=MAX(threads.updated_at, excluded.updated_at), folder=CASE WHEN ? != '' AND (excluded.updated_at >= threads.updated_at OR threads.updated_at=0) THEN excluded.folder ELSE threads.folder END, last_read_at=MAX(threads.last_read_at, excluded.last_read_at), is_group=excluded.is_group, is_e2ee=MAX(threads.is_e2ee, excluded.is_e2ee)`,
+			strconv.FormatInt(threadKey, 10), thread.ThreadName, thread.Snippet, avatarURL, thread.LastActivityTimestampMs, schema.NormalizeFolder(rawFolder), thread.LastReadWatermarkTimestampMs, !thread.ThreadType.IsOneToOne(), isE2EE, rawFolder); err != nil {
 			return err
 		}
 		if err = persistThreadTheme(ctx, tx, threadKey, thread.ThemeFbid, thread.OutgoingBubbleColor, false); err != nil {
@@ -137,8 +141,9 @@ func persistSyncThreads(ctx context.Context, tx *sql.Tx, batch *table.LSTable, s
 	}
 	for _, thread := range batch.LSDeleteThread {
 		threadKey := mapThreadKey(thread.ThreadKey)
-		touchedThreads[strconv.FormatInt(threadKey, 10)] = struct{}{}
-		if _, err = tx.ExecContext(ctx, `DELETE FROM threads WHERE id=?`, strconv.FormatInt(threadKey, 10)); err != nil {
+		threadID := strconv.FormatInt(threadKey, 10)
+		touchedThreads[threadID] = struct{}{}
+		if err = deleteThreadCascade(ctx, tx, threadID); err != nil {
 			return err
 		}
 	}
@@ -202,7 +207,9 @@ func persistSyncThreads(ctx context.Context, tx *sql.Tx, batch *table.LSTable, s
 		}
 	}
 	for _, mute := range batch.LSUpdateThreadMuteSetting {
-		if err = syncdata.PersistMute(ctx, tx, mapThreadKey(mute.ThreadKey), mute.MuteExpireTimeMS); err != nil {
+		threadKey := mapThreadKey(mute.ThreadKey)
+		touchedThreads[strconv.FormatInt(threadKey, 10)] = struct{}{}
+		if err = syncdata.PersistMute(ctx, tx, threadKey, mute.MuteExpireTimeMS); err != nil {
 			return err
 		}
 	}

@@ -80,3 +80,45 @@ func TestXmaLinkPreviewAndLatestSnippet(t *testing.T) {
 		t.Fatalf("older page replaced snippet: %q %v", snippet, err)
 	}
 }
+
+func TestRefreshThreadSnippetSameSecondE2EEAndStaleThreadSnapshot(t *testing.T) {
+	ctx := context.Background()
+	db := newThreadMessagesTestDB(t)
+	// Seed thread with ms-precision Lightspeed updated_at and a newer E2EE message truncated to the same second.
+	if _, err := db.Exec(`INSERT INTO threads(id,title,snippet,updated_at,folder) VALUES ('42','Thanh Thủy','Thấy chưa c',1798303405789,'inbox')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO messages(id,thread_id,sender_id,body,timestamp,outgoing) VALUES ('m-e2ee','42','1','Hẹn cả c nữa',1798303405000,1)`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := refreshThreadSnippet(ctx, tx, "42"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var snippet string
+	if err := db.QueryRow(`SELECT snippet FROM threads WHERE id='42'`).Scan(&snippet); err != nil || snippet != "Hẹn cả c nữa" {
+		t.Fatalf("same-second E2EE snippet not refreshed: %q %v", snippet, err)
+	}
+	// A stale Lightspeed thread snapshot with older LastActivityTimestampMs must not overwrite the newer snippet.
+	batch := &table.LSTable{
+		LSDeleteThenInsertThread: []*table.LSDeleteThenInsertThread{{
+			ThreadKey:               42,
+			ThreadName:              "Thanh Thủy",
+			Snippet:                 "Thấy chưa c",
+			LastActivityTimestampMs: 1798303000000,
+			FolderName:              "inbox",
+		}},
+	}
+	if err := persistTable(ctx, db, batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT snippet FROM threads WHERE id='42'`).Scan(&snippet); err != nil || snippet != "Hẹn cả c nữa" {
+		t.Fatalf("stale snapshot overwrote snippet: %q %v", snippet, err)
+	}
+}

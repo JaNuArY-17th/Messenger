@@ -48,15 +48,15 @@ fn set_pinned(s: &mut Session, folder: InboxFolder, thread_id: &str, on: bool) {
 pub(super) async fn load(job: &Job, cx: &mut AsyncApp) -> Result<(), BackendError> {
     let request = job.apply(cx, |s, _| {
         s.is_loading_threads = s.threads.is_empty();
-        let (folder, pins) = (s.selected_folder, s.pinned_ids.clone());
+        let (folder, unread_only, pins) = (s.selected_folder, s.unread_only, s.pinned_ids.clone());
         let live = live_mut(s);
         live.threads_requested += 1;
-        (folder, pins, live.threads_requested)
+        (folder, unread_only, pins, live.threads_requested)
     });
-    let Some((folder, pins, request)) = request else { return Ok(()) };
+    let Some((folder, unread_only, pins, request)) = request else { return Ok(()) };
     let result = job
         .call(cx, move |api| async move {
-            let page = api.thread_page(folder, None, false, PAGE_SIZE).await?;
+            let page = api.thread_page(folder, None, unread_only, PAGE_SIZE).await?;
             let mut pinned = Vec::new();
             for batch in pins.chunks(PIN_BATCH) {
                 // The page is still useful without them.
@@ -73,8 +73,9 @@ pub(super) async fn load(job: &Job, cx: &mut AsyncApp) -> Result<(), BackendErro
             s.is_loading_threads = false;
         }
         let (page, pinned) = result?;
-        if is_newer && s.selected_folder == folder {
+        if is_newer && s.selected_folder == folder && s.unread_only == unread_only {
             live_mut(s).threads_applied = request;
+            let pinned = if unread_only { pinned.into_iter().filter(|row| row.unread).collect() } else { pinned };
             apply_first_page(s, page, pinned, folder, cx);
         }
         Ok(())
@@ -93,7 +94,7 @@ fn record_groups(s: &mut Session, rows: &[BackendThread]) {
 }
 
 fn threads_changed(s: &mut Session, cx: &mut Context<Session>) {
-    if s.selected_folder == InboxFolder::Chats {
+    if s.selected_folder == InboxFolder::Chats && !s.unread_only {
         live_mut(s).inbox = s.threads.clone();
     }
     sync_header(s);
@@ -155,10 +156,10 @@ pub(crate) fn load_more_threads(s: &mut Session, cx: &mut Context<Session>) {
     if s.is_loading_more_threads || !s.has_more_threads {
         return;
     }
-    let (folder, cursor) = (s.selected_folder, live(s).cursor.clone());
+    let (folder, unread_only, cursor) = (s.selected_folder, s.unread_only, live(s).cursor.clone());
     let task = spawn_job(s, cx, async move |job, cx| {
         let result = match cursor {
-            Some(cursor) => load_page(&job, folder, cursor, cx).await,
+            Some(cursor) => load_page(&job, folder, unread_only, cursor, cx).await,
             None => fetch_remote(&job, folder, cx).await,
         };
         job.apply(cx, |s, _| {
@@ -176,13 +177,15 @@ pub(crate) fn load_more_threads(s: &mut Session, cx: &mut Context<Session>) {
 async fn load_page(
     job: &Job,
     folder: InboxFolder,
+    unread_only: bool,
     cursor: ThreadPageCursor,
     cx: &mut AsyncApp,
 ) -> Result<(), BackendError> {
-    let page =
-        job.call(cx, move |api| async move { api.thread_page(folder, Some(&cursor), false, PAGE_SIZE).await }).await?;
+    let page = job
+        .call(cx, move |api| async move { api.thread_page(folder, Some(&cursor), unread_only, PAGE_SIZE).await })
+        .await?;
     job.apply(cx, |s, cx| {
-        if s.selected_folder != folder {
+        if s.selected_folder != folder || s.unread_only != unread_only {
             return;
         }
         record_groups(s, &page.threads);
@@ -230,6 +233,15 @@ pub(crate) fn switch_folder(s: &mut Session, folder: InboxFolder, cx: &mut Conte
 pub(crate) fn set_unread_only(s: &mut Session, on: bool, cx: &mut Context<Session>) {
     if s.unread_only != on {
         s.unread_only = on;
+        s.threads.clear();
+        s.is_loading_threads = state(s).client.is_some();
+        s.has_more_threads = false;
+        s.is_loading_more_threads = false;
+        let live = live_mut(s);
+        live.more = None;
+        live.loaded_folder = None;
+        live.cursor = None;
+        live.has_later_pages = false;
         refresh(s, cx);
     }
 }

@@ -352,8 +352,12 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
            let account = userInfo["callAccount"] as? String {
             Task { @MainActor in
                 if id == .zalo {
-                    NSApp.activate(ignoringOtherApps: true)
-                    NSApp.windows.first(where: { $0.canBecomeMain })?.makeKeyAndOrderFront(nil)
+                    if let appDelegate = AppDelegate.shared {
+                        appDelegate.exitBackgroundMode(openWindowIfNeeded: true)
+                    } else {
+                        NSApp.activate(ignoringOtherApps: true)
+                        NSApp.windows.first(where: { $0.canBecomeMain })?.makeKeyAndOrderFront(nil)
+                    }
                 } else {
                     self.onOpenCall?(MessagingAccountID(provider: id, value: account))
                 }
@@ -365,9 +369,13 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
         let accountID = userInfo["accountID"] as? String
         let provider = (userInfo["provider"] as? String).flatMap(MessagingProviderID.init(rawValue:))
         Task { @MainActor in
-            NSApp.activate(ignoringOtherApps: true)
-            if let win = NSApp.windows.first(where: { $0.canBecomeMain }) {
-                win.makeKeyAndOrderFront(nil)
+            if let appDelegate = AppDelegate.shared {
+                appDelegate.exitBackgroundMode(openWindowIfNeeded: true)
+            } else {
+                NSApp.activate(ignoringOtherApps: true)
+                if let win = NSApp.windows.first(where: { $0.canBecomeMain }) {
+                    win.makeKeyAndOrderFront(nil)
+                }
             }
             if !threadId.isEmpty {
                 if let provider { self.onOpenProviderThread?(provider, threadId, accountID) }

@@ -49,6 +49,10 @@ type ThreadPage struct {
 // that snapshot are counted by ID in the message table, so replay and
 // history hydration cannot count the same message twice.
 func unreadMessageTotal(ctx context.Context, db *sql.DB) (*int64, error) {
+	folderFilter := ""
+	if schema.TableColumnExists(ctx, db, "threads", "folder") {
+		folderFilter = " AND t.folder='inbox'"
+	}
 	var count sql.NullInt64
 	err := db.QueryRowContext(ctx, `SELECT CASE
 		WHEN COUNT(*)=0 THEN 0
@@ -57,7 +61,7 @@ func unreadMessageTotal(ctx context.Context, db *sql.DB) (*int64, error) {
 			THEN 0 ELSE t.unread_message_count END) +
 			(SELECT COUNT(*) FROM messages m WHERE m.thread_id=t.id AND m.outgoing=0
 			 AND m.timestamp>t.unread_snapshot_at AND m.timestamp>t.last_read_at))
-		END FROM threads t WHERE t.unread=1`).Scan(&count)
+		END FROM threads t WHERE t.unread=1`+folderFilter).Scan(&count)
 	if err != nil || !count.Valid {
 		return nil, err
 	}
@@ -67,6 +71,7 @@ func unreadMessageTotal(ctx context.Context, db *sql.DB) (*int64, error) {
 func RegisterThreadPageRoute(mux *http.ServeMux, db *sql.DB) {
 	// Schema shape is fixed after startup migrations; cache once per route registration.
 	hybrid, _ := schema.TableExists(context.Background(), db, "hybrid_thread_mappings")
+	hasFolder := schema.TableColumnExists(context.Background(), db, "threads", "folder")
 	hasMsgUnsent := schema.TableColumnExists(context.Background(), db, "messages", "unsent")
 	hasMsgSender := schema.TableColumnExists(context.Background(), db, "messages", "sender_id")
 	hasAttTable, _ := schema.TableExists(context.Background(), db, "message_attachments")
@@ -123,7 +128,13 @@ func RegisterThreadPageRoute(mux *http.ServeMux, db *sql.DB) {
 			}
 		}
 		var unreadCount int
-		if err := db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM threads WHERE unread=1`).Scan(&unreadCount); err != nil {
+		var unreadErr error
+		if hasFolder {
+			unreadErr = db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM threads WHERE unread=1 AND folder=?`, folderName).Scan(&unreadCount)
+		} else {
+			unreadErr = db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM threads WHERE unread=1`).Scan(&unreadCount)
+		}
+		if unreadErr != nil {
 			http.Error(w, "unread count unavailable", http.StatusInternalServerError)
 			return
 		}
@@ -147,8 +158,8 @@ func RegisterThreadPageRoute(mux *http.ServeMux, db *sql.DB) {
 		}
 		lastAttKindExpr, lastAttNameExpr := `''`, `''`
 		if hasAttKind {
-			lastAttKindExpr = `COALESCE((SELECT a2.attachment_kind FROM messages m2 JOIN message_attachments a2 ON a2.message_id=m2.id WHERE m2.thread_id=t.id` + unsentFilter + ` AND m2.timestamp >= t.updated_at ORDER BY m2.timestamp DESC, m2.id DESC, CASE WHEN a2.attachment_kind='link' THEN 0 ELSE 1 END, a2.attachment_id LIMIT 1), '')`
-			lastAttNameExpr = `COALESCE((SELECT a2.filename FROM messages m2 JOIN message_attachments a2 ON a2.message_id=m2.id WHERE m2.thread_id=t.id` + unsentFilter + ` AND m2.timestamp >= t.updated_at ORDER BY m2.timestamp DESC, m2.id DESC, CASE WHEN a2.attachment_kind='link' THEN 0 ELSE 1 END, a2.attachment_id LIMIT 1), '')`
+			lastAttKindExpr = `COALESCE((SELECT a2.attachment_kind FROM messages m2 JOIN message_attachments a2 ON a2.message_id=m2.id WHERE m2.thread_id=t.id` + unsentFilter + ` AND (m2.timestamp >= t.updated_at OR (m2.timestamp >= 1000000000000 AND m2.timestamp/1000 >= t.updated_at/1000)) ORDER BY m2.timestamp DESC, m2.id DESC, CASE WHEN a2.attachment_kind='link' THEN 0 ELSE 1 END, a2.attachment_id LIMIT 1), '')`
+			lastAttNameExpr = `COALESCE((SELECT a2.filename FROM messages m2 JOIN message_attachments a2 ON a2.message_id=m2.id WHERE m2.thread_id=t.id` + unsentFilter + ` AND (m2.timestamp >= t.updated_at OR (m2.timestamp >= 1000000000000 AND m2.timestamp/1000 >= t.updated_at/1000)) ORDER BY m2.timestamp DESC, m2.id DESC, CASE WHEN a2.attachment_kind='link' THEN 0 ELSE 1 END, a2.attachment_id LIMIT 1), '')`
 		}
 		query := `SELECT t.id,
 			COALESCE(

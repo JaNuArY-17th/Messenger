@@ -4,6 +4,7 @@ import SwiftUI
 struct MenuBarContentView: View {
     @Bindable var store: WorkspaceStore
     @Environment(\.openWindow) private var openWindow
+    @AppStorage(AppDelegate.keepRunningKey) private var keepRunningInBackground = true
 
     private var accent: Color {
         store.accentTheme.color
@@ -85,9 +86,17 @@ struct MenuBarContentView: View {
                 .help(store.l10n.common.sync)
 
                 Button {
-                    NSApp.terminate(nil)
+                    if let appDelegate = AppDelegate.shared {
+                        appDelegate.requestFullQuit()
+                    } else {
+                        NSApp.terminate(nil)
+                    }
                 } label: {
-                    Text(store.l10n.common.quit)
+                    Text(
+                        keepRunningInBackground
+                            ? store.l10n.text("Thoát hoàn toàn", "Quit Completely")
+                            : store.l10n.common.quit
+                    )
                         .font(.googleSans(size: 12, weight: .medium))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
@@ -102,6 +111,10 @@ struct MenuBarContentView: View {
     }
 
     private func activateMainWindow() {
+        if let appDelegate = AppDelegate.shared {
+            appDelegate.exitBackgroundMode(openWindowIfNeeded: true)
+            return
+        }
         NSApp.activate(ignoringOtherApps: true)
         if let win = NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible }) {
             win.makeKeyAndOrderFront(nil)

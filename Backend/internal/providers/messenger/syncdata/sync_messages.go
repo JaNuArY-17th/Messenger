@@ -42,7 +42,7 @@ func PersistMessageWithReply(ctx context.Context, tx *sql.Tx, messageID string, 
 		return err
 	}
 	if !outgoing {
-		if _, err := tx.ExecContext(ctx, `UPDATE threads SET unread=1 WHERE id=? AND ?>last_read_at`, threadID, timestamp); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE threads SET unread=1 WHERE id=? AND ?>last_read_at AND (? >= updated_at OR updated_at=0)`, threadID, timestamp, timestamp); err != nil {
 			return err
 		}
 		if senderID > 0 && timestamp > 0 {
@@ -55,7 +55,7 @@ func PersistMessageWithReply(ctx context.Context, tx *sql.Tx, messageID string, 
 		}
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE threads SET last_read_at=MAX(last_read_at, ?), unread=CASE WHEN updated_at<=? THEN 0 ELSE unread END WHERE id=?`, timestamp, timestamp, threadID)
+	_, err := tx.ExecContext(ctx, `UPDATE threads SET last_read_at=MAX(last_read_at, ?, CASE WHEN ? >= 1000000000000 AND ?/1000 >= updated_at/1000 THEN updated_at ELSE 0 END), unread=CASE WHEN updated_at<=? OR (? >= 1000000000000 AND ?/1000 >= updated_at/1000) THEN 0 ELSE unread END WHERE id=?`, timestamp, timestamp, timestamp, timestamp, timestamp, timestamp, threadID)
 	return err
 }
 

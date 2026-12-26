@@ -30,6 +30,8 @@ struct SettingsView: View {
     @AppStorage(VideoDiskCacheSettings.maxAgeDaysKey) private var videoCacheMaxAgeDays = VideoDiskCacheSettings.defaultMaxAgeDays
     private let fontManager = AppFontManager.shared
     private let loginItemManager = LoginItemManager.shared
+    @AppStorage(AppDelegate.keepRunningKey) private var keepRunningInBackground = true
+    @AppStorage(AppDelegate.hideDockIconKey) private var hideDockIconInBackground = true
     private let notificationManager = NotificationManager.shared
 
     private var accent: Color { store.accentTheme.color }
@@ -158,6 +160,35 @@ struct SettingsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
+                }
+
+                rowDivider
+                settingsRow(
+                    title: store.l10n.text("Giữ chạy nền khi đóng app", "Keep running in background"),
+                    subtitle: store.l10n.text(
+                        "Khi nhấn Cmd+Q hoặc đóng cửa sổ, app ẩn vào thanh menu để tiếp tục nhận thông báo.",
+                        "When pressing Cmd+Q or closing the window, keep running in the menu bar to receive notifications."
+                    )
+                ) {
+                    Toggle("", isOn: $keepRunningInBackground)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(accent)
+                }
+
+                rowDivider
+                settingsRow(
+                    title: store.l10n.text("Ẩn biểu tượng trên Dock khi chạy nền", "Hide Dock icon in background"),
+                    subtitle: store.l10n.text(
+                        "Chỉ hiển thị biểu tượng trên thanh menu khi ứng dụng đang chạy nền.",
+                        "Only show the menu bar icon while running in the background."
+                    )
+                ) {
+                    Toggle("", isOn: $hideDockIconInBackground)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(accent)
+                        .disabled(!keepRunningInBackground)
                 }
 
                 rowDivider
