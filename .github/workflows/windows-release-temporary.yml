@@ -1,0 +1,33 @@
+name: Build Windows release package
+on:
+  push:
+    branches: [release-windows-build-35]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.2'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc
+      - name: Add GCC to PATH
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value 'C:\msys64\mingw64\bin'
+      - name: Build portable release with source and licenses
+        shell: pwsh
+        run: ./scripts/windows/build_windows_app.ps1 -Toolchain msvc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Messenger-windows-x64
+          path: build/windows/Messenger-windows-x64.zip
+          if-no-files-found: error
