@@ -231,6 +231,7 @@ func executeLightspeedHistoryFetch(
 			if err := persistTableWithRemap(ctx, state.db, resp, state.backfill.snapshotRemap(), state.events); err != nil {
 				return err
 			}
+			client.PostHandlePublishResponse(resp)
 			state.backfill.notifyTable(resp, func(id int64) int64 {
 				if mapped, ok := state.backfill.snapshotRemap()[id]; ok {
 					return mapped

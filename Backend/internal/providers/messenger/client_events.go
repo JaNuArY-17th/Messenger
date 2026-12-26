@@ -103,9 +103,20 @@ func handleClientEvent(ctx context.Context, state *messengerRuntime, sourceClien
 	case *table.LSTable:
 		tbl := event.(*table.LSTable)
 		remap := state.backfill.snapshotRemap()
+		seqOnly := isSequenceOnlyMailboxBump(tbl)
+		state.recordLightspeedTableStats(tbl, seqOnly)
+		if len(tbl.LSHandleSyncFailure) > 0 {
+			log.Printf("messenger sync failure entries count=%d", len(tbl.LSHandleSyncFailure))
+		}
+		for _, dis := range tbl.LSDisableSyncForSyncGroup {
+			if dis != nil {
+				log.Printf("messenger disabled sync group=%d", dis.SyncGroup)
+			}
+		}
 		if err := persistTableWithRemap(ctx, state.db, tbl, remap, state.events); err != nil {
 			log.Printf("failed to persist Messenger sync table: %v", err)
 		} else {
+			sourceClient.PostHandlePublishResponse(tbl)
 			if len(tbl.LSUpdateThreadTheme) > 0 {
 				// The update payload has two unnamed fields upstream. Request thread
 				// metadata rather than guessing which field contains the theme ID.
@@ -118,6 +129,11 @@ func handleClientEvent(ctx context.Context, state *messengerRuntime, sourceClien
 					}
 					return id
 				})
+			}
+			if seqOnly {
+				go scheduleActiveThreadSequenceBumpSync(state)
+			} else if threadIDs := collectThreadIDsFromTable(tbl, remap); len(threadIDs) > 0 {
+				go scheduleHeadGapRecoveryForThreads(state, threadIDs)
 			}
 			go hydrateMissingContactsAsync(state)
 		}

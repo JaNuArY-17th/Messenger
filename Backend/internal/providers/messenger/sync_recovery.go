@@ -11,11 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rs/zerolog"
 	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
-	"go.mau.fi/util/exhttp"
 )
 
 var errSyncSessionChanged = errors.New("Messenger session changed")
@@ -96,7 +94,7 @@ func recoverMessengerSync(ctx context.Context, state *messengerRuntime, source *
 
 	jar := &cookies.Cookies{Platform: source.GetPlatform()}
 	jar.UpdateValues(source.GetCookies().GetAll())
-	candidate := messagix.NewClient(jar, zerolog.Nop(), &messagix.Config{ClientSettings: exhttp.SensibleClientSettings})
+	candidate := newMessagixClient(jar, newMessagixLogger())
 	if source.MessengerLite != nil && candidate.MessengerLite != nil {
 		candidate.MessengerLite.SetNativeSession(source.MessengerLite.GetNativeSession())
 	}
@@ -125,6 +123,7 @@ func recoverMessengerSync(ctx context.Context, state *messengerRuntime, source *
 	}
 	cancelThreadBackfill(state)
 	resetHydrationCooldowns(state)
+	resetHeadGapState(state)
 	resetThreadBackfillState(ctx, state.db, userID)
 	state.clientEventMu.Unlock()
 	locked = false

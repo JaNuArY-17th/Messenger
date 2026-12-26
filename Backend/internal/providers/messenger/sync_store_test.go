@@ -446,3 +446,43 @@ func TestPersistTableResolvesOneToOneContactTitleAndPreservesNonEmptyFields(t *t
 		t.Fatalf("after empty update got (%q, %q, %d), want (Alice Nguyen, Hello, 5000)", title, snippet, updatedAt)
 	}
 }
+
+func TestPersistDeleteThenInsertMessageMarksUnsent(t *testing.T) {
+	db := newHeadGapTestDB(t)
+	if _, err := db.Exec(`
+		INSERT INTO threads (id, title, updated_at, is_group, is_e2ee) VALUES ('42', 'Group', 1000, 1, 0);
+		INSERT INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, unsent) VALUES
+			('m1', '42', '200', 'secret text', 1000, 0, 0),
+			('m2', '42', '200', 'keep me', 900, 0, 0);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	batch := &table.LSTable{
+		LSDeleteThenInsertMessage: []*table.LSDeleteThenInsertMessage{
+			{ThreadKey: 0, MessageId: "m1", IsUnsent: true, Text: "should clear"},
+			{ThreadKey: 42, MessageId: "m3", SenderId: 200, Text: "normal msg", TimestampMs: 1100},
+		},
+	}
+	if err := persistTable(context.Background(), db, batch); err != nil {
+		t.Fatalf("persistTable: %v", err)
+	}
+	var unsent int
+	var body string
+	if err := db.QueryRow(`SELECT unsent, body FROM messages WHERE id='m1'`).Scan(&unsent, &body); err != nil {
+		t.Fatal(err)
+	}
+	if unsent != 1 || body != "" {
+		t.Fatalf("m1: got (unsent=%d, body=%q), want (1, \"\")", unsent, body)
+	}
+	var zeroEventCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sync_events WHERE thread_id='0'`).Scan(&zeroEventCount); err != nil {
+		t.Fatal(err)
+	}
+	if zeroEventCount != 0 {
+		t.Fatalf("expected no sync_event for thread_id='0', got %d", zeroEventCount)
+	}
+	var m3Body string
+	if err := db.QueryRow(`SELECT body FROM messages WHERE id='m3'`).Scan(&m3Body); err != nil || m3Body != "normal msg" {
+		t.Fatalf("m3: got body=%q err=%v, want %q", m3Body, err, "normal msg")
+	}
+}

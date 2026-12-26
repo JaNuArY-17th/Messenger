@@ -353,6 +353,10 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 			oldest := baseMessages[len(baseMessages)-1]
 			scheduleThreadHistoryPrefetch(state, state.db, threadID, oldest.id, oldest.timestamp)
 		}
+		if !isOlderPage && !hasAround && routingErr == nil && !encrypted {
+			setActiveNonE2EEThread(state, threadID)
+			scheduleHeadGapRecovery(state, threadID, false)
+		}
 		response := map[string]any{
 			"messages":         messages,
 			"hasMoreCached":    hasMoreCached,

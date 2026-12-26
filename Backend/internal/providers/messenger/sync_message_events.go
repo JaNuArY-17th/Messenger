@@ -80,6 +80,21 @@ func persistSyncMessages(ctx context.Context, tx *sql.Tx, batch *table.LSTable, 
 	}
 	for _, message := range batch.LSDeleteThenInsertMessage {
 		threadKey := mapThreadKey(message.ThreadKey)
+		if message.IsUnsent {
+			if message.MessageId == "" {
+				continue
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE messages SET unsent=1, body='' WHERE id=?`, message.MessageId); err != nil {
+				return err
+			}
+			if threadKey != 0 {
+				touchedThreads[strconv.FormatInt(threadKey, 10)] = struct{}{}
+			}
+			if err := schema.TouchMessageThread(ctx, tx, touchedThreads, message.MessageId); err != nil {
+				return err
+			}
+			continue
+		}
 		touchedThreads[strconv.FormatInt(threadKey, 10)] = struct{}{}
 		if err = syncdata.PersistMessageWithReply(ctx, tx, message.MessageId, threadKey, message.SenderId, message.Text, message.TimestampMs, message.SendStatus, selfUserID, message.ReplySourceId, message.ReplyToUserId, firstNonEmpty(message.ReplyMessageText, message.ReplySnippet)); err != nil {
 			return err

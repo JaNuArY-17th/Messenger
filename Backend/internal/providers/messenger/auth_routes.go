@@ -8,16 +8,12 @@ import (
 	"messenger-native/backend/internal/infrastructure/httpapi"
 	"messenger-native/backend/internal/providers/messenger/storage/accounts"
 	"net/http"
-	"os"
 	"strconv"
 	"time"
 
-	"github.com/rs/zerolog"
-	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
-	"go.mau.fi/util/exhttp"
 	"maunium.net/go/mautrix/bridgev2"
 )
 
@@ -53,7 +49,7 @@ func registerNativeLoginRoute(mux *http.ServeMux, state *messengerRuntime, db *s
 		loginClient, loginStarted, lastStep := state.pendingLogin, state.pendingLoginStarted, state.pendingLoginStep
 		state.mu.RUnlock()
 		if loginClient == nil {
-			loginClient = messagix.NewClient(&cookies.Cookies{Platform: types.MessengerLiteAndroid}, zerolog.New(os.Stderr).With().Timestamp().Logger(), &messagix.Config{ClientSettings: exhttp.SensibleClientSettings})
+			loginClient = newMessagixClient(&cookies.Cookies{Platform: types.MessengerLiteAndroid}, newMessagixLogger())
 			state.mu.Lock()
 			state.pendingLogin = loginClient
 			state.pendingLoginStarted = false
@@ -212,7 +208,7 @@ func registerCookieLoginRoute(mux *http.ServeMux, state *messengerRuntime, db *s
 			http.Error(w, "missing required session cookies", http.StatusBadRequest)
 			return
 		}
-		client := messagix.NewClient(cookieJar, zerolog.New(os.Stderr).With().Timestamp().Logger(), &messagix.Config{ClientSettings: exhttp.SensibleClientSettings})
+		client := newMessagixClient(cookieJar, newMessagixLogger())
 		if platform.IsMessengerLite() && client.MessengerLite != nil {
 			client.MessengerLite.SetNativeSession(input.NativeSession)
 		}

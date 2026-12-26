@@ -25,6 +25,7 @@ type messengerRuntime struct {
 	threadBackfillState
 	hydrationState
 	historyState
+	headGap             headGapState
 	stagingRoot         string
 	mu                  sync.RWMutex
 	loginMu             sync.Mutex
@@ -114,6 +115,12 @@ type mediaState struct {
 }
 
 type diagnosticState struct {
-	diagMu       sync.Mutex
-	recentErrors []string
+	diagMu                sync.Mutex
+	recentErrors          []string
+	lastLightspeedTableAt time.Time
+	sequenceOnlyBumpCount int64
+	syncFailureCount      int64
+	disabledSyncGroups    []int64
+	headGapRecoveryCount  int64
+	headGapLastError      string
 }

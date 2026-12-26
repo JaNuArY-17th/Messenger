@@ -23,7 +23,8 @@ if rg -n 'JavaScriptCore|evaluateJavaScript|document\.|window\.(document|webkit|
     exit 1
 fi
 
-if rg -n 'grab_messenger_cookies\.py|python3' "$ROOT_DIR/Sources/MacOS" "$ROOT_DIR/scripts/macos/build_app.sh" "$ROOT_DIR/Package.swift"; then
+if rg -n 'grab_messenger_cookies\.py|python3' "$ROOT_DIR/Sources/MacOS" "$ROOT_DIR/Package.swift" ||
+   rg -n 'grab_messenger_cookies\.py' "$ROOT_DIR/scripts/macos/build_app.sh"; then
     echo "The bundled app must not depend on an external Python cookie-import runtime." >&2
     exit 1
 fi

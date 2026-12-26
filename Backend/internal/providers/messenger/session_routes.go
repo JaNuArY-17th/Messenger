@@ -62,6 +62,7 @@ func registerLogoutRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.DB
 		state.clientEventMu.Unlock()
 		cancelThreadBackfill(state)
 		resetHydrationCooldowns(state)
+		resetHeadGapState(state)
 		state.mediaRefreshMu.Lock()
 		state.mediaRefreshLocks = nil
 		state.mediaRefreshMu.Unlock()

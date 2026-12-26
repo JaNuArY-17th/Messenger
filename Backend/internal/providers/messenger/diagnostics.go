@@ -4,7 +4,10 @@ import (
 	"log"
 	msgstore "messenger-native/backend/internal/providers/messenger/storage/messages"
 	"net/http"
+	"slices"
 	"time"
+
+	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 )
 
 func (s *messengerRuntime) recordDiagnosticError(stage string, err error) {
@@ -20,6 +23,40 @@ func (s *messengerRuntime) recordDiagnosticError(stage string, err error) {
 	s.recentErrors = append(s.recentErrors, entry)
 	if len(s.recentErrors) > 20 {
 		s.recentErrors = s.recentErrors[len(s.recentErrors)-20:]
+	}
+	s.diagMu.Unlock()
+}
+
+func (s *messengerRuntime) recordLightspeedTableStats(tbl *table.LSTable, sequenceOnly bool) {
+	if s == nil || tbl == nil {
+		return
+	}
+	s.diagMu.Lock()
+	s.lastLightspeedTableAt = time.Now()
+	if sequenceOnly {
+		s.sequenceOnlyBumpCount++
+	}
+	if len(tbl.LSHandleSyncFailure) > 0 {
+		s.syncFailureCount += int64(len(tbl.LSHandleSyncFailure))
+	}
+	for _, dis := range tbl.LSDisableSyncForSyncGroup {
+		if dis != nil && !slices.Contains(s.disabledSyncGroups, dis.SyncGroup) {
+			s.disabledSyncGroups = append(s.disabledSyncGroups, dis.SyncGroup)
+		}
+	}
+	s.diagMu.Unlock()
+}
+
+func (s *messengerRuntime) recordHeadGapRecovery(err error) {
+	if s == nil {
+		return
+	}
+	s.diagMu.Lock()
+	if err != nil {
+		s.headGapLastError = syncFailureKind(err)
+	} else {
+		s.headGapRecoveryCount++
+		s.headGapLastError = ""
 	}
 	s.diagMu.Unlock()
 }
@@ -45,6 +82,16 @@ func registerDiagnosticsRoute(mux *http.ServeMux, state *messengerRuntime) {
 		userID := state.userID
 		status := state.status
 		waConnected := state.waClient != nil && state.waClient.IsConnected()
+		platform := ""
+		hasNativeSession := false
+		if state.client != nil {
+			platform = state.client.GetPlatform().String()
+			if state.client.MessengerLite != nil {
+				if ns := state.client.MessengerLite.GetNativeSession(); ns != nil && ns.AccessToken != "" {
+					hasNativeSession = true
+				}
+			}
+		}
 		state.mu.RUnlock()
 
 		historyEnrolled := false
@@ -57,26 +104,47 @@ func registerDiagnosticsRoute(mux *http.ServeMux, state *messengerRuntime) {
 		}
 		state.diagMu.Lock()
 		recentErrs := append([]string(nil), state.recentErrors...)
+		lastTableAt := ""
+		if !state.lastLightspeedTableAt.IsZero() {
+			lastTableAt = state.lastLightspeedTableAt.Format(time.RFC3339)
+		}
+		seqBumpCount := state.sequenceOnlyBumpCount
+		syncFailureCount := state.syncFailureCount
+		disabledGroups := append([]int64(nil), state.disabledSyncGroups...)
+		headGapCount := state.headGapRecoveryCount
+		headGapLastErr := state.headGapLastError
 		state.diagMu.Unlock()
 		if recentErrs == nil {
 			recentErrs = []string{}
 		}
+		if disabledGroups == nil {
+			disabledGroups = []int64{}
+		}
 
 		writeJSON(w, map[string]any{
-			"connectionStatus":       status,
-			"totalThreads":           totalThreads,
-			"e2eeThreads":            e2eeThreads,
-			"emptyTitleThreads":      emptyTitleThreads,
-			"emptySnippetThreads":    emptySnippetThreads,
-			"zeroMessageE2EEThreads": zeroMessageE2EEThreads,
-			"contactsCount":          contactsCount,
-			"hybridMappingsCount":    hybridMappingsCount,
-			"cutoversCount":          cutoversCount,
-			"waConnected":            waConnected,
-			"historyDeviceEnrolled":  historyEnrolled,
-			"e2eeBackfillState":      backfillState,
-			"threadBackfill":         readThreadBackfillSnapshot(ctx, state),
-			"recentErrors":           recentErrs,
+			"connectionStatus":        status,
+			"platform":                platform,
+			"hasNativeSession":        hasNativeSession,
+			"nativeMailboxConfigured": nativeMailboxEnabled,
+			"lastLightspeedTableAt":   lastTableAt,
+			"sequenceOnlyBumpCount":   seqBumpCount,
+			"syncFailureCount":        syncFailureCount,
+			"disabledSyncGroups":      disabledGroups,
+			"headGapRecoveryCount":    headGapCount,
+			"headGapLastError":        headGapLastErr,
+			"totalThreads":            totalThreads,
+			"e2eeThreads":             e2eeThreads,
+			"emptyTitleThreads":       emptyTitleThreads,
+			"emptySnippetThreads":     emptySnippetThreads,
+			"zeroMessageE2EEThreads":  zeroMessageE2EEThreads,
+			"contactsCount":           contactsCount,
+			"hybridMappingsCount":     hybridMappingsCount,
+			"cutoversCount":           cutoversCount,
+			"waConnected":             waConnected,
+			"historyDeviceEnrolled":   historyEnrolled,
+			"e2eeBackfillState":       backfillState,
+			"threadBackfill":          readThreadBackfillSnapshot(ctx, state),
+			"recentErrors":            recentErrs,
 		})
 	})
 }
