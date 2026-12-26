@@ -50,6 +50,7 @@ struct ChatTableRenderConfig: Equatable {
     var zaloSearchQuery: String? = nil
     var zaloCanModerate: Bool = false
     var themeChatBackground: Color? = nil
+    var themeSubtitle: Color? = nil
     var selfAccountID: String? = nil
 }
 

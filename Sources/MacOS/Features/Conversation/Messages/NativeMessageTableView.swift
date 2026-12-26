@@ -112,6 +112,7 @@ struct NativeMessageTableView: NSViewRepresentable {
         private static let headerCellID = NSUserInterfaceItemIdentifier("HistoryHeaderCell")
         private static let fastTextCellID = NSUserInterfaceItemIdentifier("FastTextMessageCell")
         private static let messageCellID = NSUserInterfaceItemIdentifier("MessageBubbleCell")
+        private static let systemCellID = NSUserInterfaceItemIdentifier("SystemMessageCell")
         private static let typingCellID = NSUserInterfaceItemIdentifier("TypingIndicatorCell")
 
         private var store: WorkspaceStore
@@ -1011,6 +1012,21 @@ struct NativeMessageTableView: NSViewRepresentable {
                 return cell
 
             case .message(_, let msg, let item, let isFirstMessage, let isHighlighted):
+                if msg.isSystemMessage {
+                    let cell = (tableView.makeView(withIdentifier: Self.systemCellID, owner: self) as? ChatHostingCellView)
+                        ?? ChatHostingCellView(identifier: Self.systemCellID)
+                    let rowView = SystemMessageRowView(
+                        message: msg,
+                        topSpacing: isFirstMessage ? 0 : 10,
+                        subtitleColor: config.themeSubtitle ?? config.themeIncomingText?.opacity(0.75) ?? .secondary,
+                        ringColor: config.themeChatBackground ?? Color(nsColor: .windowBackgroundColor),
+                        incomingTitle: config.headerTitle,
+                        l10n: actions.l10n
+                    )
+                    .padding(.horizontal, 16)
+                    cell.configure(with: rowView)
+                    return cell
+                }
                 if FastTextMessageCellView.canRender(msg) {
                     let cell = (tableView.makeView(withIdentifier: Self.fastTextCellID, owner: self) as? FastTextMessageCellView)
                         ?? FastTextMessageCellView(identifier: Self.fastTextCellID)
@@ -1153,5 +1169,89 @@ struct NativeMessageTableView: NSViewRepresentable {
             .frame(maxWidth: .infinity)
             .environment(\.colorScheme, config.colorScheme)
         }
+    }
+}
+
+struct SystemMessageRowView: View {
+    let message: Message
+    let topSpacing: CGFloat
+    let subtitleColor: Color
+    let ringColor: Color
+    let incomingTitle: String
+    let l10n: L10n
+
+    private var effectiveReadReceipts: [MessageReadReceipt] {
+        if !message.readReceipts.isEmpty {
+            return message.readReceipts
+        }
+        if !message.seenByAvatars.isEmpty {
+            return message.seenByAvatars.enumerated().map { idx, url in
+                MessageReadReceipt(userID: "dom_seen_\(idx)", name: nil, readTimestampMs: nil, avatarURL: url)
+            }
+        }
+        return []
+    }
+
+    private var readReceiptsTooltip: String {
+        let names = effectiveReadReceipts
+            .compactMap { $0.name?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !names.isEmpty else { return "" }
+        return l10n.seenBy(names.joined(separator: ", "))
+    }
+
+    var body: some View {
+        let receipts = effectiveReadReceipts
+        let maxVisible = 5
+        let visible = Array(receipts.prefix(maxVisible))
+        let overflow = max(0, receipts.count - maxVisible)
+
+        VStack(spacing: 0) {
+            if let section = message.sectionTimestamp, !section.isEmpty {
+                Text(section)
+                    .font(.googleSans(size: 11, weight: .semibold))
+                    .foregroundStyle(subtitleColor)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .center)
+            }
+            Text(message.text)
+                .font(.googleSans(size: 12, weight: .regular))
+                .foregroundStyle(subtitleColor)
+                .multilineTextAlignment(.center)
+                .lineLimit(nil)
+                .textSelection(.enabled)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .center)
+
+            if !visible.isEmpty {
+                HStack(spacing: -3) {
+                    ForEach(visible) { receipt in
+                        CachedAvatarView(
+                            urlString: receipt.avatarURL,
+                            title: (receipt.name?.isEmpty == false ? receipt.name! : incomingTitle),
+                            size: 14
+                        )
+                        .overlay {
+                            Circle().strokeBorder(ringColor, lineWidth: 1)
+                        }
+                    }
+                    if overflow > 0 {
+                        Text("+\(overflow)")
+                            .font(.googleSans(size: 8.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4)
+                            .frame(height: 14)
+                            .background(Capsule().fill(Color.primary.opacity(0.08)))
+                            .padding(.leading, 5)
+                    }
+                }
+                .help(readReceiptsTooltip)
+                .padding(.top, 2)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .padding(.top, topSpacing)
+        .accessibilityElement(children: .combine)
     }
 }

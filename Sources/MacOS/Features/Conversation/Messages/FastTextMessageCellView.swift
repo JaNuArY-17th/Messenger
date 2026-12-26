@@ -50,6 +50,7 @@ final class FastTextMessageCellView: NSTableCellView {
             && message.poll == nil
             && message.replyTo == nil
             && !message.isStandaloneBigEmoji
+            && !message.isSystemMessage
             && !message.id.hasPrefix("failed_")
             && !message.id.hasPrefix("uncertain_")
             && message.readReceipts.isEmpty
@@ -74,6 +75,7 @@ final class FastTextMessageCellView: NSTableCellView {
     private var currentActions: ChatTableActions?
     private var avatarTask: Task<Void, Never>?
     private var lastAvatarURL: String?
+    private var lastAvatarOwner: String?
 
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
@@ -212,6 +214,7 @@ final class FastTextMessageCellView: NSTableCellView {
             loadAvatarIfNeeded(urlString: url, fallbackTitle: fallbackTitle)
         } else {
             lastAvatarURL = nil
+            lastAvatarOwner = nil
             avatarView.image = nil
             avatarTask?.cancel()
             avatarTask = nil
@@ -358,11 +361,13 @@ final class FastTextMessageCellView: NSTableCellView {
     private func loadAvatarIfNeeded(urlString: String?, fallbackTitle: String) {
         guard let urlString, !urlString.isEmpty else {
             lastAvatarURL = nil
+            lastAvatarOwner = fallbackTitle
             avatarView.image = Self.initialsAvatarImage(for: fallbackTitle, size: 26)
             return
         }
         if let cached = NativeMediaCache.shared.cachedImage(for: urlString, maxPixelSize: 52) {
             lastAvatarURL = urlString
+            lastAvatarOwner = fallbackTitle
             avatarView.image = cached
             avatarTask?.cancel()
             avatarTask = nil
@@ -371,8 +376,12 @@ final class FastTextMessageCellView: NSTableCellView {
         if lastAvatarURL == urlString && avatarTask != nil {
             return
         }
+        let sameOwnerWithImage = (lastAvatarOwner == fallbackTitle && avatarView.image != nil)
         lastAvatarURL = urlString
-        avatarView.image = Self.initialsAvatarImage(for: fallbackTitle, size: 26)
+        lastAvatarOwner = fallbackTitle
+        if !sameOwnerWithImage {
+            avatarView.image = Self.initialsAvatarImage(for: fallbackTitle, size: 26)
+        }
         avatarTask?.cancel()
         avatarTask = Task { @MainActor [weak self] in
             let loaded = await NativeMediaCache.shared.loadImage(from: urlString, maxPixelSize: 52)

@@ -4,11 +4,14 @@ import SwiftUI
 struct ConversationWallpaper: View {
     let url: String
     @State private var image: NSImage?
+    @State private var loadedURL: String?
 
     var body: some View {
+        let cachedImmediate = url.isEmpty ? nil : NativeMediaCache.shared.cachedImage(for: url, maxPixelSize: 2048)
+        let resolvedImage = cachedImmediate ?? image
         GeometryReader { geometry in
-            if let image {
-                Image(nsImage: image).resizable().scaledToFill()
+            if let resolvedImage {
+                Image(nsImage: resolvedImage).resizable().scaledToFill()
                     .frame(width: geometry.size.width, height: geometry.size.height)
                     .clipped()
             }
@@ -16,10 +19,24 @@ struct ConversationWallpaper: View {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .task(id: url) {
-            image = nil
+            guard !url.isEmpty else {
+                image = nil
+                loadedURL = nil
+                return
+            }
+            if let cached = NativeMediaCache.shared.cachedImage(for: url, maxPixelSize: 2048) {
+                image = cached
+                loadedURL = url
+                return
+            }
             let loaded = await NativeMediaCache.shared.loadImage(from: url, maxPixelSize: 2048)
             guard !Task.isCancelled else { return }
-            image = loaded
+            if let loaded {
+                image = loaded
+                loadedURL = url
+            } else if loadedURL != url {
+                image = nil
+            }
         }
     }
 }
@@ -201,6 +218,7 @@ struct MessageListView: View {
                     ? store.zaloSearchHighlightQuery : nil,
                 zaloCanModerate: store.activeProviderID == .zalo && store.zaloSession?.moderationThreadID == tid,
                 themeChatBackground: theme?.color(theme?.background),
+                themeSubtitle: theme?.color(theme?.subtitle),
                 selfAccountID: store.accountID(for: store.activeProviderID)?.value
             )
             let tableActions = ChatTableActions(

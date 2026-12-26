@@ -466,6 +466,7 @@ extension MessengerStore {
         threadGeneration &+= 1
         selectedThreadID = nil
         activeHeader = nil
+        conversationService.themeByThread = [:]
         messagesByThread = [:]
         messageTimestampsByThread = [:]
         groupingByMessageIDByThread = [:]

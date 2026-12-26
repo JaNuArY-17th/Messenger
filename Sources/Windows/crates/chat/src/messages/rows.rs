@@ -20,7 +20,7 @@ impl Row {
         let mut hasher = DefaultHasher::new();
         group.hash(&mut hasher);
         (message.text.len(), message.attachments.len(), message.reactions.is_empty()).hash(&mut hasher);
-        (message.is_edited, message.is_pinned, message.is_optimistic, &message.delivery_status).hash(&mut hasher);
+        (message.is_edited, message.is_pinned, message.is_admin, message.is_optimistic, &message.delivery_status).hash(&mut hasher);
         (message.section_timestamp.is_some(), message.reply_to.is_some()).hash(&mut hasher);
         (message.read_receipts.is_empty() && message.seen_by_avatars.is_empty()).hash(&mut hasher);
         message.poll.as_ref().map(|poll| poll.options.len()).hash(&mut hasher);

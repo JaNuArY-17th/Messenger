@@ -45,6 +45,30 @@ impl MessageList {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = context.style.colors;
+        if message.is_system_message() {
+            let receipts = read_receipts(&message);
+            return v_flex()
+                .id(row_id("system", &message.id))
+                .w_full()
+                .px(px(16.))
+                .pt(if is_first { px(0.) } else { px(10.) })
+                .gap(px(2.))
+                .children(message.section_timestamp.as_ref().filter(|text| !text.is_empty()).map(|text| {
+                    small_text(text.clone(), 11.5, colors.text_muted).w_full().py(px(10.)).text_center()
+                }))
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(24.))
+                        .py(px(6.))
+                        .text_size(px(12.))
+                        .text_color(colors.text_muted)
+                        .text_center()
+                        .child(EmojiText::new(message.text.clone())),
+                )
+                .when(!receipts.is_empty(), |this| this.child(render_receipts(&message.id, &receipts, context)))
+                .into_any_element();
+        }
         let outgoing = message.is_outgoing;
         let show_sender = context.is_group && !group.same_prev && !outgoing && !message.sender_name.is_empty();
         let ends_group = matches!(group.position, BubbleGroupPosition::Single | BubbleGroupPosition::Bottom);

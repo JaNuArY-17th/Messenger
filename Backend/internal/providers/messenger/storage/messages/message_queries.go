@@ -8,7 +8,7 @@ import (
 const messagePageSelect = `SELECT m.id, m.thread_id, m.sender_id,
 		COALESCE(NULLIF(tp.nickname, ''), NULLIF(c.name, ''), m.sender_id),
 		COALESCE(c.avatar_url, ''),
-		m.body, m.timestamp, m.outgoing, m.send_status, m.delivered_at, m.is_edited,
+		m.body, m.timestamp, m.outgoing, m.send_status, m.delivered_at, m.is_edited, m.is_admin,
 		m.reply_to_id,
 		COALESCE(NULLIF(otp.nickname, ''), NULLIF(oc.name, ''), NULLIF(original.sender_id, ''), NULLIF(rtp.nickname, ''), NULLIF(rc.name, ''), m.reply_to_sender_id),
 		CASE WHEN original.unsent=1 THEN '[Message unsent]' ELSE COALESCE(NULLIF(original.body, ''), m.reply_to_snippet) END,

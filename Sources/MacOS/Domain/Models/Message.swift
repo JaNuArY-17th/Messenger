@@ -338,10 +338,13 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
     public let isEdited: Bool
     public let isPinned: Bool
     public let canForward: Bool
+    public let isAdmin: Bool
     public let poll: PollContent?
     public let mentions: [MessageMention]?
     public let optimisticCreatedAt: Date?
     public let optimisticBaselineCount: Int?
+
+    public var isSystemMessage: Bool { isAdmin && poll == nil }
 
     /// A compact quote for messages that contain only an attachment.
     public var replyQuoteSnippet: String {
@@ -375,7 +378,7 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
         case dataSource
         case isOptimistic
         case isEdited
-        case isPinned, canForward
+        case isPinned, canForward, isAdmin
         case poll
         case mentions
     }
@@ -402,6 +405,7 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
         isEdited: Bool = false,
         isPinned: Bool = false,
         canForward: Bool = false,
+        isAdmin: Bool = false,
         poll: PollContent? = nil,
         mentions: [MessageMention]? = nil,
         optimisticCreatedAt: Date? = nil,
@@ -428,6 +432,7 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
         self.isEdited = isEdited
         self.isPinned = isPinned
         self.canForward = canForward
+        self.isAdmin = isAdmin
         self.poll = poll
         self.mentions = mentions
         self.optimisticCreatedAt = optimisticCreatedAt
@@ -457,6 +462,7 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
         isEdited = try container.decodeIfPresent(Bool.self, forKey: .isEdited) ?? false
         isPinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         canForward = try container.decodeIfPresent(Bool.self, forKey: .canForward) ?? false
+        isAdmin = try container.decodeIfPresent(Bool.self, forKey: .isAdmin) ?? false
         poll = try container.decodeIfPresent(PollContent.self, forKey: .poll)
         mentions = try container.decodeIfPresent([MessageMention].self, forKey: .mentions)
         optimisticCreatedAt = nil

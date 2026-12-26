@@ -63,7 +63,7 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 
 		type messageRow struct {
 			id, threadID, senderID, senderName, senderAvatarURL, body string
-			timestamp, sendStatus, deliveredAt, isEdited              int64
+			timestamp, sendStatus, deliveredAt, isEdited, isAdmin     int64
 			outgoing                                                  bool
 			replyToID, replyToSenderName, replyToSnippet, mentions    string
 		}
@@ -72,7 +72,7 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 			more := false
 			for rows.Next() {
 				var message messageRow
-				if err := rows.Scan(&message.id, &message.threadID, &message.senderID, &message.senderName, &message.senderAvatarURL, &message.body, &message.timestamp, &message.outgoing, &message.sendStatus, &message.deliveredAt, &message.isEdited, &message.replyToID, &message.replyToSenderName, &message.replyToSnippet, &message.mentions); err != nil {
+				if err := rows.Scan(&message.id, &message.threadID, &message.senderID, &message.senderName, &message.senderAvatarURL, &message.body, &message.timestamp, &message.outgoing, &message.sendStatus, &message.deliveredAt, &message.isEdited, &message.isAdmin, &message.replyToID, &message.replyToSenderName, &message.replyToSnippet, &message.mentions); err != nil {
 					rows.Close()
 					return nil, false, err
 				}
@@ -286,8 +286,11 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 			if pinned[message.id] {
 				entry["isPinned"] = true
 			}
-			if routingErr == nil && !encrypted && message.sendStatus != 1 && pollsByMessage[message.id].PollID == 0 {
+			if routingErr == nil && !encrypted && message.sendStatus != 1 && pollsByMessage[message.id].PollID == 0 && message.isAdmin == 0 {
 				entry["canForward"] = true
+			}
+			if message.isAdmin != 0 {
+				entry["isAdmin"] = true
 			}
 			if message.isEdited != 0 {
 				entry["isEdited"] = true

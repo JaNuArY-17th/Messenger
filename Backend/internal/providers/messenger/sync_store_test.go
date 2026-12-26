@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	eventstore "messenger-native/backend/internal/providers/messenger/storage/events"
 	messengermessages "messenger-native/backend/internal/providers/messenger/storage/messages"
 	"messenger-native/backend/internal/providers/messenger/storage/schema"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -314,7 +316,7 @@ func TestQueryMessagePageUsesStableTimestampAndIDCursor(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if _, err := db.Exec(`CREATE TABLE contacts (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', avatar_url TEXT NOT NULL DEFAULT ''); CREATE TABLE thread_participants (thread_id TEXT NOT NULL, contact_id TEXT NOT NULL, nickname TEXT NOT NULL DEFAULT '', PRIMARY KEY(thread_id, contact_id)); CREATE TABLE messages (id TEXT, thread_id TEXT, sender_id TEXT, body TEXT, timestamp INTEGER, outgoing INTEGER, send_status INTEGER NOT NULL DEFAULT 0, delivered_at INTEGER NOT NULL DEFAULT 0, reply_to_id TEXT NOT NULL DEFAULT '', reply_to_sender_id TEXT NOT NULL DEFAULT '', reply_to_snippet TEXT NOT NULL DEFAULT '', unsent INTEGER NOT NULL DEFAULT 0, is_edited INTEGER NOT NULL DEFAULT 0, mentions TEXT NOT NULL DEFAULT '')`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE contacts (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', avatar_url TEXT NOT NULL DEFAULT ''); CREATE TABLE thread_participants (thread_id TEXT NOT NULL, contact_id TEXT NOT NULL, nickname TEXT NOT NULL DEFAULT '', PRIMARY KEY(thread_id, contact_id)); CREATE TABLE messages (id TEXT, thread_id TEXT, sender_id TEXT, body TEXT, timestamp INTEGER, outgoing INTEGER, send_status INTEGER NOT NULL DEFAULT 0, delivered_at INTEGER NOT NULL DEFAULT 0, reply_to_id TEXT NOT NULL DEFAULT '', reply_to_sender_id TEXT NOT NULL DEFAULT '', reply_to_snippet TEXT NOT NULL DEFAULT '', unsent INTEGER NOT NULL DEFAULT 0, is_edited INTEGER NOT NULL DEFAULT 0, is_admin INTEGER NOT NULL DEFAULT 0, mentions TEXT NOT NULL DEFAULT '')`); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"a", "b", "c", "d"} {
@@ -330,9 +332,9 @@ func TestQueryMessagePageUsesStableTimestampAndIDCursor(t *testing.T) {
 	var got []string
 	for rows.Next() {
 		var id, threadID, senderID, senderName, senderAvatar, body, replyToID, replyToSender, replyToSnippet, mentions string
-		var timestamp, sendStatus, deliveredAt, isEdited int64
+		var timestamp, sendStatus, deliveredAt, isEdited, isAdmin int64
 		var outgoing bool
-		if err := rows.Scan(&id, &threadID, &senderID, &senderName, &senderAvatar, &body, &timestamp, &outgoing, &sendStatus, &deliveredAt, &isEdited, &replyToID, &replyToSender, &replyToSnippet, &mentions); err != nil {
+		if err := rows.Scan(&id, &threadID, &senderID, &senderName, &senderAvatar, &body, &timestamp, &outgoing, &sendStatus, &deliveredAt, &isEdited, &isAdmin, &replyToID, &replyToSender, &replyToSnippet, &mentions); err != nil {
 			t.Fatal(err)
 		}
 		got = append(got, id)
@@ -484,5 +486,85 @@ func TestPersistDeleteThenInsertMessageMarksUnsent(t *testing.T) {
 	var m3Body string
 	if err := db.QueryRow(`SELECT body FROM messages WHERE id='m3'`).Scan(&m3Body); err != nil || m3Body != "normal msg" {
 		t.Fatalf("m3: got body=%q err=%v, want %q", m3Body, err, "normal msg")
+	}
+}
+
+func TestPersistAdminMessageFlagAndMessagesRoute(t *testing.T) {
+	db := newHeadGapTestDB(t)
+	if _, err := db.Exec(`
+		INSERT INTO threads (id, title, updated_at, is_group, is_e2ee) VALUES ('42', 'Group 42', 1200, 1, 0);
+		INSERT INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, is_admin) VALUES
+			('m_old', '42', '100', 'Bạn đã đặt biệt danh cho A là B.', 900, 1, 0);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	batch := &table.LSTable{
+		LSInsertMessage: []*table.LSInsertMessage{
+			{ThreadKey: 0, MessageId: ""},
+		},
+		LSUpsertMessage: []*table.LSUpsertMessage{
+			{ThreadKey: 42, MessageId: "m_admin_upsert", SenderId: 100, Text: "Renamed group", TimestampMs: 1100, IsAdminMessage: true},
+		},
+		LSDeleteThenInsertMessage: []*table.LSDeleteThenInsertMessage{
+			{ThreadKey: 42, MessageId: "m_admin_dti", SenderId: 100, Text: "Set nickname", TimestampMs: 1200, IsAdminMessage: true},
+		},
+	}
+	// Resync existing message with IsAdminMessage: true -> upgrades is_admin 0 -> 1.
+	if err := persistTable(context.Background(), db, &table.LSTable{
+		LSInsertMessage: []*table.LSInsertMessage{
+			{ThreadKey: 42, MessageId: "m_admin_ins", SenderId: 100, Text: "Changed theme", TimestampMs: 1000, IsAdminMessage: true},
+			{ThreadKey: 42, MessageId: "m_normal", SenderId: 100, Text: "Hello", TimestampMs: 1050, IsAdminMessage: false},
+		},
+	}); err != nil {
+		t.Fatalf("persist insert: %v", err)
+	}
+	if err := persistTable(context.Background(), db, batch); err != nil {
+		t.Fatalf("persist upsert/dti: %v", err)
+	}
+
+	// Verify resyncing an existing message with IsAdminMessage=true upgrades it.
+	if err := persistTable(context.Background(), db, &table.LSTable{
+		LSInsertMessage: []*table.LSInsertMessage{
+			{ThreadKey: 42, MessageId: "m_old", SenderId: 100, Text: "Bạn đã đặt biệt danh cho A là B.", TimestampMs: 900, IsAdminMessage: true},
+		},
+	}); err != nil {
+		t.Fatalf("persist upgrade: %v", err)
+	}
+
+	state := &messengerRuntime{db: db, status: "connected"}
+	mux := http.NewServeMux()
+	registerThreadMessagesRoute(mux, state)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/threads/42/messages", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Messages []map[string]any `json:"messages"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	byID := make(map[string]map[string]any, len(payload.Messages))
+	for _, msg := range payload.Messages {
+		byID[msg["id"].(string)] = msg
+	}
+	for _, id := range []string{"m_admin_ins", "m_admin_upsert", "m_admin_dti", "m_old"} {
+		msg := byID[id]
+		if msg == nil {
+			t.Fatalf("missing message %s", id)
+		}
+		if msg["isAdmin"] != true {
+			t.Errorf("%s isAdmin = %v, want true", id, msg["isAdmin"])
+		}
+		if _, hasForward := msg["canForward"]; hasForward {
+			t.Errorf("%s must not be forwardable", id)
+		}
+	}
+	if _, hasAdmin := byID["m_normal"]["isAdmin"]; hasAdmin {
+		t.Errorf("m_normal must not set isAdmin")
+	}
+	if byID["m_normal"]["canForward"] != true {
+		t.Errorf("m_normal canForward = %v, want true", byID["m_normal"]["canForward"])
 	}
 }

@@ -666,6 +666,8 @@ pub struct Message {
     pub is_pinned: bool,
     #[serde(default, deserialize_with = "null_default")]
     pub can_forward: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub is_admin: bool,
     pub poll: Option<PollContent>,
     pub mentions: Option<Vec<MessageMention>>,
     /// When a local send was created. Never serialized.
@@ -677,6 +679,11 @@ pub struct Message {
 }
 
 impl Message {
+    /// Whether this row is a centered Messenger system/admin notice rather than a chat bubble.
+    pub fn is_system_message(&self) -> bool {
+        self.is_admin && self.poll.is_none()
+    }
+
     /// Quote text: the message text, or a label for attachment-only messages.
     pub fn reply_quote_snippet(&self) -> &str {
         if !self.text.is_empty() {

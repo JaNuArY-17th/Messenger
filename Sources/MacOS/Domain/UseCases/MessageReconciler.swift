@@ -57,6 +57,7 @@ enum MessageReconciler {
             isEdited: incoming.isEdited,
             isPinned: incoming.isPinned,
             canForward: incoming.canForward,
+            isAdmin: incoming.isAdmin,
             poll: incoming.poll,
             mentions: incoming.mentions,
             optimisticCreatedAt: incoming.optimisticCreatedAt,
@@ -91,6 +92,7 @@ enum MessageReconciler {
             isEdited: message.isEdited,
             isPinned: message.isPinned,
             canForward: message.canForward,
+            isAdmin: message.isAdmin,
             poll: message.poll,
             optimisticCreatedAt: createdAt,
             optimisticBaselineCount: baselineCount

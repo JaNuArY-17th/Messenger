@@ -78,6 +78,16 @@ func PersistMessageMentions(ctx context.Context, tx *sql.Tx, messageID, mentions
 	return err
 }
 
+// PersistMessageAdminFlag marks a persisted Lightspeed message as a Messenger
+// system/admin notice (nickname change, rename, theme change, etc.).
+func PersistMessageAdminFlag(ctx context.Context, tx *sql.Tx, messageID string, isAdmin bool) error {
+	if messageID == "" || !isAdmin {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE messages SET is_admin=1 WHERE id=? AND is_admin=0`, messageID)
+	return err
+}
+
 func InferKindFromAttachmentType(attType table.AttachmentType, mimeType, fallback string) string {
 	switch attType {
 	case table.AttachmentTypeSticker, table.AttachmentTypeSelfieSticker, table.AttachmentTypeThirdPartySticker:

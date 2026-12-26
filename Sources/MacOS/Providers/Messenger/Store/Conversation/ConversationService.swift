@@ -5,6 +5,7 @@ import Observation
 @Observable
 final class ConversationService {
     var activeHeader: ActiveThreadHeader?
+    var themeByThread: [String: ConversationTheme] = [:]
     var messagesByThread: [String: [Message]] = [:]
     var messageTimestampsByThread: [String: MessageTimestampIndex] = [:]
     var isLoadingOlderMessages = false

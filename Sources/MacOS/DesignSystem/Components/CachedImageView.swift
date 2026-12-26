@@ -8,6 +8,7 @@ struct CachedAvatarView: View {
     var onLoadFailure: (() -> Void)? = nil
 
     @State private var image: NSImage?
+    @State private var loadedTitle: String?
     @State private var isLoading = false
 
     var body: some View {
@@ -42,23 +43,33 @@ struct CachedAvatarView: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .task(id: urlString) {
-            image = nil
             guard let urlString, !urlString.isEmpty else {
                 isLoading = false
                 image = nil
+                loadedTitle = nil
                 return
             }
             if let cached = NativeMediaCache.shared.cachedImage(for: urlString, maxPixelSize: pixelTarget) {
                 isLoading = false
                 image = cached
+                loadedTitle = title
                 return
             }
-            isLoading = true
+            if loadedTitle != title {
+                image = nil
+            }
+            isLoading = (image == nil)
             let loaded = await NativeMediaCache.shared.loadImage(from: urlString, maxPixelSize: pixelTarget)
             guard !Task.isCancelled else { return }
             isLoading = false
-            image = loaded
-            if loaded == nil { onLoadFailure?() }
+            if let loaded {
+                image = loaded
+                loadedTitle = title
+            } else {
+                image = nil
+                loadedTitle = nil
+                onLoadFailure?()
+            }
         }
     }
 

@@ -19,6 +19,8 @@ extension MessengerStore {
         typingSenders = []
         composerFocusTrigger += 1
         if let socketPath = nativeBackendSocketPath {
+            let preservedTheme = (activeHeader?.threadId == thread.id ? activeHeader?.theme : nil)
+                ?? conversationService.themeByThread[thread.id]
             activeHeader = ActiveThreadHeader(
                 threadId: thread.id,
                 href: thread.href,
@@ -27,7 +29,8 @@ extension MessengerStore {
                 isGroup: threadIsGroupByID[thread.id],
                 isE2EE: thread.isE2EE,
                 customEmoji: thread.customEmoji,
-                customEmojiImageURL: thread.customEmojiImageURL
+                customEmojiImageURL: thread.customEmojiImageURL,
+                theme: preservedTheme
             )
             if let accountID = BackendProcess.shared.activeAccountID {
                 loadDraft(accountID: accountID, threadID: thread.id, socketPath: socketPath)
@@ -73,7 +76,14 @@ extension MessengerStore {
             NativeResponsivenessMetrics.shared.beginConversationSelection(threadID: threadID)
         }
         selectedThreadID = threadID
-        activeHeader = ActiveThreadHeader(threadId: threadID, href: "/t/\(threadID)/", title: "Messenger")
+        let preservedTheme = (activeHeader?.threadId == threadID ? activeHeader?.theme : nil)
+            ?? conversationService.themeByThread[threadID]
+        activeHeader = ActiveThreadHeader(
+            threadId: threadID,
+            href: "/t/\(threadID)/",
+            title: "Messenger",
+            theme: preservedTheme
+        )
         if let accountID = BackendProcess.shared.activeAccountID {
             loadDraft(accountID: accountID, threadID: threadID, socketPath: socketPath)
         }
@@ -105,10 +115,15 @@ extension MessengerStore {
               var header = activeHeader, header.threadId == threadID else { return }
         header.customEmoji = result.customEmoji.isEmpty ? nil : result.customEmoji
         header.customEmojiImageURL = result.customEmojiImageURL.isEmpty ? nil : result.customEmojiImageURL
-        if let theme = result.theme, header.theme != theme {
-            header.theme = theme
+        if let theme = result.theme {
+            conversationService.themeByThread[threadID] = theme
+            if header.theme != theme {
+                header.theme = theme
+            }
         }
-        activeHeader = header
+        if activeHeader != header {
+            activeHeader = header
+        }
     }
 
     nonisolated static func confirmText(_ messages: [Message], optimisticID: String, serverID: String) -> [Message] {
@@ -263,6 +278,7 @@ extension MessengerStore {
                         isEdited: row.isEdited ?? false,
                         isPinned: row.isPinned ?? false,
                         canForward: row.canForward ?? false,
+                        isAdmin: row.isAdmin ?? false,
                         poll: row.poll
                     )
                 }
@@ -296,24 +312,58 @@ extension MessengerStore {
             }
         let senders = Set(fetched.filter { !$0.isOutgoing && !$0.senderName.isEmpty }.map(\.senderName))
         if !senders.isEmpty {
-            incomingSendersByThread[threadID, default: []].formUnion(senders)
+            let existingSenders = incomingSendersByThread[threadID] ?? []
+            if !senders.isSubset(of: existingSenders) {
+                incomingSendersByThread[threadID] = existingSenders.union(senders)
+            }
         }
-        hasMoreCachedHistory = page.hasMoreCached
-        historyHasMoreBefore = page.hasMoreBefore
+        if hasMoreCachedHistory != page.hasMoreCached {
+            hasMoreCachedHistory = page.hasMoreCached
+        }
+        if historyHasMoreBefore != page.hasMoreBefore {
+            historyHasMoreBefore = page.hasMoreBefore
+        }
         if around != nil {
-            isViewingSearchSliceByThread[threadID] = (page.hasMoreAfter == true)
+            let viewingSlice = (page.hasMoreAfter == true)
+            if isViewingSearchSliceByThread[threadID] != viewingSlice {
+                isViewingSearchSliceByThread[threadID] = viewingSlice
+            }
         } else if before == nil {
-            isViewingSearchSliceByThread[threadID] = false
+            if isViewingSearchSliceByThread[threadID] != false {
+                isViewingSearchSliceByThread[threadID] = false
+            }
         }
-        if before == nil, around == nil, activeHeader?.threadId == threadID, let emoji = page.threadEmoji {
-            activeHeader?.customEmoji = emoji.customEmoji.isEmpty ? nil : emoji.customEmoji
-            activeHeader?.customEmojiImageURL = emoji.customEmojiImageURL.isEmpty ? nil : emoji.customEmojiImageURL
+        if before == nil, around == nil {
+            conversationService.themeByThread[threadID] = page.theme
         }
-        if before == nil, around == nil, activeHeader?.threadId == threadID, activeHeader?.theme != page.theme {
-            activeHeader?.theme = page.theme
+        if before == nil, around == nil, var header = activeHeader, header.threadId == threadID {
+            var headerChanged = false
+            if let emoji = page.threadEmoji {
+                let nextEmoji = emoji.customEmoji.isEmpty ? nil : emoji.customEmoji
+                let nextImageURL = emoji.customEmojiImageURL.isEmpty ? nil : emoji.customEmojiImageURL
+                if header.customEmoji != nextEmoji {
+                    header.customEmoji = nextEmoji
+                    headerChanged = true
+                }
+                if header.customEmojiImageURL != nextImageURL {
+                    header.customEmojiImageURL = nextImageURL
+                    headerChanged = true
+                }
+            }
+            if header.theme != page.theme {
+                header.theme = page.theme
+                headerChanged = true
+            }
+            if headerChanged {
+                activeHeader = header
+            }
         }
-        historyAvailability = page.historyState
-        historyConnectionStatus = page.connectionStatus
+        if historyAvailability != page.historyState {
+            historyAvailability = page.historyState
+        }
+        if historyConnectionStatus != page.connectionStatus {
+            historyConnectionStatus = page.connectionStatus
+        }
         let timestampIndex = messageTimestampsByThread[threadID] ?? MessageTimestampIndex()
         for row in page.messages { timestampIndex.values[row.id] = row.timestamp }
         messageTimestampsByThread[threadID] = timestampIndex
@@ -344,6 +394,10 @@ extension MessengerStore {
     }
 
     func setMessages(_ messages: [Message], for threadID: String) {
+        if messagesByThread[threadID] == messages,
+           groupingByMessageIDByThread[threadID] != nil {
+            return
+        }
         messagesByThread[threadID] = messages
         let generation = (groupingGenerationByThread[threadID] ?? 0) &+ 1
         groupingGenerationByThread[threadID] = generation

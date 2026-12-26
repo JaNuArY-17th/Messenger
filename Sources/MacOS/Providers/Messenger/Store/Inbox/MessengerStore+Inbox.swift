@@ -76,14 +76,20 @@ extension MessengerStore {
             }
         }
         if !existing.isEmpty { notifyNewUnread(merge.unreadNotificationCandidates.filter { pageIDs.contains($0.id) }) }
-        threads = merge.threads
-        cacheUnifiedInboxIfNeeded()
-        threadGeneration &+= 1
+        if threads != merge.threads {
+            threads = merge.threads
+            cacheUnifiedInboxIfNeeded()
+            threadGeneration &+= 1
+        }
         threadPageFolder = folder
         threadPageCursor = page.nextCursor
-        hasMoreThreads = page.hasMore
+        if hasMoreThreads != page.hasMore {
+            hasMoreThreads = page.hasMore
+        }
         updateUnreadCount(titleCount: page.unreadCount)
-        unreadMessageCount = page.unreadMessageCount
+        if unreadMessageCount != page.unreadMessageCount {
+            unreadMessageCount = page.unreadMessageCount
+        }
         syncActiveHeaderFromThreads()
     }
 

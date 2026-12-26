@@ -13,11 +13,20 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 )
 
+type persistTableOptions struct {
+	preserveExistingTheme bool
+	suppressSyncEvents    bool
+}
+
 func persistTable(ctx context.Context, db *sql.DB, batch *table.LSTable, notifiers ...*eventstore.Notifier) error {
-	return persistTableWithRemap(ctx, db, batch, nil, notifiers...)
+	return persistTableWithOptions(ctx, db, batch, nil, persistTableOptions{}, notifiers...)
 }
 
 func persistTableWithRemap(ctx context.Context, db *sql.DB, batch *table.LSTable, extraRemap map[int64]int64, notifiers ...*eventstore.Notifier) error {
+	return persistTableWithOptions(ctx, db, batch, extraRemap, persistTableOptions{}, notifiers...)
+}
+
+func persistTableWithOptions(ctx context.Context, db *sql.DB, batch *table.LSTable, extraRemap map[int64]int64, opts persistTableOptions, notifiers ...*eventstore.Notifier) error {
 	if batch == nil {
 		return nil
 	}
@@ -209,7 +218,7 @@ func persistTableWithRemap(ctx context.Context, db *sql.DB, batch *table.LSTable
 		touchedThreads[waStr] = struct{}{}
 	}
 
-	if err := persistSyncThreads(ctx, tx, batch, selfUserID, mapThreadKey, touchedThreads, typingTouchedThreads); err != nil {
+	if err := persistSyncThreads(ctx, tx, batch, selfUserID, mapThreadKey, touchedThreads, typingTouchedThreads, opts.preserveExistingTheme); err != nil {
 		return err
 	}
 	if err := persistSyncMessages(ctx, tx, batch, selfUserID, mapThreadKey, touchedThreads); err != nil {
@@ -234,27 +243,31 @@ func persistTableWithRemap(ctx context.Context, db *sql.DB, batch *table.LSTable
 		if err = refreshThreadSnippet(ctx, tx, threadID); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID); err != nil {
-			return err
+		if !opts.suppressSyncEvents {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID); err != nil {
+				return err
+			}
 		}
 	}
-	for threadID := range typingTouchedThreads {
-		if _, alreadyTouched := touchedThreads[threadID]; alreadyTouched {
-			continue
+	if !opts.suppressSyncEvents {
+		for threadID := range typingTouchedThreads {
+			if _, alreadyTouched := touchedThreads[threadID]; alreadyTouched {
+				continue
+			}
+			if _, err = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, "typing:"+threadID); err != nil {
+				return err
+			}
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, "typing:"+threadID); err != nil {
-			return err
-		}
-	}
-	if len(touchedThreads) > 0 || len(typingTouchedThreads) > 0 {
-		if _, err = tx.ExecContext(ctx, `DELETE FROM sync_events WHERE sequence <= COALESCE((SELECT MAX(sequence) - 10000 FROM sync_events), 0)`); err != nil {
-			return err
+		if len(touchedThreads) > 0 || len(typingTouchedThreads) > 0 {
+			if _, err = tx.ExecContext(ctx, `DELETE FROM sync_events WHERE sequence <= COALESCE((SELECT MAX(sequence) - 10000 FROM sync_events), 0)`); err != nil {
+				return err
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if (len(touchedThreads) > 0 || len(typingTouchedThreads) > 0) && len(notifiers) > 0 && notifiers[0] != nil {
+	if !opts.suppressSyncEvents && (len(touchedThreads) > 0 || len(typingTouchedThreads) > 0) && len(notifiers) > 0 && notifiers[0] != nil {
 		notifiers[0].Notify()
 	}
 	return nil

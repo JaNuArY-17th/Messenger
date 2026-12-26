@@ -157,6 +157,6 @@ func scheduleLinkPreviewRecovery(state *messengerRuntime, threadID string) {
 		if !same {
 			return
 		}
-		_ = persistTableWithRemap(ctx, state.db, response, nil, state.events)
+		_ = persistTableWithOptions(ctx, state.db, response, nil, persistTableOptions{preserveExistingTheme: true}, state.events)
 	}()
 }

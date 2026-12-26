@@ -16,8 +16,8 @@ const (
 	headGapCooldown          = 8 * time.Second
 	headGapUnchangedBackoff  = 60 * time.Second
 	activeThreadTTL          = 10 * time.Minute
-	sequenceBumpDebounce     = 350 * time.Millisecond
-	sequenceBumpMinInterval  = 2 * time.Second
+	sequenceBumpDebounce     = 450 * time.Millisecond
+	sequenceBumpMinInterval  = 3 * time.Second
 	maxHeadGapConcurrency    = 2
 	maxHeadGapTrackedThreads = 512
 	headGapFetchTimeout      = 20 * time.Second
@@ -392,11 +392,30 @@ func scheduleHeadGapRecovery(state *messengerRuntime, threadID string, forceRefr
 				state.mu.RUnlock()
 			}
 			if current {
-				persistErr := persistTableWithRemap(ctx, state.db, resp, state.backfill.snapshotRemap(), state.events)
+				beforeSnap := readThreadContentSnapshot(ctx, state.db, threadID)
+				persistErr := persistTableWithOptions(
+					ctx,
+					state.db,
+					resp,
+					state.backfill.snapshotRemap(),
+					persistTableOptions{
+						preserveExistingTheme: true,
+						suppressSyncEvents:    true,
+					},
+				)
 				if persistErr != nil {
 					state.clientEventMu.Unlock()
 					state.recordHeadGapRecovery(persistErr)
 					return
+				}
+				afterSnap := readThreadContentSnapshot(ctx, state.db, threadID)
+				if afterSnap != beforeSnap {
+					if _, evErr := state.db.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID); evErr == nil {
+						_, _ = state.db.ExecContext(ctx, `DELETE FROM sync_events WHERE sequence <= COALESCE((SELECT MAX(sequence) - 10000 FROM sync_events), 0)`)
+						if state.events != nil {
+							state.events.Notify()
+						}
+					}
 				}
 				if client != nil {
 					client.PostHandlePublishResponse(resp)
@@ -415,6 +434,32 @@ func scheduleHeadGapRecovery(state *messengerRuntime, threadID string, forceRefr
 			grew = true
 		}
 	}()
+}
+
+type threadContentSnapshot struct {
+	msgCount      int64
+	maxTimestamp  int64
+	maxID         string
+	editedCount   int64
+	reactionCount int64
+	snippet       string
+	title         string
+}
+
+func readThreadContentSnapshot(ctx context.Context, db *sql.DB, threadID string) threadContentSnapshot {
+	var snap threadContentSnapshot
+	if db == nil || threadID == "" {
+		return snap
+	}
+	_ = db.QueryRowContext(ctx, `SELECT COALESCE(title, ''), COALESCE(snippet, '') FROM threads WHERE id=?`, threadID).Scan(&snap.title, &snap.snippet)
+	unsentFilter := ""
+	if hasUnsentColumn(ctx, db) {
+		unsentFilter = " AND unsent=0"
+	}
+	_ = db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(timestamp), 0), COALESCE(MAX(id), '') FROM messages WHERE thread_id=?`+unsentFilter, threadID).Scan(&snap.msgCount, &snap.maxTimestamp, &snap.maxID)
+	_ = db.QueryRowContext(ctx, `SELECT COALESCE(SUM(is_edited), 0) FROM messages WHERE thread_id=?`+unsentFilter, threadID).Scan(&snap.editedCount)
+	_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM reactions r JOIN messages m ON m.id=r.message_id WHERE m.thread_id=?`+unsentFilter, threadID).Scan(&snap.reactionCount)
+	return snap
 }
 
 // Helper for tests to wait until a scheduled head-gap fetch completes.

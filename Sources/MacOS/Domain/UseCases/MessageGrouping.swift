@@ -150,6 +150,7 @@ public enum MessageGrouping {
         firstSender: String,
         secondSender: String
     ) -> Bool {
+        guard !first.isSystemMessage && !second.isSystemMessage else { return false }
         guard first.isOutgoing == second.isOutgoing else { return false }
         guard (second.sectionTimestamp ?? "").isEmpty else { return false }
         if let a = first.senderID, let b = second.senderID, a != b { return false }

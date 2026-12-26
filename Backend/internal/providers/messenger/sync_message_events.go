@@ -64,6 +64,9 @@ func persistSyncMessages(ctx context.Context, tx *sql.Tx, batch *table.LSTable, 
 		if err = syncdata.PersistMessageMentions(ctx, tx, message.MessageId, serializeLightspeedMentions(message.MentionIds, message.MentionOffsets, message.MentionLengths, message.MentionTypes)); err != nil {
 			return err
 		}
+		if err = syncdata.PersistMessageAdminFlag(ctx, tx, message.MessageId, message.IsAdminMessage); err != nil {
+			return err
+		}
 	}
 	for _, message := range batch.LSUpsertMessage {
 		threadKey := mapThreadKey(message.ThreadKey)
@@ -75,6 +78,9 @@ func persistSyncMessages(ctx context.Context, tx *sql.Tx, batch *table.LSTable, 
 			return err
 		}
 		if err = syncdata.PersistMessageMentions(ctx, tx, message.MessageId, serializeLightspeedMentions(message.MentionIds, message.MentionOffsets, message.MentionLengths, message.MentionTypes)); err != nil {
+			return err
+		}
+		if err = syncdata.PersistMessageAdminFlag(ctx, tx, message.MessageId, message.IsAdminMessage); err != nil {
 			return err
 		}
 	}
@@ -103,6 +109,9 @@ func persistSyncMessages(ctx context.Context, tx *sql.Tx, batch *table.LSTable, 
 			return err
 		}
 		if err = syncdata.PersistMessageMentions(ctx, tx, message.MessageId, serializeLightspeedMentions(message.MentionIds, message.MentionOffsets, message.MentionLengths, message.MentionTypes)); err != nil {
+			return err
+		}
+		if err = syncdata.PersistMessageAdminFlag(ctx, tx, message.MessageId, message.IsAdminMessage); err != nil {
 			return err
 		}
 	}

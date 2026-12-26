@@ -351,3 +351,60 @@ func TestDiagnosticsReportsSyncTelemetryWithoutLeakingSecrets(t *testing.T) {
 		t.Errorf("expected non-empty lastLightspeedTableAt")
 	}
 }
+
+func TestHeadGapRecoverySkipsNoOpSyncEventsAndPreservesTheme(t *testing.T) {
+	db := newHeadGapTestDB(t)
+	if _, err := db.Exec(`
+		INSERT INTO threads (id, title, snippet, updated_at, is_group, is_e2ee) VALUES ('900', 'Themed Group', 'same', 1000, 1, 0);
+		INSERT INTO messages (id, thread_id, sender_id, body, timestamp, outgoing) VALUES ('m1', '900', '200', 'same', 1000, 0);
+		INSERT INTO conversation_themes (id, palette) VALUES (77, '{"outgoing":"#ff0000","wallpaper":"https://cdn.example/bg.jpg"}');
+		INSERT INTO thread_themes (thread_id, theme_id, outgoing) VALUES ('900', 77, 16711680);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	notifier := eventstore.New()
+	waiter := notifier.Snapshot()
+	var calls atomic.Int32
+	state := &messengerRuntime{
+		db:     db,
+		status: "connected",
+		userID: 100,
+		events: notifier,
+		headGap: headGapState{
+			sequenceBumpCooldownOverride: 10 * time.Millisecond,
+			fetchOverride: func(ctx context.Context, threadID string) (*table.LSTable, error) {
+				calls.Add(1)
+				// Returns identical message + LSDeleteThenInsertThread omitting ThemeFbid/OutgoingBubbleColor.
+				return &table.LSTable{
+					LSDeleteThenInsertThread: []*table.LSDeleteThenInsertThread{
+						{ThreadKey: 900, ThreadName: "Themed Group", Snippet: "same", LastActivityTimestampMs: 1000, FolderName: "inbox"},
+					},
+					LSInsertMessage: []*table.LSInsertMessage{
+						{MessageId: "m1", ThreadKey: 900, SenderId: 200, Text: "same", TimestampMs: 1000},
+					},
+				}, nil
+			},
+		},
+	}
+
+	scheduleHeadGapRecovery(state, "900", true)
+	waitForHeadGapCalls(t, &calls, 1, 2*time.Second)
+	waitForHeadGapIdle(t, state, "900")
+
+	var eventCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sync_events WHERE thread_id='900'`).Scan(&eventCount); err != nil {
+		t.Fatal(err)
+	}
+	if eventCount != 0 {
+		t.Fatalf("no-op head-gap fetch emitted %d sync_events, want 0", eventCount)
+	}
+	select {
+	case <-waiter:
+		t.Fatal("no-op head-gap fetch must not wake event subscribers")
+	default:
+	}
+	theme := readThreadTheme(context.Background(), db, "900")
+	if theme == nil || theme["wallpaper"] != "https://cdn.example/bg.jpg" {
+		t.Fatalf("existing thread theme was wiped or altered: %v", theme)
+	}
+}

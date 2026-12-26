@@ -410,6 +410,8 @@ pub struct BackendMessage {
     pub is_pinned: bool,
     #[serde(default)]
     pub can_forward: bool,
+    #[serde(default)]
+    pub is_admin: bool,
 }
 
 /// A page of messages, newest first.
@@ -477,6 +479,7 @@ impl MessagesPage {
                     is_edited: row.is_edited,
                     is_pinned: row.is_pinned,
                     can_forward: row.can_forward,
+                    is_admin: row.is_admin,
                     poll: row.poll.clone(),
                     mentions: row.mentions.clone(),
                     ..Default::default()

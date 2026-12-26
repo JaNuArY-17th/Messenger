@@ -14,7 +14,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 )
 
-func persistSyncThreads(ctx context.Context, tx *sql.Tx, batch *table.LSTable, selfUserID int64, mapThreadKey func(int64) int64, touchedThreads map[string]struct{}, typingTouchedThreads map[string]struct{}) error {
+func persistSyncThreads(ctx context.Context, tx *sql.Tx, batch *table.LSTable, selfUserID int64, mapThreadKey func(int64) int64, touchedThreads map[string]struct{}, typingTouchedThreads map[string]struct{}, preserveExistingTheme bool) error {
 	var err error
 	for _, theme := range batch.LSUpsertTheme {
 		if err = persistTheme(ctx, tx, theme); err != nil {
@@ -43,8 +43,8 @@ func persistSyncThreads(ctx context.Context, tx *sql.Tx, batch *table.LSTable, s
 				return err
 			}
 		}
-		// Hybrid/E2EE snapshots can omit theme fields even when the underlying chat has a theme.
-		clearEmptyTheme := !thread.ThreadType.IsWhatsApp() && threadKey == thread.ThreadKey
+		// Hybrid/E2EE snapshots and head-gap CreateThreadTask responses can omit theme fields even when the underlying chat has a theme.
+		clearEmptyTheme := !preserveExistingTheme && !thread.ThreadType.IsWhatsApp() && threadKey == thread.ThreadKey
 		if err = persistThreadTheme(ctx, tx, threadKey, thread.ThemeFbid, thread.OutgoingBubbleColor, clearEmptyTheme); err != nil {
 			return err
 		}

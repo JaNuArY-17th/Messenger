@@ -113,6 +113,8 @@ fn can_group(first: &Message, second: &Message) -> bool {
         Some(status) => first.is_outgoing && status.eq_ignore_ascii_case("sent"),
     };
     first.is_outgoing == second.is_outgoing
+        && !first.is_system_message()
+        && !second.is_system_message()
         && !starts_section(second)
         && !sender_ids_differ
         && first.seen_by_avatars.is_empty()

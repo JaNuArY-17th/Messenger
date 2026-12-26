@@ -19,6 +19,7 @@ struct BackendMessage: Decodable, Identifiable, Sendable {
     let isEdited: Bool?
     let isPinned: Bool?
     let canForward: Bool?
+    let isAdmin: Bool?
 }
 
 struct BackendMessagesPage: Decodable, Sendable {

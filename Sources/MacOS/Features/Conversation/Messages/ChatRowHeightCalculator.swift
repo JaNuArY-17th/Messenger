@@ -24,6 +24,7 @@ final class ChatRowHeightCache {
         let attachments: [MessageAttachment]
         let reply: ReplyPreview?
         let hasPoll: Bool
+        let isSystemMessage: Bool
         let hasDeliveryOrReceipts: Bool
     }
 
@@ -66,6 +67,7 @@ final class ChatRowHeightCache {
                 attachments: msg.attachments,
                 reply: msg.replyTo,
                 hasPoll: msg.poll != nil,
+                isSystemMessage: msg.isSystemMessage,
                 hasDeliveryOrReceipts: hasDeliveryOrReceipts
             )
             if let cached = cache[key] {
@@ -99,6 +101,21 @@ final class ChatRowHeightCache {
 
         if let section = msg.sectionTimestamp, !section.isEmpty {
             total += 34
+        }
+        if msg.isSystemMessage {
+            let font = GoogleSansFont.nsFont(size: 12, weight: .regular)
+            let maxWidth = max(160, config.maxBubbleWidth * 1.45)
+            let attr = MetaEmojiText.makeNSAttributedString(text: msg.text, font: font, textColor: .secondaryLabelColor)
+            let rect = attr.boundingRect(
+                with: CGSize(width: maxWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading]
+            )
+            let textHeight = max(MetaEmojiText.fixedLineHeight(for: font), ceil(rect.height))
+            total += textHeight + 12
+            if !msg.readReceipts.isEmpty || !msg.seenByAvatars.isEmpty {
+                total += 18
+            }
+            return max(28, ceil(total))
         }
         if showSenderLabel {
             total += 18

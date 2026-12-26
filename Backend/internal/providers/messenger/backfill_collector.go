@@ -228,7 +228,7 @@ func executeLightspeedHistoryFetch(
 			return err
 		}
 		if resp != nil {
-			if err := persistTableWithRemap(ctx, state.db, resp, state.backfill.snapshotRemap(), state.events); err != nil {
+			if err := persistTableWithOptions(ctx, state.db, resp, state.backfill.snapshotRemap(), persistTableOptions{preserveExistingTheme: true}, state.events); err != nil {
 				return err
 			}
 			client.PostHandlePublishResponse(resp)
