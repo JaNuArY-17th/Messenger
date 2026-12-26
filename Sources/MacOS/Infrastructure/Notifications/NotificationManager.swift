@@ -56,16 +56,21 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
         isGroup: Bool,
         body: String,
         fallbackBody: String,
-        accountSuffix: String? = nil,
+        platformPrefix: String? = nil,
         formatGroupSubtitle: (String) -> String = { "To \($0)" }
     ) -> NotificationDisplayContent {
         let trimmedBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedSender = senderName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let trimmedTitle = threadTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPrefix = platformPrefix?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        func applyPrefix(_ base: String) -> String {
+            guard !trimmedPrefix.isEmpty else { return base }
+            return base.isEmpty ? trimmedPrefix : "\(trimmedPrefix) • \(base)"
+        }
 
         if isGroup, !trimmedSender.isEmpty, trimmedSender != trimmedTitle {
             let groupLabel = formatGroupSubtitle(trimmedTitle)
-            let subtitle = accountSuffix.map { "\(groupLabel) · \($0)" } ?? groupLabel
             let cleanedBody: String
             if trimmedBody.hasPrefix("\(trimmedSender): ") {
                 cleanedBody = String(trimmedBody.dropFirst(trimmedSender.count + 2))
@@ -73,15 +78,14 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
                 cleanedBody = trimmedBody
             }
             return NotificationDisplayContent(
-                title: trimmedSender,
-                subtitle: subtitle,
+                title: applyPrefix(trimmedSender),
+                subtitle: groupLabel,
                 body: cleanedBody.isEmpty ? fallbackBody : cleanedBody
             )
         }
 
-        let title = accountSuffix.map { "\(trimmedTitle) · \($0)" } ?? trimmedTitle
         return NotificationDisplayContent(
-            title: title,
+            title: applyPrefix(trimmedTitle),
             subtitle: "",
             body: trimmedBody.isEmpty ? fallbackBody : trimmedBody
         )
@@ -226,6 +230,7 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
             isGroup: isGroup,
             body: body,
             fallbackBody: l10n.notifications.sentAttachment,
+            platformPrefix: MessagingProviderID.messenger.title,
             formatGroupSubtitle: { l10n.notifications.toGroup($0) }
         )
         let content = UNMutableNotificationContent()
@@ -249,7 +254,6 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
     func notifyZaloMessage(
         _ thread: Conversation,
         account: String,
-        accountName: String,
         isSelectedThread: Bool = false,
         isGroup: Bool = false
     ) {
@@ -261,7 +265,7 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
             isGroup: isGroup,
             body: thread.snippet,
             fallbackBody: l10n.notifications.newZaloMessage,
-            accountSuffix: accountName,
+            platformPrefix: MessagingProviderID.zalo.title,
             formatGroupSubtitle: { l10n.notifications.toGroup($0) }
         )
         let content = UNMutableNotificationContent()
@@ -289,7 +293,7 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
             isGroup: isGroup,
             body: thread.snippet,
             fallbackBody: l10n.notifications.newInstagramMessage,
-            accountSuffix: "Instagram",
+            platformPrefix: MessagingProviderID.instagram.title,
             formatGroupSubtitle: { l10n.notifications.toGroup($0) }
         )
         let content = UNMutableNotificationContent()

@@ -139,7 +139,6 @@ extension ZaloStore {
                     NotificationManager.shared.notifyZaloMessage(
                         thread,
                         account: account,
-                        accountName: profile?.name ?? "Zalo",
                         isSelectedThread: thread.id == selectedThreadID,
                         isGroup: groupIDs.contains(thread.id) || thread.id.hasPrefix("g-")
                     )

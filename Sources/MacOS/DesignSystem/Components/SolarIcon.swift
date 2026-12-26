@@ -39,6 +39,7 @@ enum SolarIconName: String {
     case magnifier
     case menuDots = "menu-dots"
     case paintBrush = "paint-brush"
+    case paperclip
     case panelLeftClose = "panel-left-close"
     case panelLeftOpen = "panel-left-open"
     case penNewSquare = "pen-new-square"

@@ -23,6 +23,8 @@ type ThreadPageItem struct {
 	Snippet             string                `json:"snippet"`
 	LastMessageOutgoing bool                  `json:"lastMessageOutgoing,omitempty"`
 	LastSenderName      string                `json:"lastSenderName,omitempty"`
+	LastMessageKind     string                `json:"lastMessageKind,omitempty"`
+	LastAttachmentName  string                `json:"lastAttachmentName,omitempty"`
 	AvatarURL           string                `json:"avatarURL,omitempty"`
 	AvatarMembers       []domain.AvatarMember `json:"avatarMembers,omitempty"`
 	MemberCount         int                   `json:"memberCount,omitempty"`
@@ -67,6 +69,8 @@ func RegisterThreadPageRoute(mux *http.ServeMux, db *sql.DB) {
 	hybrid, _ := schema.TableExists(context.Background(), db, "hybrid_thread_mappings")
 	hasMsgUnsent := schema.TableColumnExists(context.Background(), db, "messages", "unsent")
 	hasMsgSender := schema.TableColumnExists(context.Background(), db, "messages", "sender_id")
+	hasAttTable, _ := schema.TableExists(context.Background(), db, "message_attachments")
+	hasAttKind := hasAttTable && schema.TableColumnExists(context.Background(), db, "message_attachments", "attachment_kind")
 	mux.HandleFunc("GET /v1/threads/page", func(w http.ResponseWriter, r *http.Request) {
 		folderName := map[string]string{"chats": "inbox", "marketplace": "marketplace", "requests": "pending", "archive": "archived"}[r.URL.Query().Get("folder")]
 		if folderName == "" {
@@ -141,6 +145,11 @@ func RegisterThreadPageRoute(mux *http.ServeMux, db *sql.DB) {
 		if hasMsgSender {
 			lastSenderExpr = `CASE WHEN t.is_group=1 AND ` + lastOutgoingExpr + `=0 THEN COALESCE((SELECT COALESCE(NULLIF(tp2.nickname, ''), NULLIF(c2.name, ''), '') FROM messages m2 LEFT JOIN contacts c2 ON c2.id=m2.sender_id LEFT JOIN thread_participants tp2 ON tp2.thread_id=m2.thread_id AND tp2.contact_id=m2.sender_id WHERE m2.thread_id=t.id` + unsentFilter + ` ORDER BY m2.timestamp DESC, m2.id DESC LIMIT 1), '') ELSE '' END`
 		}
+		lastAttKindExpr, lastAttNameExpr := `''`, `''`
+		if hasAttKind {
+			lastAttKindExpr = `COALESCE((SELECT a2.attachment_kind FROM messages m2 JOIN message_attachments a2 ON a2.message_id=m2.id WHERE m2.thread_id=t.id` + unsentFilter + ` AND m2.timestamp >= t.updated_at ORDER BY m2.timestamp DESC, m2.id DESC, CASE WHEN a2.attachment_kind='link' THEN 0 ELSE 1 END, a2.attachment_id LIMIT 1), '')`
+			lastAttNameExpr = `COALESCE((SELECT a2.filename FROM messages m2 JOIN message_attachments a2 ON a2.message_id=m2.id WHERE m2.thread_id=t.id` + unsentFilter + ` AND m2.timestamp >= t.updated_at ORDER BY m2.timestamp DESC, m2.id DESC, CASE WHEN a2.attachment_kind='link' THEN 0 ELSE 1 END, a2.attachment_id LIMIT 1), '')`
+		}
 		query := `SELECT t.id,
 			COALESCE(
 				NULLIF(t.title, ''),
@@ -156,6 +165,8 @@ func RegisterThreadPageRoute(mux *http.ServeMux, db *sql.DB) {
 			t.snippet,
 			` + lastOutgoingExpr + ` AS last_outgoing,
 			` + lastSenderExpr + ` AS last_sender_name,
+			` + lastAttKindExpr + ` AS last_att_kind,
+			` + lastAttNameExpr + ` AS last_att_name,
 			` + mapping.ResolvedAvatarSQL(hybrid) + ` AS resolved_avatar,
 			t.updated_at, t.unread, COALESCE(m.muted, 0), t.is_group, t.is_e2ee, t.custom_emoji, t.custom_emoji_image_url
 			FROM threads t
@@ -175,9 +186,15 @@ func RegisterThreadPageRoute(mux *http.ServeMux, db *sql.DB) {
 		defer rows.Close()
 		for rows.Next() {
 			var item ThreadPageItem
-			if err := rows.Scan(&item.ID, &item.Title, &item.Snippet, &item.LastMessageOutgoing, &item.LastSenderName, &item.AvatarURL, &item.UpdatedAt, &item.Unread, &item.Muted, &item.IsGroup, &item.IsE2EE, &item.CustomEmoji, &item.CustomEmojiImageURL); err != nil {
+			var lastAttKind, lastAttName string
+			if err := rows.Scan(&item.ID, &item.Title, &item.Snippet, &item.LastMessageOutgoing, &item.LastSenderName, &lastAttKind, &lastAttName, &item.AvatarURL, &item.UpdatedAt, &item.Unread, &item.Muted, &item.IsGroup, &item.IsE2EE, &item.CustomEmoji, &item.CustomEmojiImageURL); err != nil {
 				http.Error(w, "database read failed", http.StatusInternalServerError)
 				return
+			}
+			if preview, kind, name := domain.InferMessagePreview(item.Snippet, lastAttKind, lastAttName); preview != "" {
+				item.Snippet = preview
+				item.LastMessageKind = kind
+				item.LastAttachmentName = name
 			}
 			if len(page.Threads) == limit {
 				page.HasMore = true

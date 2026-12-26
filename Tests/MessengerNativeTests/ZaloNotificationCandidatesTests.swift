@@ -32,9 +32,10 @@ struct ZaloNotificationCandidatesTests {
             senderName: "Mới xem Mordekaiser trên tiktok",
             isGroup: true,
             body: "nhà nào chả cao",
-            fallbackBody: "Sent an attachment"
+            fallbackBody: "Sent an attachment",
+            platformPrefix: "Messenger"
         )
-        #expect(group.title == "Mới xem Mordekaiser trên tiktok")
+        #expect(group.title == "Messenger • Mới xem Mordekaiser trên tiktok")
         #expect(group.subtitle == "To 8==========D~")
         #expect(group.body == "nhà nào chả cao")
 
@@ -44,12 +45,36 @@ struct ZaloNotificationCandidatesTests {
             isGroup: true,
             body: "An: Xin chào",
             fallbackBody: "Tin nhắn mới",
-            accountSuffix: "Zalo",
+            platformPrefix: "Zalo",
             formatGroupSubtitle: { "Đến \($0)" }
         )
-        #expect(deduped.title == "An")
-        #expect(deduped.subtitle == "Đến Nhóm Dev · Zalo")
+        #expect(deduped.title == "Zalo • An")
+        #expect(deduped.subtitle == "Đến Nhóm Dev")
         #expect(deduped.body == "Xin chào")
+
+        let zaloDirect = NotificationManager.resolveMessageContent(
+            threadTitle: "Nguyễn Quỳnh Nga",
+            senderName: "Nguyễn Quỳnh Nga",
+            isGroup: false,
+            body: "Tuần trc e vẽ 7 luồng",
+            fallbackBody: "Tin nhắn mới",
+            platformPrefix: "Zalo"
+        )
+        #expect(zaloDirect.title == "Zalo • Nguyễn Quỳnh Nga")
+        #expect(zaloDirect.subtitle == "")
+        #expect(zaloDirect.body == "Tuần trc e vẽ 7 luồng")
+
+        let instagramDirect = NotificationManager.resolveMessageContent(
+            threadTitle: "Bình",
+            senderName: "Bình Nguyễn",
+            isGroup: false,
+            body: "",
+            fallbackBody: "Sent an attachment",
+            platformPrefix: "Instagram"
+        )
+        #expect(instagramDirect.title == "Instagram • Bình")
+        #expect(instagramDirect.subtitle == "")
+        #expect(instagramDirect.body == "Sent an attachment")
 
         let direct = NotificationManager.resolveMessageContent(
             threadTitle: "Bình",

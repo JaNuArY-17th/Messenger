@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/amrakk/zcago/model"
+	"messenger-native/backend/internal/domain"
 )
 
 func mapMessage(m model.Message, group bool, account string) (string, message, bool) {
@@ -390,10 +391,14 @@ func (s *state) saveMessage(account string, m model.Message, group bool, histori
 	}
 	_, err = tx.Exec(`INSERT INTO zalo_threads(account,id,title,avatar,snippet,updated,unread,is_group) VALUES(?,?,?,?,?,?,?,?)
  ON CONFLICT(account,id) DO UPDATE SET snippet=CASE WHEN excluded.updated>=updated THEN excluded.snippet ELSE snippet END, updated=max(updated,excluded.updated), unread=CASE WHEN excluded.updated>=updated AND excluded.unread=1 THEN 1 ELSE unread END`, account, key, title, avatar, func() string {
-		if v.Body == "" {
-			return "Attachment"
+		attKind, attName := "", ""
+		if len(v.Attachments) > 0 {
+			attKind, attName = v.Attachments[0].Kind, v.Attachments[0].Title
 		}
-		return v.Body
+		if preview, _, _ := domain.InferMessagePreview(v.Body, attKind, attName); preview != "" {
+			return preview
+		}
+		return "Attachment"
 	}(), v.Timestamp, unread, group)
 	if err == nil && !historical && !v.Outgoing && v.SenderID != "" && v.SenderID != account && v.Timestamp > 0 {
 		_, _ = tx.Exec(`INSERT INTO zalo_read_receipts(account,thread,contact_id,read_at) VALUES(?,?,?,?)

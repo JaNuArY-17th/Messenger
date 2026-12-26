@@ -187,6 +187,8 @@ struct UnifiedInboxView: View {
                 isCompact: isCompact,
                 tapToOpenText: store.l10n.tapToOpen,
                 youLabel: store.l10n.selfBadgeLabel,
+                photoLabel: store.l10n.chat.inboxMediaPhoto,
+                fileLabel: store.l10n.chat.mediaFile,
                 draftPreview: item.id == store.selectedConversationID ? nil : store.savedDraftText(for: item),
                 draftStatusText: store.l10n.unsentDraftLabel,
                 hasUncertainSend: false,

@@ -3,6 +3,7 @@ package zalo
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sort"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/amrakk/zcago/api"
 	"github.com/amrakk/zcago/model"
+	"messenger-native/backend/internal/domain"
 	"messenger-native/backend/internal/infrastructure/httpapi"
 )
 
@@ -159,10 +161,19 @@ func (s *state) deleteMessageForMe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var body string
+	var body, media string
 	var ts int64
-	if err := tx.QueryRowContext(dbCtx, "SELECT body, ts FROM zalo_messages WHERE account=? AND thread=? ORDER BY ts DESC, id DESC LIMIT 1", account, key).Scan(&body, &ts); err == nil {
-		if body == "" {
+	if err := tx.QueryRowContext(dbCtx, "SELECT m.body, m.ts, COALESCE(v.attachments,'') FROM zalo_messages m LEFT JOIN zalo_message_media v ON v.account=m.account AND v.thread=m.thread AND v.message=m.id WHERE m.account=? AND m.thread=? ORDER BY m.ts DESC, m.id DESC LIMIT 1", account, key).Scan(&body, &ts, &media); err == nil {
+		attKind, attName := "", ""
+		if media != "" && media != "[]" {
+			var atts []attachment
+			if json.Unmarshal([]byte(media), &atts) == nil && len(atts) > 0 {
+				attKind, attName = atts[0].Kind, atts[0].Title
+			}
+		}
+		if preview, _, _ := domain.InferMessagePreview(body, attKind, attName); preview != "" {
+			body = preview
+		} else if body == "" {
 			body = "Attachment"
 		}
 		if _, err := tx.ExecContext(dbCtx, "UPDATE zalo_threads SET snippet=?, updated=? WHERE account=? AND id=?", body, ts, account, key); err != nil {

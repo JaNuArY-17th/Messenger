@@ -154,7 +154,8 @@ final class ChatRowHeightCache {
                 let hasUserID = !att.id.isEmpty || !(att.previewDescription ?? "").isEmpty
                 total += hasUserID ? 112 : 78
             case "zalo_call":
-                total += 64
+                let hasDuration = (att.fileSize ?? 0) > 0
+                total += hasDuration ? 74 : 58
             case "location":
                 let hasCoords = (att.previewDescription?.split(separator: ",").count ?? 0) == 2
                 total += hasCoords ? 182 : 46

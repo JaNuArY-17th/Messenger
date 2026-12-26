@@ -1,18 +1,168 @@
 import AppKit
 import SwiftUI
 
+enum ZaloCallState {
+    case missed
+    case declined
+    case incoming
+    case outgoing
+
+    static func resolve(title: String, isOutgoing: Bool) -> ZaloCallState {
+        let lower = title.lowercased()
+        if lower.contains("nhỡ") || lower.contains("missed") {
+            return .missed
+        }
+        if lower.contains("từ chối") || lower.contains("declined") {
+            return .declined
+        }
+        return isOutgoing ? .outgoing : .incoming
+    }
+}
+
+/// Vector V-bounce arrow above the red hangup handset for missed calls.
+private struct MissedCallBounceArrow: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let w = rect.width
+        let h = rect.height
+
+        // Entering from top-right, bouncing at bottom-center, going up-left
+        let start = CGPoint(x: w * 0.90, y: h * 0.14)
+        let vertex = CGPoint(x: w * 0.46, y: h * 0.88)
+        let end = CGPoint(x: w * 0.12, y: h * 0.18)
+
+        path.move(to: start)
+        path.addLine(to: vertex)
+        path.addLine(to: end)
+
+        // Small arrowhead at the up-left tip
+        let headRight = CGPoint(x: w * 0.40, y: h * 0.18)
+        let headDown = CGPoint(x: w * 0.10, y: h * 0.50)
+        path.move(to: headRight)
+        path.addLine(to: end)
+        path.addLine(to: headDown)
+
+        return path
+    }
+}
+
+/// Vector call status icons matching the Zalo reference set (missed, incoming/outgoing, declined).
+struct ZaloCallStatusIcon: View {
+    let state: ZaloCallState
+    let isVideo: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    private var missedRed: Color { Color(red: 0.937, green: 0.267, blue: 0.267) }
+    private var incomingGreen: Color { Color(red: 0.133, green: 0.773, blue: 0.369) }
+    private var handsetSlate: Color {
+        scheme == .dark
+            ? Color(red: 0.490, green: 0.541, blue: 0.600)
+            : Color(red: 0.431, green: 0.482, blue: 0.541)
+    }
+
+    var body: some View {
+        ZStack {
+            switch state {
+            case .missed:
+                if isVideo {
+                    Image(systemName: "video.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(missedRed)
+                        .offset(x: -3, y: 3)
+                    MissedCallBounceArrow()
+                        .stroke(missedRed, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                        .frame(width: 8.5, height: 6)
+                        .offset(x: 6, y: -6.5)
+                } else {
+                    Image(systemName: "phone.down.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(missedRed)
+                        .offset(y: 4.5)
+                    MissedCallBounceArrow()
+                        .stroke(missedRed, style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+                        .frame(width: 9.5, height: 6.5)
+                        .offset(y: -4.5)
+                }
+
+            case .incoming, .outgoing:
+                let arrowName = state == .incoming ? "arrow.down.left" : "arrow.up.right"
+                Image(systemName: isVideo ? "video.fill" : "phone.fill")
+                    .font(.system(size: isVideo ? 13 : 15, weight: .semibold))
+                    .foregroundStyle(handsetSlate)
+                    .offset(x: isVideo ? -3 : -1.5, y: isVideo ? 3 : 1.5)
+                Image(systemName: arrowName)
+                    .font(.system(size: isVideo ? 8 : 8.5, weight: .bold))
+                    .foregroundStyle(incomingGreen)
+                    .offset(x: isVideo ? 7 : 4.5, y: isVideo ? -6 : -4.5)
+
+            case .declined:
+                Image(systemName: isVideo ? "video.fill" : "phone.fill")
+                    .font(.system(size: isVideo ? 13 : 15, weight: .semibold))
+                    .foregroundStyle(handsetSlate)
+                    .offset(x: isVideo ? -3 : -1.5, y: isVideo ? 3 : 1.5)
+                Image(systemName: "nosign")
+                    .font(.system(size: isVideo ? 8 : 8.5, weight: .bold))
+                    .foregroundStyle(missedRed)
+                    .offset(x: isVideo ? 7 : 4.5, y: isVideo ? -6 : -4.5)
+            }
+        }
+        .frame(width: 26, height: 26)
+        .accessibilityHidden(true)
+    }
+}
+
 /// Shared surface for the call entry in chat history.
 struct ZaloCallCardStyle: View {
     var background: Color?
     var accent: Color
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var usesGlass: Bool {
+        liquidGlassEnabled && !reduceTransparency
+    }
+
+    private var solidFillColor: Color {
+        if let background {
+            let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+            var base = NSColor(background)
+            appearance?.performAsCurrentDrawingAppearance {
+                if let resolved = base.usingColorSpace(.sRGB) { base = resolved }
+            }
+            let luminance = 0.2126 * base.redComponent + 0.7152 * base.greenComponent + 0.0722 * base.blueComponent
+            let target: NSColor = luminance < 0.52 ? .white : .black
+            let fraction: CGFloat = luminance < 0.52 ? 0.12 : 0.06
+            return Color(nsColor: base.blended(withFraction: fraction, of: target) ?? base)
+        }
+        return scheme == .dark
+            ? Color(white: 0.215)
+            : Color(red: 0.925, green: 0.933, blue: 0.945)
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        let base = background ?? Color(nsColor: .windowBackgroundColor)
-        shape.fill(base)
-            .overlay { shape.fill(accent.opacity(0.13)) }
-            .overlay { shape.strokeBorder(accent.opacity(scheme == .dark ? 0.38 : 0.27), lineWidth: 1) }
+        if usesGlass {
+            Color.clear
+                .nativeGlass(in: shape)
+                .overlay {
+                    shape.fill(
+                        scheme == .dark
+                            ? Color.white.opacity(0.06)
+                            : Color.white.opacity(0.55)
+                    )
+                }
+                .overlay {
+                    shape.strokeBorder(
+                        scheme == .dark
+                            ? Color.white.opacity(0.16)
+                            : Color.primary.opacity(0.10),
+                        lineWidth: 0.75
+                    )
+                }
+        } else {
+            shape.fill(solidFillColor)
+        }
     }
 
     static func textColor(background: Color?, scheme: ColorScheme) -> Color {

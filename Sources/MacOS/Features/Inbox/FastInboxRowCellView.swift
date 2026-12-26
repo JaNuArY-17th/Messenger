@@ -232,17 +232,27 @@ final class FastInboxRowCellView: NSTableCellView {
         }
 
         snippetLabel.font = GoogleSansFont.nsFont(size: 12, weight: thread.isUnread ? .medium : .regular)
-        snippetLabel.textColor = selectedTextWhite
+        let snippetColor = selectedTextWhite
             ? NSColor.white.withAlphaComponent(0.84)
             : (selectedTextBlack ? NSColor.black.withAlphaComponent(0.84) : (thread.isUnread ? .labelColor : .secondaryLabelColor))
-        let snippet: String
+        snippetLabel.textColor = snippetColor
+        let hasDraftSnippet = model.draftPreview.flatMap { $0.isEmpty ? nil : $0 } != nil
+        let display: Conversation.SnippetDisplay
         if let draft = model.draftPreview, !draft.isEmpty {
-            snippet = draft
+            display = Conversation.SnippetDisplay(prefix: "", icon: nil, text: draft)
         } else {
-            snippet = thread.formattedSnippet(youLabel: model.youLabel, fallback: model.tapToOpenText)
+            display = thread.snippetDisplay(
+                youLabel: model.youLabel,
+                fallback: model.tapToOpenText,
+                photoLabel: model.photoLabel,
+                fileLabel: model.fileLabel
+            )
         }
-        if model.categoryBadges.isEmpty {
-            snippetLabel.stringValue = snippet
+        let textColorForAttr = (!model.categoryBadges.isEmpty && !hasDraftSnippet)
+            ? (selectedTextWhite ? NSColor.white.withAlphaComponent(0.78) : .secondaryLabelColor)
+            : snippetColor
+        if model.categoryBadges.isEmpty && display.icon == nil {
+            snippetLabel.stringValue = display.prefix + display.text
         } else {
             let value = NSMutableAttributedString(string: "")
             for badge in model.categoryBadges.prefix(2) {
@@ -255,10 +265,18 @@ final class FastInboxRowCellView: NSTableCellView {
                     .foregroundColor: NSColor.secondaryLabelColor
                 ]))
             }
-            value.append(NSAttributedString(string: snippet, attributes: [
+            let textAttrs: [NSAttributedString.Key: Any] = [
                 .font: snippetLabel.font ?? GoogleSansFont.nsFont(size: 12),
-                .foregroundColor: selectedTextWhite ? NSColor.white.withAlphaComponent(0.78) : .secondaryLabelColor
-            ]))
+                .foregroundColor: textColorForAttr
+            ]
+            if !display.prefix.isEmpty {
+                value.append(NSAttributedString(string: display.prefix, attributes: textAttrs))
+            }
+            if let icon = display.icon {
+                value.append(InboxRowImageCache.snippetIconAttachment(icon, color: textColorForAttr))
+                value.append(NSAttributedString(string: " ", attributes: textAttrs))
+            }
+            value.append(NSAttributedString(string: display.text, attributes: textAttrs))
             snippetLabel.attributedStringValue = value
         }
 

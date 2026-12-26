@@ -16,6 +16,8 @@ type thread struct {
 	Snippet             string                `json:"snippet"`
 	LastMessageOutgoing bool                  `json:"lastMessageOutgoing,omitempty"`
 	LastSenderName      string                `json:"lastSenderName,omitempty"`
+	LastMessageKind     string                `json:"lastMessageKind,omitempty"`
+	LastAttachmentName  string                `json:"lastAttachmentName,omitempty"`
 	AvatarURL           string                `json:"avatarURL"`
 	AvatarMembers       []domain.AvatarMember `json:"avatarMembers,omitempty"`
 	MemberCount         int                   `json:"memberCount,omitempty"`
@@ -167,8 +169,12 @@ func mapThread(t *slidetypes.ThreadInfo, viewer string) thread {
 	}
 	if t.SlideMessages != nil && len(t.SlideMessages.Edges) > 0 && t.SlideMessages.Edges[0].Node != nil {
 		m := t.SlideMessages.Edges[0].Node
-		out.Snippet = m.TextBody
-		if out.Snippet == "" {
+		attKind, attName := instagramMessagePreviewAttachment(m)
+		if preview, kind, name := domain.InferMessagePreview(m.TextBody, attKind, attName); preview != "" {
+			out.Snippet = preview
+			out.LastMessageKind = kind
+			out.LastAttachmentName = name
+		} else {
 			out.Snippet = "Media message"
 		}
 		out.LastMessageOutgoing = viewer != "" && strconv.FormatInt(m.SenderFBID, 10) == viewer
@@ -177,6 +183,42 @@ func mapThread(t *slidetypes.ThreadInfo, viewer string) thread {
 		}
 	}
 	return out
+}
+
+func instagramMessagePreviewAttachment(m *slidetypes.Message) (kind, name string) {
+	if m == nil {
+		return "", ""
+	}
+	switch c := m.Content.Content.(type) {
+	case *slidetypes.MessageContentImage, *slidetypes.MessageContentMultiMedia:
+		return "image", ""
+	case *slidetypes.MessageContentRavenImage:
+		if c.ViewMode == slidetypes.RavenViewModeKeepInChat {
+			return "image", ""
+		}
+	case *slidetypes.MessageContentVideo:
+		return "video", ""
+	case *slidetypes.MessageContentRavenVideo:
+		if c.ViewMode == slidetypes.RavenViewModeKeepInChat {
+			return "video", ""
+		}
+	case *slidetypes.MessageContentAudio:
+		return "audio", ""
+	case *slidetypes.MessageContentFile:
+		return "file", c.FileName
+	case *slidetypes.MessageContentSticker:
+		return "sticker", ""
+	case *slidetypes.MessageContentAnimatedMedia:
+		for _, a := range c.AnimatedMedia {
+			if a != nil && a.IsSticker {
+				return "sticker", ""
+			}
+		}
+		if len(c.AnimatedMedia) > 0 {
+			return "image", ""
+		}
+	}
+	return "", ""
 }
 
 func mapMessage(m *slidetypes.Message, threadID string, ownFBID int64) message {

@@ -21,6 +21,7 @@ struct ZaloProfileView: View {
     let threadID: String
     let fallbackName: String
     let api: ZaloAPI
+    var onClose: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var profile: ZaloContactProfile?
     @State private var failed = false
@@ -36,7 +37,13 @@ struct ZaloProfileView: View {
             HStack {
                 Text("Hồ sơ Zalo").font(.googleSans(size: 15, weight: .semibold))
                 Spacer()
-                Button("Đóng") { dismiss() }
+                CloseCircleButton(
+                    size: 24,
+                    iconSize: 10,
+                    accessibilityLabelText: "Đóng",
+                    action: handleClose
+                )
+                .keyboardShortcut(.cancelAction)
             }
             ZaloProfileCover(rawURL: profile?.coverURL, client: api.client)
                 .frame(height: 150)
@@ -100,8 +107,15 @@ struct ZaloProfileView: View {
         .padding(22)
         .frame(width: 380)
         .liquidGlassSurface(cornerRadius: 16, shadowRadius: 10, shadowY: 5)
-        .buttonStyle(LiquidGlassCompactButtonStyle())
         .task(id: threadID) { await loadProfile() }
+    }
+
+    private func handleClose() {
+        if let onClose {
+            onClose()
+        } else {
+            dismiss()
+        }
     }
 
     private func loadProfile() async {

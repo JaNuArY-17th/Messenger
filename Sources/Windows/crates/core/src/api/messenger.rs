@@ -266,6 +266,8 @@ pub struct BackendThread {
     pub id: ThreadId,
     pub title: String,
     pub snippet: String,
+    pub last_message_kind: Option<String>,
+    pub last_attachment_name: Option<String>,
     #[serde(rename = "avatarURL")]
     pub avatar_url: Option<String>,
     pub avatar_members: Option<Vec<ConversationAvatarMember>>,
@@ -288,6 +290,8 @@ impl BackendThread {
             title: self.title.clone(),
             snippet: self.snippet.clone(),
             timestamp_text: thread_timestamp(self.updated_at, language),
+            last_message_kind: self.last_message_kind.clone(),
+            last_attachment_name: self.last_attachment_name.clone(),
             avatar_url: self.avatar_url.clone().filter(|url| !url.is_empty()),
             avatar_members: self.avatar_members.clone().filter(|_| self.is_group == Some(true)),
             is_unread: self.unread,

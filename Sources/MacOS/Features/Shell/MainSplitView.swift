@@ -19,8 +19,15 @@ struct MainSplitView: View {
     @State private var isPanelAnimating = false
     @State private var panelAnimationTask: Task<Void, Never>?
     @State private var emojiPickerThreadID: String?
+    private struct ZaloProfileModalTarget {
+        let threadID: String
+        let fallbackName: String
+        let api: ZaloAPI
+    }
+
     @State private var nicknameEditorThreadID: String?
     @State private var nicknameMember: ThreadParticipant?
+    @State private var zaloProfileTarget: ZaloProfileModalTarget?
     @State private var isSettingsPresented = false
     @State private var showConnectModal = false
     @State private var modalProvider: MessagingProviderID = .messenger
@@ -30,9 +37,38 @@ struct MainSplitView: View {
     @State private var actionMenu = AppActionMenuController()
     @State private var reactionPicker = ReactionPickerController()
 
+    @ViewBuilder
+    private var zaloProfileOverlay: some View {
+        if let target = zaloProfileTarget {
+            ZStack {
+                Color.black.opacity(0.46)
+                    .ignoresSafeArea()
+                    .accessibilityHidden(true)
+                    .onTapGesture {
+                        zaloProfileTarget = nil
+                    }
+
+                ZaloProfileView(
+                    threadID: target.threadID,
+                    fallbackName: target.fallbackName,
+                    api: target.api,
+                    onClose: { zaloProfileTarget = nil }
+                )
+                .accessibilityAddTraits(.isModal)
+            }
+            .onKeyPress(.escape) {
+                zaloProfileTarget = nil
+                return .handled
+            }
+            .transition(.opacity)
+            .zIndex(18)
+        }
+    }
+
     private var isRootModalPresented: Bool {
         showConnectModal ||
         isSettingsPresented ||
+        zaloProfileTarget != nil ||
         store.inspectingReactionsForMessage != nil ||
         store.showQuickSwitcher ||
         store.showNewChatSheet ||
@@ -220,6 +256,13 @@ struct MainSplitView: View {
                                     onCustomizeNicknames: { member in
                                         nicknameMember = member
                                         nicknameEditorThreadID = store.selectedThreadID
+                                    },
+                                    onOpenZaloProfile: { threadID, fallbackName, api in
+                                        zaloProfileTarget = ZaloProfileModalTarget(
+                                            threadID: threadID,
+                                            fallbackName: fallbackName,
+                                            api: api
+                                        )
                                     }
                                 )
                                     .id(store.selectedConversationID)
@@ -340,14 +383,18 @@ struct MainSplitView: View {
         .modifier(ConnectModalStateObserver(store: store, selected: $modalProvider,
                                             movingForward: $modalMovingForward, isPresented: $showConnectModal))
         .overlay {
-            if let inspectingMessage = store.inspectingReactionsForMessage {
-                ReactionDetailsModal(store: store, message: inspectingMessage)
-                    .accessibilityAddTraits(.isModal)
-                    .transition(.opacity)
-                    .zIndex(15)
+            ZStack {
+                if let inspectingMessage = store.inspectingReactionsForMessage {
+                    ReactionDetailsModal(store: store, message: inspectingMessage)
+                        .accessibilityAddTraits(.isModal)
+                        .transition(.opacity)
+                        .zIndex(15)
+                }
+                zaloProfileOverlay
             }
+            .animation(.easeInOut(duration: 0.16), value: store.inspectingReactionsForMessage != nil)
+            .animation(.easeInOut(duration: 0.16), value: zaloProfileTarget != nil)
         }
-        .animation(.easeInOut(duration: 0.16), value: store.inspectingReactionsForMessage != nil)
         .overlay {
             if isSettingsPresented {
                 GeometryReader { geometry in

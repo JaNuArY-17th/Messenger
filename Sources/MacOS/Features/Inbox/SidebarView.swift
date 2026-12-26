@@ -399,6 +399,8 @@ struct SidebarView: View {
                 isCompact: isCompact,
                 tapToOpenText: store.l10n.tapToOpen,
                 youLabel: store.l10n.selfBadgeLabel,
+                photoLabel: store.l10n.chat.inboxMediaPhoto,
+                fileLabel: store.l10n.chat.mediaFile,
                 draftPreview: workspaceItem.map { $0.id == store.selectedConversationID ? nil : store.savedDraftText(for: $0) }
                     ?? (thread.id == store.selectedThreadID ? nil : store.session.savedDraftText(for: thread.id)),
                 draftStatusText: store.l10n.unsentDraftLabel,
@@ -709,10 +711,44 @@ struct ThreadRowView: View, @MainActor Equatable {
                 }
 
                 HStack(spacing: 5) {
-                    Text((draftPreview.flatMap { $0.isEmpty ? nil : $0 } ?? thread.formattedSnippet(youLabel: youLabel, fallback: tapToOpenText)))
-                        .font(.googleSans(size: 12, weight: thread.isUnread ? .medium : .regular))
-                        .foregroundStyle(selectedTextIsWhite ? Color.white.opacity(0.84) : (selectedTextIsBlack ? Color.black.opacity(0.84) : (thread.isUnread ? Color.primary : Color.secondary)))
-                        .lineLimit(1)
+                    let rowL10n = L10n(language: AppLanguage(rawValue: UserDefaults.standard.string(forKey: SettingsService.PrefKey.appLanguage) ?? "") ?? .system)
+                    let snippetColor: Color = selectedTextIsWhite ? Color.white.opacity(0.84) : (selectedTextIsBlack ? Color.black.opacity(0.84) : (thread.isUnread ? Color.primary : Color.secondary))
+                    if let draft = draftPreview, !draft.isEmpty {
+                        Text(draft)
+                            .font(.googleSans(size: 12, weight: thread.isUnread ? .medium : .regular))
+                            .foregroundStyle(snippetColor)
+                            .lineLimit(1)
+                    } else {
+                        let display = thread.snippetDisplay(
+                            youLabel: youLabel,
+                            fallback: tapToOpenText,
+                            photoLabel: rowL10n.chat.inboxMediaPhoto,
+                            fileLabel: rowL10n.chat.mediaFile
+                        )
+                        HStack(spacing: 4) {
+                            if !display.prefix.isEmpty {
+                                Text(display.prefix)
+                                    .font(.googleSans(size: 12, weight: thread.isUnread ? .medium : .regular))
+                                    .foregroundStyle(snippetColor)
+                                    .lineLimit(1)
+                            }
+                            if let icon = display.icon {
+                                Group {
+                                    switch icon {
+                                    case .gallery:
+                                        SolarIcon(name: .gallery, size: 12)
+                                    case .paperclip:
+                                        SolarIcon(name: .paperclip, size: 12)
+                                    }
+                                }
+                                .foregroundStyle(snippetColor)
+                            }
+                            Text(display.text)
+                                .font(.googleSans(size: 12, weight: thread.isUnread ? .medium : .regular))
+                                .foregroundStyle(snippetColor)
+                                .lineLimit(1)
+                        }
+                    }
 
                     Spacer(minLength: 4)
 

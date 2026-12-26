@@ -33,6 +33,8 @@ struct ZaloThread: Decodable, Sendable {
     let snippet: String
     let lastMessageOutgoing: Bool?
     let lastSenderName: String?
+    let lastMessageKind: String?
+    let lastAttachmentName: String?
     let updatedAt: Int64
     let unread: Bool
     let isGroup: Bool
@@ -45,7 +47,8 @@ struct ZaloThread: Decodable, Sendable {
                      memberCount: isGroup ? memberCount : nil,
                      isUnread: unread, isMuted: muted,
                      lastActivityTimestampMs: updatedAt,
-                     lastMessageOutgoing: lastMessageOutgoing ?? false, lastSenderName: lastSenderName)
+                     lastMessageOutgoing: lastMessageOutgoing ?? false, lastSenderName: lastSenderName,
+                     lastMessageKind: lastMessageKind, lastAttachmentName: lastAttachmentName)
     }
 }
 struct ZaloCategory: Codable, Identifiable, Hashable, Sendable {

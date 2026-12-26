@@ -108,26 +108,34 @@ struct ZaloCallCardView: View {
 
     private var isVideo: Bool { attachment.id == "video" }
     private var title: String { attachment.title ?? (isVideo ? "Cuộc gọi video" : "Cuộc gọi thoại") }
-    private var isMissed: Bool { title.contains("nhỡ") || title.contains("từ chối") }
+    private var displayTitle: String {
+        guard let dur = attachment.fileSize, dur > 0 else { return title }
+        let formatted = String(format: "%d:%02d", dur / 60, dur % 60)
+        for separator in [" · ", " - "] {
+            let suffix = separator + formatted
+            if title.hasSuffix(suffix) {
+                return String(title.dropLast(suffix.count))
+            }
+        }
+        return title.replacingOccurrences(
+            of: #"\s*[·\-]\s*\d+:\d{2}$"#,
+            with: "",
+            options: .regularExpression
+        )
+    }
+    private var callState: ZaloCallState { ZaloCallState.resolve(title: title, isOutgoing: isOutgoing) }
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: isVideo ? "video.fill" : "phone.fill")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(isMissed ? .red : accent)
-                .frame(width: 30, height: 30)
-                .background(
-                    (isMissed ? Color.red.opacity(0.14) : accent.opacity(0.16)),
-                    in: Circle()
-                )
+            ZaloCallStatusIcon(state: callState, isVideo: isVideo)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
+                Text(displayTitle)
                     .font(.googleSans(size: 13, weight: .semibold))
-                    .foregroundStyle(ZaloCallCardStyle.textColor(background: chatBackground, scheme: colorScheme))
+                    .foregroundStyle(chatBackground == nil ? Color.primary : ZaloCallCardStyle.textColor(background: chatBackground, scheme: colorScheme))
                 if let dur = attachment.fileSize, dur > 0 {
                     Text(String(format: "%d:%02d", dur / 60, dur % 60))
                         .font(.googleSans(size: 11))
-                        .foregroundStyle(ZaloCallCardStyle.textColor(background: chatBackground, scheme: colorScheme).opacity(0.75))
+                        .foregroundStyle(chatBackground == nil ? Color.secondary : ZaloCallCardStyle.textColor(background: chatBackground, scheme: colorScheme).opacity(0.75))
                 }
                 Button("Gọi lại") {
                     NotificationCenter.default.post(name: .zaloCallAgain, object: isVideo)

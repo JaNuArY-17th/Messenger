@@ -35,7 +35,9 @@ enum ThreadPageMerger {
             isMuted: row.muted,
             lastActivityTimestampMs: row.updatedAt > 0 ? row.updatedAt : nil,
             lastMessageOutgoing: row.lastMessageOutgoing ?? false,
-            lastSenderName: row.lastSenderName
+            lastSenderName: row.lastSenderName,
+            lastMessageKind: row.lastMessageKind,
+            lastAttachmentName: row.lastAttachmentName
         )
     }
 

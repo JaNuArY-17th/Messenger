@@ -93,6 +93,7 @@ glyphs! {
     PaintBrush => "paint-brush",
     PanelLeftClose => "panel-left-close",
     PanelLeftOpen => "panel-left-open",
+    Paperclip => "paperclip",
     PenNewSquare => "pen-new-square",
     Phone => "phone",
     Refresh => "refresh",

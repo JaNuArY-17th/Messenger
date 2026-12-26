@@ -11,12 +11,13 @@ import (
 
 	"github.com/amrakk/zcago"
 	"github.com/amrakk/zcago/model"
+	"messenger-native/backend/internal/domain"
 	"messenger-native/backend/internal/infrastructure/httpapi"
 )
 
 func (s *state) inbox(w http.ResponseWriter, r *http.Request) {
 	account := httpapi.AccountID(r.Context())
-	rows, err := s.db.QueryContext(r.Context(), `SELECT t.id,t.title,t.avatar,t.snippet,COALESCE((SELECT m.outgoing FROM zalo_messages m WHERE m.account=t.account AND m.thread=t.id AND m.recalled=0 ORDER BY m.ts DESC LIMIT 1),0),CASE WHEN t.is_group=1 AND COALESCE((SELECT m.outgoing FROM zalo_messages m WHERE m.account=t.account AND m.thread=t.id AND m.recalled=0 ORDER BY m.ts DESC LIMIT 1),0)=0 THEN COALESCE((SELECT COALESCE(NULLIF(c.title,''),NULLIF(m.name,''),'') FROM zalo_messages m LEFT JOIN zalo_contacts c ON c.account=m.account AND c.id=m.sender WHERE m.account=t.account AND m.thread=t.id AND m.recalled=0 ORDER BY m.ts DESC LIMIT 1),'') ELSE '' END,t.updated,t.unread,t.is_group,coalesce(f.muted,0),coalesce(f.pinned,0),coalesce(a.members,'[]'),coalesce(a.member_count,0),coalesce(p.hidden_local,0),coalesce(p.category,''),coalesce(p.priority,0) FROM zalo_threads t LEFT JOIN zalo_flags f ON t.account=f.account AND t.id=f.id LEFT JOIN zalo_group_avatars a ON a.account=t.account AND a.id=t.id LEFT JOIN zalo_thread_prefs p ON p.account=t.account AND p.id=t.id WHERE t.account=? AND t.updated>0 ORDER BY coalesce(f.pinned,0) DESC,t.updated DESC,t.id`, account)
+	rows, err := s.db.QueryContext(r.Context(), `SELECT t.id,t.title,t.avatar,t.snippet,COALESCE((SELECT m.outgoing FROM zalo_messages m WHERE m.account=t.account AND m.thread=t.id AND m.recalled=0 ORDER BY m.ts DESC LIMIT 1),0),CASE WHEN t.is_group=1 AND COALESCE((SELECT m.outgoing FROM zalo_messages m WHERE m.account=t.account AND m.thread=t.id AND m.recalled=0 ORDER BY m.ts DESC LIMIT 1),0)=0 THEN COALESCE((SELECT COALESCE(NULLIF(c.title,''),NULLIF(m.name,''),'') FROM zalo_messages m LEFT JOIN zalo_contacts c ON c.account=m.account AND c.id=m.sender WHERE m.account=t.account AND m.thread=t.id AND m.recalled=0 ORDER BY m.ts DESC LIMIT 1),'') ELSE '' END,COALESCE((SELECT v.attachments FROM zalo_messages m LEFT JOIN zalo_message_media v ON v.account=m.account AND v.thread=m.thread AND v.message=m.id WHERE m.account=t.account AND m.thread=t.id AND m.recalled=0 ORDER BY m.ts DESC, m.id DESC LIMIT 1),''),t.updated,t.unread,t.is_group,coalesce(f.muted,0),coalesce(f.pinned,0),coalesce(a.members,'[]'),coalesce(a.member_count,0),coalesce(p.hidden_local,0),coalesce(p.category,''),coalesce(p.priority,0) FROM zalo_threads t LEFT JOIN zalo_flags f ON t.account=f.account AND t.id=f.id LEFT JOIN zalo_group_avatars a ON a.account=t.account AND a.id=t.id LEFT JOIN zalo_thread_prefs p ON p.account=t.account AND p.id=t.id WHERE t.account=? AND t.updated>0 ORDER BY coalesce(f.pinned,0) DESC,t.updated DESC,t.id`, account)
 	if err != nil {
 		http.Error(w, "Database unavailable", 500)
 		return
@@ -25,10 +26,22 @@ func (s *state) inbox(w http.ResponseWriter, r *http.Request) {
 	result := []thread{}
 	for rows.Next() {
 		var t thread
-		var members string
-		if rows.Scan(&t.ID, &t.Title, &t.AvatarURL, &t.Snippet, &t.LastMessageOutgoing, &t.LastSenderName, &t.UpdatedAt, &t.Unread, &t.IsGroup, &t.Muted, &t.Pinned, &members, &t.MemberCount, &t.HiddenLocal, &t.Category, &t.Priority) != nil {
+		var members, lastMedia string
+		if rows.Scan(&t.ID, &t.Title, &t.AvatarURL, &t.Snippet, &t.LastMessageOutgoing, &t.LastSenderName, &lastMedia, &t.UpdatedAt, &t.Unread, &t.IsGroup, &t.Muted, &t.Pinned, &members, &t.MemberCount, &t.HiddenLocal, &t.Category, &t.Priority) != nil {
 			http.Error(w, "Database unavailable", 500)
 			return
+		}
+		attKind, attName := "", ""
+		if lastMedia != "" && lastMedia != "[]" {
+			var atts []attachment
+			if json.Unmarshal([]byte(lastMedia), &atts) == nil && len(atts) > 0 {
+				attKind, attName = atts[0].Kind, atts[0].Title
+			}
+		}
+		if preview, kind, name := domain.InferMessagePreview(t.Snippet, attKind, attName); preview != "" {
+			t.Snippet = preview
+			t.LastMessageKind = kind
+			t.LastAttachmentName = name
 		}
 		_ = json.Unmarshal([]byte(members), &t.Members)
 		result = append(result, t)

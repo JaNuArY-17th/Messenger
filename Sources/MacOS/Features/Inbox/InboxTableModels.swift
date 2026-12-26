@@ -11,6 +11,8 @@ struct InboxRowModel: Equatable {
     let isCompact: Bool
     let tapToOpenText: String
     var youLabel: String = "You"
+    var photoLabel: String = "Photo"
+    var fileLabel: String = "File"
     var draftPreview: String? = nil
     var draftStatusText: String = "Draft"
     let hasUncertainSend: Bool
@@ -103,6 +105,46 @@ enum InboxRowImageCache {
         cache.countLimit = 64
         return cache
     }()
+
+    private static let snippetIconCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 16
+        return cache
+    }()
+
+    static func snippetIconAttachment(_ icon: Conversation.SnippetIcon, color: NSColor) -> NSAttributedString {
+        let size: CGFloat = 12
+        let keyName = icon == .gallery ? "gallery" : "paperclip"
+        let srgb = color.usingColorSpace(.sRGB) ?? color
+        let key = "\(keyName):\(Int(srgb.redComponent * 255))-\(Int(srgb.greenComponent * 255))-\(Int(srgb.blueComponent * 255))-\(Int(srgb.alphaComponent * 255))" as NSString
+        let image: NSImage
+        if let cached = snippetIconCache.object(forKey: key) {
+            image = cached
+        } else {
+            let source: NSImage? = switch icon {
+            case .gallery:
+                SolarIconName.gallery.image
+            case .paperclip:
+                SolarIconName.paperclip.image
+            }
+            let rendered = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+                guard let source else { return false }
+                NSGraphicsContext.saveGraphicsState()
+                source.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+                NSGraphicsContext.current?.compositingOperation = .sourceAtop
+                color.set()
+                NSBezierPath(rect: rect).fill()
+                NSGraphicsContext.restoreGraphicsState()
+                return true
+            }
+            snippetIconCache.setObject(rendered, forKey: key)
+            image = rendered
+        }
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = CGRect(x: 0, y: -2, width: size, height: size)
+        return NSAttributedString(attachment: attachment)
+    }
 
     private static let countBadgeCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()

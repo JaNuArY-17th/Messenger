@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log"
+	"messenger-native/backend/internal/domain"
 	"messenger-native/backend/internal/providers/messenger/storage/schema"
 	"strconv"
 	"strings"
@@ -82,7 +83,11 @@ func handleRealtimeE2EEMessage(state *messengerRuntime, userID int64, evt *event
 	}
 	snippet := body
 	if snippet == "" && len(attachments) > 0 {
-		snippet = "[Attachment]"
+		if preview, _, _ := domain.InferMessagePreview(body, attachments[0].Kind, attachments[0].Filename); preview != "" {
+			snippet = preview
+		} else {
+			snippet = "[Attachment]"
+		}
 	}
 
 	replyToID, replyToSenderID, replySnippet := encryptedReplyMetadata(evt)

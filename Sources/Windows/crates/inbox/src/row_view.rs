@@ -54,7 +54,7 @@ pub fn thread_row(
     let tint = provider_tint(row.provider());
     let avatar_size = if compact { 36. } else { 44. };
     let muted = if row.is_selected { p.text.opacity(0.84) } else { p.text_muted };
-    let snippet = if thread.snippet.is_empty() { Key::TapToOpen.text(lang).into() } else { one_line(&thread.snippet) };
+    let (snippet_icon, snippet) = resolve_snippet(thread, lang);
 
     let mut avatar = Avatar::new(thread.title.clone(), px(avatar_size))
         .url(thread.avatar_url.clone().filter(|url| !url.is_empty()))
@@ -94,17 +94,28 @@ pub fn thread_row(
             )
         });
 
+    let snippet_color = if thread.is_unread { p.text } else { muted };
     let snippet_line = h_flex()
         .gap(px(5.))
         .child(
-            div()
+            h_flex()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_size(px(12.))
-                .font_weight(if thread.is_unread { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                .text_color(if thread.is_unread { p.text } else { muted })
-                .child(EmojiText::new(snippet)),
+                .gap(px(4.))
+                .items_center()
+                .when_some(snippet_icon, |el, icon| {
+                    el.child(glyph(icon, px(12.)).flex_none().text_color(snippet_color))
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.))
+                        .font_weight(if thread.is_unread { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                        .text_color(snippet_color)
+                        .child(EmojiText::new(snippet)),
+                ),
         )
         .when(thread.is_muted, |el| {
             let color = p.text_muted.opacity(0.7);
@@ -152,6 +163,82 @@ pub fn thread_row(
         .child(div().flex_none().child(avatar))
         .child(v_flex().flex_1().min_w_0().gap(px(3.)).child(title_line).child(snippet_line))
         .when_some(checked, |el, checked| el.child(check_mark(checked, p)))
+}
+
+/// Resolve snippet icon and display text from conversation metadata.
+fn resolve_snippet(thread: &messenger_core::model::Conversation, lang: Language) -> (Option<Glyph>, SharedString) {
+    let raw = thread.snippet.trim();
+    let explicit = thread.last_message_kind.as_deref().map(str::trim).unwrap_or("");
+    let kind = if !explicit.is_empty() {
+        explicit
+    } else if raw == "[Sticker]" || raw == "[Nhãn dán]" {
+        "sticker"
+    } else if raw == "[Photo]" || raw == "[Ảnh]" || raw == "[Hình ảnh]" {
+        "image"
+    } else if raw == "[Link]" || is_standalone_url(raw) {
+        "link"
+    } else if raw == "[File]" {
+        "file"
+    } else {
+        ""
+    };
+    match kind {
+        "image" => (Some(Glyph::Gallery), Key::InboxMediaPhoto.text(lang).into()),
+        "file" => {
+            let name = thread.last_attachment_name.as_deref().map(str::trim).unwrap_or("");
+            let label = if !name.is_empty() {
+                name
+            } else if !raw.is_empty() && raw != "[File]" && raw != "Attachment" && raw != "[Attachment]" {
+                raw
+            } else {
+                Key::InboxMediaFile.text(lang)
+            };
+            (Some(Glyph::Paperclip), one_line(label))
+        }
+        "sticker" => (None, "[Sticker]".into()),
+        "link" => (None, "[Link]".into()),
+        "call" => {
+            let name = thread.last_attachment_name.as_deref().map(str::trim).unwrap_or("");
+            let label = if !name.is_empty() {
+                name
+            } else if !raw.is_empty() && raw != "Attachment" && raw != "[Attachment]" {
+                raw
+            } else {
+                "[Call]"
+            };
+            (None, strip_call_duration(label).into())
+        }
+        _ => {
+            if raw.is_empty() {
+                (None, Key::TapToOpen.text(lang).into())
+            } else {
+                (None, one_line(raw))
+            }
+        }
+    }
+}
+
+fn strip_call_duration(value: &str) -> &str {
+    let trimmed = value.trim();
+    if let Some((head, suffix)) = trimmed.rsplit_once(" · ") {
+        let suffix = suffix.trim();
+        if suffix.contains(':') && suffix.split(':').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) {
+            return head.trim();
+        }
+    }
+    trimmed
+}
+
+fn is_standalone_url(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let rest = trimmed.strip_prefix("https://").or_else(|| trimmed.strip_prefix("http://"));
+    match rest {
+        Some(after) => after.contains('.') && !after.starts_with('.'),
+        None => false,
+    }
 }
 
 /// Snippets may hold line breaks, which would grow the fixed-height row.

@@ -246,6 +246,8 @@ pub struct Conversation {
     pub participant_ids: Vec<UserId>,
     pub folder: Option<String>,
     pub data_source: Option<String>,
+    pub last_message_kind: Option<String>,
+    pub last_attachment_name: Option<String>,
 }
 
 fn missing_count() -> i64 {

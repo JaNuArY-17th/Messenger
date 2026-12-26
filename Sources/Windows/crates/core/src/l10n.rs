@@ -140,6 +140,8 @@ keys! {
     WaitingSession: "Đang chờ phiên Messenger.", "Waiting for Messenger session.";
     RemoteResultsHeader: "KẾT QUẢ MESSENGER", "MESSENGER RESULTS";
     TapToOpen: "Nhấn để mở", "Tap to open";
+    InboxMediaPhoto: "Hình ảnh", "Photo";
+    InboxMediaFile: "Tệp", "File";
     E2eeBadge: "Được mã hóa đầu cuối", "End-to-end encrypted";
     MutedBadge: "Đã tắt thông báo", "Muted";
 

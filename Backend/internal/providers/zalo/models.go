@@ -22,6 +22,8 @@ type thread struct {
 	Snippet             string         `json:"snippet"`
 	LastMessageOutgoing bool           `json:"lastMessageOutgoing,omitempty"`
 	LastSenderName      string         `json:"lastSenderName,omitempty"`
+	LastMessageKind     string         `json:"lastMessageKind,omitempty"`
+	LastAttachmentName  string         `json:"lastAttachmentName,omitempty"`
 	UpdatedAt           int64          `json:"updatedAt"`
 	Unread              bool           `json:"unread"`
 	IsGroup             bool           `json:"isGroup"`

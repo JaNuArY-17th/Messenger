@@ -6,6 +6,8 @@ struct BackendThread: Decodable, Identifiable, Sendable {
     let snippet: String
     let lastMessageOutgoing: Bool?
     let lastSenderName: String?
+    let lastMessageKind: String?
+    let lastAttachmentName: String?
     let avatarURL: String?
     let avatarMembers: [ConversationAvatarMember]?
     let updatedAt: Int64
@@ -22,6 +24,8 @@ struct BackendThread: Decodable, Identifiable, Sendable {
         snippet: String,
         lastMessageOutgoing: Bool? = nil,
         lastSenderName: String? = nil,
+        lastMessageKind: String? = nil,
+        lastAttachmentName: String? = nil,
         avatarURL: String? = nil,
         avatarMembers: [ConversationAvatarMember]? = nil,
         updatedAt: Int64,
@@ -37,6 +41,8 @@ struct BackendThread: Decodable, Identifiable, Sendable {
         self.snippet = snippet
         self.lastMessageOutgoing = lastMessageOutgoing
         self.lastSenderName = lastSenderName
+        self.lastMessageKind = lastMessageKind
+        self.lastAttachmentName = lastAttachmentName
         self.avatarURL = avatarURL
         self.avatarMembers = avatarMembers
         self.updatedAt = updatedAt

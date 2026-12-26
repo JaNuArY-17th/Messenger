@@ -4,6 +4,7 @@ struct ThreadInfoView: View {
     @Bindable var store: WorkspaceStore
     var onCustomizeEmoji: () -> Void = {}
     var onCustomizeNicknames: (ThreadParticipant?) -> Void = { _ in }
+    var onOpenZaloProfile: ((String, String, ZaloAPI) -> Void)? = nil
     @State private var library: SharedTab?
     @State private var showSearchPage = false
     @State private var zaloSubpage: ZaloToolPage?
@@ -97,7 +98,9 @@ struct ThreadInfoView: View {
         }
         .sheet(isPresented: Binding(get: { zaloProfileThread != nil }, set: { if !$0 { zaloProfileThread = nil } })) {
             if let threadID = zaloProfileThread, let api = store.zaloSession?.api {
-                ZaloProfileView(threadID: threadID, fallbackName: title, api: api)
+                ZaloProfileView(threadID: threadID, fallbackName: title, api: api) {
+                    zaloProfileThread = nil
+                }
             }
         }
         .onAppear {
@@ -163,7 +166,11 @@ struct ThreadInfoView: View {
                 HStack(spacing: 4) {
                     if store.activeProviderID == .zalo, let threadID = store.selectedThreadID, threadID.hasPrefix("u-") {
                         quickActionButton(icon: .userCircle, label: store.l10n.threadInfo.zaloProfile) {
-                            zaloProfileThread = threadID
+                            if let onOpenZaloProfile, let api = store.zaloSession?.api {
+                                onOpenZaloProfile(threadID, title, api)
+                            } else {
+                                zaloProfileThread = threadID
+                            }
                         }
                     }
                     if let href = store.activeHeader?.href,

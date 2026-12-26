@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"messenger-native/backend/internal/domain"
 	eventstore "messenger-native/backend/internal/providers/messenger/storage/events"
 	"net/http"
 	"net/url"
@@ -247,7 +248,11 @@ func sendE2EEMediaMessage(ctx context.Context, db *sql.DB, notifier *eventstore.
 		attID, msgID, filename, mimeType, attKind, uploaded.URL, imgW, imgH, int64(len(payload)), uploaded.MediaKey, uploaded.FileSHA256, uploaded.FileEncSHA256, uploaded.DirectPath, string(waMediaType), uploaded.ObjectID, attKind, localData); err != nil {
 		return "", "", fmt.Errorf("attachment acknowledged; local attachment unavailable: %w", err)
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE threads SET snippet='[Attachment]', unread=CASE WHEN updated_at<=? THEN 0 ELSE unread END, last_read_at=MAX(last_read_at, ?), updated_at=MAX(updated_at, ?) WHERE id=?`, ts, ts, ts, threadID); err != nil {
+	sentSnippet := domain.MediaPreviewLabel(attKind, filename)
+	if sentSnippet == "" {
+		sentSnippet = "[Attachment]"
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE threads SET snippet=?, unread=CASE WHEN updated_at<=? THEN 0 ELSE unread END, last_read_at=MAX(last_read_at, ?), updated_at=MAX(updated_at, ?) WHERE id=?`, sentSnippet, ts, ts, ts, threadID); err != nil {
 		return "", "", fmt.Errorf("attachment acknowledged; local thread unavailable: %w", err)
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID); err != nil {

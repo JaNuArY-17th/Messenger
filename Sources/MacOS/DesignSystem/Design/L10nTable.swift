@@ -274,6 +274,7 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case chatSendUnconfirmed = "chat.sendUnconfirmed"
     case chatGoToOriginalMessage = "chat.goToOriginalMessage"
     case chatMediaPhoto = "chat.mediaPhoto"
+    case inboxMediaPhoto = "inbox.mediaPhoto"
     case chatMediaSticker = "chat.mediaSticker"
     case chatMediaVideo = "chat.mediaVideo"
     case chatMediaAudio = "chat.mediaAudio"
@@ -715,6 +716,7 @@ public enum L10nTable {
         .chatSendUnconfirmed: "Chưa xác nhận gửi",
         .chatGoToOriginalMessage: "Đi đến tin nhắn gốc",
         .chatMediaPhoto: "Ảnh",
+        .inboxMediaPhoto: "Hình ảnh",
         .chatMediaSticker: "Nhãn dán",
         .chatMediaVideo: "Video",
         .chatMediaAudio: "Âm thanh",
@@ -1130,6 +1132,7 @@ public enum L10nTable {
         .chatSendUnconfirmed: "Send unconfirmed",
         .chatGoToOriginalMessage: "Go to original message",
         .chatMediaPhoto: "Photo",
+        .inboxMediaPhoto: "Photo",
         .chatMediaSticker: "Sticker",
         .chatMediaVideo: "Video",
         .chatMediaAudio: "Audio",

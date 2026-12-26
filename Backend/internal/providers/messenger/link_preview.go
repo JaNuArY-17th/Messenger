@@ -3,6 +3,7 @@ package messenger
 import (
 	"context"
 	"database/sql"
+	"messenger-native/backend/internal/domain"
 	"messenger-native/backend/internal/providers/messenger/storage/schema"
 	"net/url"
 	"strconv"
@@ -61,12 +62,9 @@ func refreshThreadSnippet(ctx context.Context, tx *sql.Tx, threadID string) erro
 	if err != nil {
 		return err
 	}
-	snippet := strings.TrimSpace(body)
-	if (snippet == "" || snippet == "...") && kind == "link" {
-		snippet = firstNonEmpty(strings.TrimSpace(title), "[Link]")
-	}
-	if snippet == "" && kind != "" {
-		snippet = replyMediaLabel(kind)
+	snippet, _, _ := domain.InferMessagePreview(body, kind, title)
+	if (strings.TrimSpace(body) == "" || strings.TrimSpace(body) == "...") && kind == "link" && strings.TrimSpace(title) != "" {
+		snippet = strings.TrimSpace(title)
 	}
 	if snippet == "" {
 		return nil

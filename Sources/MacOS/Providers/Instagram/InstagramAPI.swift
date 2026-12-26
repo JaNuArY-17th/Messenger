@@ -24,6 +24,8 @@ struct InstagramThread: Decodable, Sendable {
     let snippet: String
     let lastMessageOutgoing: Bool?
     let lastSenderName: String?
+    let lastMessageKind: String?
+    let lastAttachmentName: String?
     let avatarURL: String
     let avatarMembers: [ConversationAvatarMember]?
     let updatedAt: Int64
@@ -38,7 +40,8 @@ struct InstagramThread: Decodable, Sendable {
                      title: title, snippet: snippet, timestampText: InstagramDates.inbox(updatedAt),
                      avatarURL: avatarURL.isEmpty ? nil : avatarURL, avatarMembers: isGroup ? avatarMembers : nil, isUnread: unread,
                      isMuted: muted, lastActivityTimestampMs: updatedAt, folder: folder.isEmpty ? nil : folder,
-                     lastMessageOutgoing: lastMessageOutgoing ?? false, lastSenderName: lastSenderName)
+                     lastMessageOutgoing: lastMessageOutgoing ?? false, lastSenderName: lastSenderName,
+                     lastMessageKind: lastMessageKind, lastAttachmentName: lastAttachmentName)
     }
 }
 struct InstagramInboxPage: Decodable, Sendable {

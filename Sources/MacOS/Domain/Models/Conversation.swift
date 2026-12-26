@@ -53,6 +53,19 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
     public let dataSource: String?
     public let lastMessageOutgoing: Bool
     public let lastSenderName: String?
+    public let lastMessageKind: String?
+    public let lastAttachmentName: String?
+
+    public enum SnippetIcon: Equatable, Sendable {
+        case gallery
+        case paperclip
+    }
+
+    public struct SnippetDisplay: Equatable, Sendable {
+        public let prefix: String
+        public let icon: SnippetIcon?
+        public let text: String
+    }
 
     public init(
         id: String,
@@ -76,7 +89,9 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
         folder: String? = nil,
         dataSource: String? = nil,
         lastMessageOutgoing: Bool = false,
-        lastSenderName: String? = nil
+        lastSenderName: String? = nil,
+        lastMessageKind: String? = nil,
+        lastAttachmentName: String? = nil
     ) {
         self.id = id
         self.href = href
@@ -100,12 +115,14 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
         self.dataSource = dataSource
         self.lastMessageOutgoing = lastMessageOutgoing
         self.lastSenderName = lastSenderName
+        self.lastMessageKind = lastMessageKind
+        self.lastAttachmentName = lastAttachmentName
     }
 
     enum CodingKeys: String, CodingKey {
         case id, href, title, snippet, timestampText, avatarURL, avatarMembers, memberCount, isUnread, isActive, isE2EE, isMuted, customEmoji, customEmojiImageURL
         case lastActivityTimestampMs, unreadCount, muteExpireTimeMs, participantIDs, folder, dataSource
-        case lastMessageOutgoing, lastSenderName
+        case lastMessageOutgoing, lastSenderName, lastMessageKind, lastAttachmentName
     }
 
     public init(from decoder: Decoder) throws {
@@ -132,24 +149,96 @@ public struct Conversation: Identifiable, Codable, Hashable, Sendable {
         dataSource = try c.decodeIfPresent(String.self, forKey: .dataSource)
         lastMessageOutgoing = try c.decodeIfPresent(Bool.self, forKey: .lastMessageOutgoing) ?? false
         lastSenderName = try c.decodeIfPresent(String.self, forKey: .lastSenderName)
+        lastMessageKind = try c.decodeIfPresent(String.self, forKey: .lastMessageKind)
+        lastAttachmentName = try c.decodeIfPresent(String.self, forKey: .lastAttachmentName)
+    }
+
+    public func snippetDisplay(youLabel: String, fallback: String, photoLabel: String = "Photo", fileLabel: String = "File") -> SnippetDisplay {
+        let trimmed = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+        var body = trimmed
+        var prefix = ""
+        if lastMessageOutgoing {
+            if body.hasPrefix("Bạn: ") {
+                prefix = "Bạn: "
+                body = String(body.dropFirst("Bạn: ".count))
+            } else if body.hasPrefix("You: ") {
+                prefix = "You: "
+                body = String(body.dropFirst("You: ".count))
+            } else if body.hasPrefix("\(youLabel): ") {
+                prefix = "\(youLabel): "
+                body = String(body.dropFirst("\(youLabel): ".count))
+            } else {
+                prefix = "\(youLabel): "
+            }
+        } else if let sender = lastSenderName?.trimmingCharacters(in: .whitespacesAndNewlines), !sender.isEmpty {
+            if body.hasPrefix("\(sender): ") {
+                body = String(body.dropFirst("\(sender): ".count))
+            }
+            prefix = "\(sender): "
+        }
+
+        let cleanKind = lastMessageKind?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let resolvedKind: String
+        if !cleanKind.isEmpty {
+            resolvedKind = cleanKind
+        } else if body == "[Sticker]" || body == "[Nhãn dán]" {
+            resolvedKind = "sticker"
+        } else if body == "[Photo]" || body == "[Ảnh]" || body == "[Hình ảnh]" {
+            resolvedKind = "image"
+        } else if body == "[Link]" || Self.isStandaloneURL(body) {
+            resolvedKind = "link"
+        } else if body == "[File]" {
+            resolvedKind = "file"
+        } else {
+            resolvedKind = ""
+        }
+
+        switch resolvedKind {
+        case "image":
+            return SnippetDisplay(prefix: prefix, icon: .gallery, text: photoLabel)
+        case "file":
+            let name = lastAttachmentName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let label = !name.isEmpty ? name : (!body.isEmpty && body != "[File]" && body != "Attachment" && body != "[Attachment]" ? body : fileLabel)
+            return SnippetDisplay(prefix: prefix, icon: .paperclip, text: label)
+        case "sticker":
+            return SnippetDisplay(prefix: prefix, icon: nil, text: "[Sticker]")
+        case "link":
+            return SnippetDisplay(prefix: prefix, icon: nil, text: "[Link]")
+        case "call":
+            let name = lastAttachmentName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let label = !name.isEmpty ? name : (!body.isEmpty && body != "Attachment" && body != "[Attachment]" ? body : "[Call]")
+            return SnippetDisplay(prefix: prefix, icon: nil, text: Self.stripCallDuration(label))
+        default:
+            guard !body.isEmpty else { return SnippetDisplay(prefix: "", icon: nil, text: fallback) }
+            return SnippetDisplay(prefix: prefix, icon: nil, text: body)
+        }
+    }
+
+    private static func stripCallDuration(_ value: String) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let range = trimmed.range(of: " · ", options: .backwards) else { return trimmed }
+        let suffix = trimmed[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard suffix.contains(":") else { return trimmed }
+        let parts = suffix.split(separator: ":")
+        let allDigits = !parts.isEmpty && parts.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
+        return allDigits ? trimmed[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
+    }
+
+    private static func isStandaloneURL(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else {
+            return false
+        }
+        return true
     }
 
     public func formattedSnippet(youLabel: String, fallback: String) -> String {
-        let trimmed = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return fallback }
-        if lastMessageOutgoing {
-            if trimmed.hasPrefix("Bạn: ") || trimmed.hasPrefix("You: ") || trimmed.hasPrefix("\(youLabel): ") {
-                return trimmed
-            }
-            return "\(youLabel): \(trimmed)"
-        }
-        if let sender = lastSenderName?.trimmingCharacters(in: .whitespacesAndNewlines), !sender.isEmpty {
-            if trimmed.hasPrefix("\(sender): ") {
-                return trimmed
-            }
-            return "\(sender): \(trimmed)"
-        }
-        return trimmed
+        let d = snippetDisplay(youLabel: youLabel, fallback: fallback)
+        return d.prefix + d.text
     }
 }
 

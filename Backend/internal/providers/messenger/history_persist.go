@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"messenger-native/backend/internal/domain"
 	eventstore "messenger-native/backend/internal/providers/messenger/storage/events"
 	"messenger-native/backend/internal/providers/messenger/storage/schema"
 	syncdata "messenger-native/backend/internal/providers/messenger/syncdata"
@@ -209,7 +210,15 @@ func persistEncryptedHistoryPage(ctx context.Context, db *sql.DB, userID int64, 
 		inserted = true
 		preview := strings.TrimSpace(body)
 		if preview == "" && (len(decrypted.Attachments) > 0 || len(protoAttachments) > 0) {
-			preview = "[Attachment]"
+			attKind, attName := "", ""
+			if len(protoAttachments) > 0 {
+				attKind, attName = protoAttachments[0].Kind, protoAttachments[0].Filename
+			}
+			if derived, _, _ := domain.InferMessagePreview(body, attKind, attName); derived != "" {
+				preview = derived
+			} else {
+				preview = "[Attachment]"
+			}
 		}
 		if preview != "" && timestamp >= newestTimestamp {
 			newestTimestamp = timestamp

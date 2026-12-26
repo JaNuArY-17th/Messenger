@@ -388,6 +388,7 @@ public struct L10n: Sendable {
         public var sendUnconfirmed: String { s(.chatSendUnconfirmed) }
         public var goToOriginalMessage: String { s(.chatGoToOriginalMessage) }
         public var mediaPhoto: String { s(.chatMediaPhoto) }
+        public var inboxMediaPhoto: String { s(.inboxMediaPhoto) }
         public var mediaSticker: String { s(.chatMediaSticker) }
         public var mediaVideo: String { s(.chatMediaVideo) }
         public var mediaAudio: String { s(.chatMediaAudio) }
