@@ -1,0 +1,24 @@
+name: Attach Windows release package
+on:
+  push:
+    branches: [release-upload-35]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Messenger-windows-x64
+          run-id: '51915572464'
+          github-token: ${{ github.token }}
+          path: release-windows
+      - name: Attach ZIP to draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          unzip -t release-windows/Messenger-windows-x64.zip
+          gh release upload v1.0.6-build.35 release-windows/Messenger-windows-x64.zip
