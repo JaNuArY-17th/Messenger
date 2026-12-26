@@ -8,8 +8,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use messenger_core::l10n::{Key, language, tr};
-use messenger_core::model::{AccountId, CallDestination, CallKind, Capabilities, ProviderId, UncertainSend};
+use messenger_core::l10n::{Key, Language, language, tr};
+use messenger_core::model::{
+    AccountId, CallDestination, CallKind, Capabilities, ProviderId, UncertainSend, resolve_typing_senders,
+    typing_subtitle,
+};
 use messenger_store::{ConnectionState, Overlay, Session, Workspace};
 use messenger_ui::{Avatar, EmojiText, Glyph, MediaImage, glyph, palette};
 
@@ -87,8 +90,24 @@ impl ChatPane {
                 .child(Skeleton::new().w(px(132.)).h(px(14.)).rounded(px(6.))),
             Some(title) => {
                 let avatar = header.and_then(|h| h.avatar_url.clone()).or_else(|| thread?.avatar_url.clone());
+                let is_group = header
+                    .and_then(|h| h.is_group)
+                    .unwrap_or_else(|| session.selected_thread_id.as_ref().is_some_and(|id| session.is_group(id)));
                 let subtitle = if session.is_other_typing {
-                    Some((tr(Key::TypingIndicator).into(), accent, FontWeight::SEMIBOLD))
+                    let senders = resolve_typing_senders(
+                        &session.typing_senders,
+                        session.active_messages(),
+                        is_group,
+                        avatar.as_deref(),
+                        title.as_str(),
+                    );
+                    let text = typing_subtitle(
+                        &senders,
+                        is_group,
+                        language() == Language::Vi,
+                        tr(Key::TypingIndicator),
+                    );
+                    Some((SharedString::from(text), accent, FontWeight::SEMIBOLD))
                 } else {
                     header
                         .map(|h| SharedString::from(h.subtitle.clone()))

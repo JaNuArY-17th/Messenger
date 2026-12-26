@@ -86,7 +86,12 @@ struct MessageListView: View {
         }
     }
 
-    private func buildTableRows(messages: [Message]) -> [ChatTableRow] {
+    private func buildTableRows(
+        messages: [Message],
+        isGroup: Bool,
+        headerTitle: String,
+        headerAvatar: String?
+    ) -> [ChatTableRow] {
         guard !messages.isEmpty else { return [] }
         var result: [ChatTableRow] = []
         result.reserveCapacity(messages.count + (store.isOtherTyping ? 2 : 1))
@@ -112,7 +117,14 @@ struct MessageListView: View {
             ))
         }
         if store.isOtherTyping {
-            result.append(.typingIndicator)
+            let resolved = TypingIndicatorDisplay.resolvedSenders(
+                store.typingSenders,
+                messages: messages,
+                isGroup: isGroup,
+                fallbackAvatarURL: headerAvatar,
+                fallbackTitle: headerTitle
+            )
+            result.append(.typingIndicator(senders: resolved))
         }
         result.append(.bottomSpacer)
         return result
@@ -158,7 +170,12 @@ struct MessageListView: View {
         headerTitle: String,
         headerAvatar: String?
     ) -> some View {
-            let tableRows = buildTableRows(messages: messages)
+            let tableRows = buildTableRows(
+                messages: messages,
+                isGroup: group,
+                headerTitle: headerTitle,
+                headerAvatar: headerAvatar
+            )
             let renderConfig = ChatTableRenderConfig(
                 threadID: tid,
                 isGroup: group,
@@ -582,9 +599,12 @@ struct MessageListView: View {
 }
 
 struct TypingIndicatorBubble: View {
-    let avatarURL: String?
-    let title: String
+    let senders: [TypingSender]
+    let isGroup: Bool
+    let isVietnamese: Bool
+    let defaultLabel: String
     let accent: Color
+    var ringColor: Color? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phase = 0
@@ -593,10 +613,40 @@ struct TypingIndicatorBubble: View {
         Color(.sRGB, white: colorScheme == .dark ? 0.30 : 0.91, opacity: 1)
     }
 
+    private var avatarRingColor: Color {
+        ringColor ?? Color(nsColor: .windowBackgroundColor)
+    }
+
     var body: some View {
         let avatarDiameter: CGFloat = 26
+        let visibleSenders = Array(senders.prefix(3))
+        let accessibilityText = TypingIndicatorDisplay.accessibilityLabel(
+            senders: senders,
+            isGroup: isGroup,
+            isVietnamese: isVietnamese,
+            defaultLabel: defaultLabel
+        )
         HStack(alignment: .bottom, spacing: 8) {
-            CachedAvatarView(urlString: avatarURL, title: title, size: avatarDiameter)
+            if visibleSenders.isEmpty {
+                ZStack {
+                    Circle().fill(Color.secondary.opacity(colorScheme == .dark ? 0.32 : 0.20))
+                    Image(systemName: "person.fill")
+                        .font(.system(size: avatarDiameter * 0.48, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(width: avatarDiameter, height: avatarDiameter)
+            } else if visibleSenders.count == 1 {
+                let sender = visibleSenders[0]
+                CachedAvatarView(urlString: sender.avatarURL, title: sender.name, size: avatarDiameter)
+            } else {
+                HStack(spacing: -8) {
+                    ForEach(Array(visibleSenders.enumerated()), id: \.offset) { idx, sender in
+                        CachedAvatarView(urlString: sender.avatarURL, title: sender.name, size: avatarDiameter)
+                            .overlay(Circle().stroke(avatarRingColor, lineWidth: 1.5))
+                            .zIndex(Double(visibleSenders.count - idx))
+                    }
+                }
+            }
             HStack(spacing: 5) {
                 ForEach(0..<3, id: \.self) { idx in
                     Circle()
@@ -613,7 +663,7 @@ struct TypingIndicatorBubble: View {
         }
         .padding(.top, 6)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(title) đang nhập")
+        .accessibilityLabel(accessibilityText)
         .task(id: reduceMotion) {
             guard !reduceMotion else {
                 phase = 1

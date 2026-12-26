@@ -520,6 +520,14 @@ pub struct HistoryLoadResult {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypingStatus {
+    pub is_typing: bool,
+    #[serde(default)]
+    pub senders: Vec<TypingSender>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct TypingAck {
     pub typing: bool,
     pub encrypted: Option<bool>,
@@ -1016,14 +1024,14 @@ impl MessengerApi {
         self.client.send("POST", path, &body).await.map(|State { state }| state)
     }
 
+    /// Who is currently typing in the thread.
+    pub async fn typing_status(&self, thread_id: &str) -> Result<TypingStatus, BackendError> {
+        self.client.get(thread_path(thread_id, "typing")).await
+    }
+
     /// Whether the other person is typing.
     pub async fn is_typing(&self, thread_id: &str) -> Result<bool, BackendError> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Typing {
-            is_typing: bool,
-        }
-        self.client.get(thread_path(thread_id, "typing")).await.map(|Typing { is_typing }| is_typing)
+        self.typing_status(thread_id).await.map(|status| status.is_typing)
     }
 
     pub async fn send_typing(&self, thread_id: &str, typing: bool) -> Result<TypingAck, BackendError> {

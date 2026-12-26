@@ -21,7 +21,7 @@ use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use messenger_core::l10n::{Key, Language, language, tr};
-use messenger_core::model::{Capabilities, ProviderId};
+use messenger_core::model::{Capabilities, ProviderId, TypingSender};
 use messenger_store::media::MediaFetcher;
 use messenger_store::{Session, Settings, Workspace};
 use messenger_ui::{EmojiText, palette};
@@ -57,6 +57,7 @@ pub(crate) struct MessageList {
     list: ListState,
     rows: Vec<Row>,
     typing: bool,
+    typing_senders: Vec<TypingSender>,
     send_revision: u64,
 
     /// Scrolled up far enough that new messages must not move the view.
@@ -135,6 +136,7 @@ impl MessageList {
             list,
             rows: Vec::new(),
             typing: false,
+            typing_senders: Vec::new(),
             send_revision: 0,
             away: false,
             unread: 0,

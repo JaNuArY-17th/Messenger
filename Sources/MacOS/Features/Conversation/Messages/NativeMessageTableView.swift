@@ -1082,13 +1082,16 @@ struct NativeMessageTableView: NSViewRepresentable {
                 ).coordinateSpace(name: "chat_container"))
                 return cell
 
-            case .typingIndicator:
+            case .typingIndicator(let senders):
                 let cell = (tableView.makeView(withIdentifier: Self.typingCellID, owner: self) as? ChatHostingCellView)
                     ?? ChatHostingCellView(identifier: Self.typingCellID)
                 let indicator = TypingIndicatorBubble(
-                    avatarURL: config.headerAvatarURL,
-                    title: config.headerTitle,
-                    accent: config.accentColor
+                    senders: senders,
+                    isGroup: config.isGroup,
+                    isVietnamese: config.isVietnamese,
+                    defaultLabel: actions.l10n.typingIndicator,
+                    accent: config.accentColor,
+                    ringColor: config.themeChatBackground
                 )
                 .padding(.horizontal, 16)
                 cell.configure(with: ChatCellMotionBridge(

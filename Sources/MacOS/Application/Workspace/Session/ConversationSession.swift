@@ -20,6 +20,7 @@ protocol ConversationSession: AnyObject {
     var isViewingSearchSlice: Bool { get }
     var isLoadingReactionDetails: Bool { get set }
     var isOtherTyping: Bool { get set }
+    var typingSenders: [TypingSender] { get set }
     var isThreadParticipantsLoading: Bool { get set }
     var participantActionErrorMessage: String? { get set }
     var participantSearchQuery: String { get set }
@@ -64,6 +65,10 @@ extension ConversationSession {
     func setThreadNickname(_ nickname: String, contactID: String, threadID: String) async throws { throw CocoaError(.featureUnsupported) }
     func setThreadEmoji(_ emoji: String, threadID: String) async throws { throw CocoaError(.featureUnsupported) }
     func setReadVisibility(threadID: String?, messageID: String?, timestamp: Int64) {}
+    var typingSenders: [TypingSender] {
+        get { [] }
+        set {}
+    }
     var isJumpingToMessage: Bool {
         get { false }
         set {}

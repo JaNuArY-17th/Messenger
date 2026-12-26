@@ -335,6 +335,114 @@ pub struct ActiveThreadHeader {
     pub theme: Option<ConversationTheme>,
 }
 
+/// Someone currently typing in a conversation.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypingSender {
+    pub id: UserId,
+    #[serde(default, deserialize_with = "null_default")]
+    pub name: String,
+    #[serde(rename = "avatarURL", default)]
+    pub avatar_url: Option<String>,
+}
+
+/// Fills missing typing sender metadata from cached messages, and avoids showing
+/// a group title/avatar as if it were the person typing.
+pub fn resolve_typing_senders(
+    senders: &[TypingSender],
+    messages: &[Message],
+    is_group: bool,
+    fallback_avatar_url: Option<&str>,
+    fallback_title: &str,
+) -> Vec<TypingSender> {
+    let enriched: Vec<TypingSender> = senders
+        .iter()
+        .map(|sender| {
+            let name = sender.name.trim();
+            let avatar = sender.avatar_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let needs_name = name.is_empty() || name == sender.id;
+            let needs_avatar = avatar.is_none();
+            if needs_name || needs_avatar {
+                if let Some(found) = messages
+                    .iter()
+                    .rev()
+                    .find(|m| !m.is_outgoing && m.sender_id.as_deref() == Some(sender.id.as_str()))
+                {
+                    let resolved_name = if needs_name && !found.sender_name.trim().is_empty() {
+                        found.sender_name.trim().to_owned()
+                    } else if name.is_empty() {
+                        sender.id.clone()
+                    } else {
+                        name.to_owned()
+                    };
+                    let resolved_avatar = if needs_avatar {
+                        found.sender_avatar_url.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+                    } else {
+                        avatar.map(str::to_owned)
+                    };
+                    return TypingSender { id: sender.id.clone(), name: resolved_name, avatar_url: resolved_avatar };
+                }
+            }
+            TypingSender {
+                id: sender.id.clone(),
+                name: if name.is_empty() { sender.id.clone() } else { name.to_owned() },
+                avatar_url: avatar.map(str::to_owned),
+            }
+        })
+        .collect();
+    if !enriched.is_empty() {
+        return enriched;
+    }
+    if is_group {
+        return Vec::new();
+    }
+    vec![TypingSender {
+        id: String::new(),
+        name: fallback_title.to_owned(),
+        avatar_url: fallback_avatar_url.filter(|s| !s.is_empty()).map(str::to_owned),
+    }]
+}
+
+/// Formats the typing subtitle for the header or accessibility label.
+pub fn typing_subtitle(
+    senders: &[TypingSender],
+    is_group: bool,
+    is_vietnamese: bool,
+    default_label: &str,
+) -> String {
+    if !is_group {
+        return default_label.to_owned();
+    }
+    let names: Vec<&str> = senders.iter().map(|s| s.name.trim()).filter(|s| !s.is_empty()).collect();
+    match names.as_slice() {
+        [] => default_label.to_owned(),
+        [one] => {
+            if is_vietnamese {
+                format!("{one} đang nhập…")
+            } else {
+                format!("{one} is typing…")
+            }
+        }
+        [first, second] => {
+            if is_vietnamese {
+                format!("{first}, {second} đang nhập…")
+            } else {
+                format!("{first}, {second} are typing…")
+            }
+        }
+        [first, second, rest @ ..] => {
+            let extra = rest.len();
+            if is_vietnamese {
+                format!("{first}, {second} và {extra} người khác đang nhập…")
+            } else if extra == 1 {
+                format!("{first}, {second} and 1 other are typing…")
+            } else {
+                format!("{first}, {second} and {extra} others are typing…")
+            }
+        }
+    }
+}
+
 /// A group member, or the other person in a direct chat.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

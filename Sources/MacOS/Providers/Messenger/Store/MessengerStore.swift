@@ -28,6 +28,7 @@ public final class MessengerStore {
                 typingPollTask?.cancel()
                 typingPollTask = nil
                 isOtherTyping = false
+                typingSenders = []
                 if let previousThreadID = oldValue,
                    let action = outgoingTyping.forcedStop() {
                     dispatchOutgoingTypingAction(action, threadID: previousThreadID)

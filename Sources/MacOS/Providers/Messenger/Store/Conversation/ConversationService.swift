@@ -13,6 +13,7 @@ final class ConversationService {
     var historyAvailability = "unknown"
     var historyConnectionStatus = "disconnected"
     var isOtherTyping: Bool = false
+    var typingSenders: [TypingSender] = []
     var pendingThreadSwitchID: String?
     var pendingThreadSwitchAt: Date?
     var historyRequest: UUID?

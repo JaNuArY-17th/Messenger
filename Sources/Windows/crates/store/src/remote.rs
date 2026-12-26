@@ -309,6 +309,7 @@ pub(crate) fn close_thread(s: &mut Session, cx: &mut Context<Session>) {
     s.has_more_before = false;
     s.history_needs_retry = false;
     s.is_other_typing = false;
+    s.typing_senders.clear();
     s.participants.clear();
     s.is_loading_participants = false;
     s.participant_results.clear();

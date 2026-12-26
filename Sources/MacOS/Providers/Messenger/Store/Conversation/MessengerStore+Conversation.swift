@@ -16,6 +16,7 @@ extension MessengerStore {
         selectedThreadID = thread.id
         replyingToMessage = nil
         isOtherTyping = false
+        typingSenders = []
         composerFocusTrigger += 1
         if let socketPath = nativeBackendSocketPath {
             activeHeader = ActiveThreadHeader(

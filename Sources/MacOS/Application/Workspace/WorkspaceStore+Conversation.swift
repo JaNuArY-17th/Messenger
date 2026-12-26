@@ -65,6 +65,10 @@ extension WorkspaceStore {
         get { session.isOtherTyping }
         set { session.isOtherTyping = newValue }
     }
+    var typingSenders: [TypingSender] {
+        get { session.typingSenders }
+        set { session.typingSenders = newValue }
+    }
     var isThreadParticipantsLoading: Bool {
         get { session.isThreadParticipantsLoading }
         set { session.isThreadParticipantsLoading = newValue }

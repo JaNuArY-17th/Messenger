@@ -9,8 +9,10 @@ use gpui_kit::component::{
     spinner::Spinner,
     v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use messenger_core::l10n::{Key, tr};
+use messenger_core::l10n::{Key, Language, tr};
+use messenger_core::model::{resolve_typing_senders, typing_subtitle};
 use messenger_store::{ConnectionState, Overlay, ThreadLoadState};
 use messenger_ui::{Avatar, Glyph, glyph, palette};
 
@@ -43,22 +45,56 @@ impl MessageList {
         h_flex().w_full().h(px(36.)).justify_center().child(content).into_any_element()
     }
 
-    pub(super) fn render_footer(&self, context: &RowContext, _cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_footer(&self, context: &RowContext, cx: &mut Context<Self>) -> AnyElement {
         let colors = context.style.colors;
         let typing = self.typing.then(|| {
+            let messages = self.session.read(cx).active_messages();
+            let senders = resolve_typing_senders(
+                &self.typing_senders,
+                messages,
+                context.is_group,
+                context.avatar_url.as_deref(),
+                context.title.as_ref(),
+            );
+            let label = typing_subtitle(
+                &senders,
+                context.is_group,
+                context.language == Language::Vi,
+                tr(Key::TypingIndicator),
+            );
+            let avatars = if senders.is_empty() {
+                div()
+                    .size(px(26.))
+                    .rounded_full()
+                    .bg(colors.text_muted.opacity(0.24))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(glyph(Glyph::UserCircle, px(16.)).text_color(colors.text_muted))
+                    .into_any_element()
+            } else {
+                h_flex()
+                    .items_center()
+                    .children(senders.iter().take(3).enumerate().map(|(index, sender)| {
+                        let avatar = Avatar::new(sender.name.clone(), px(26.))
+                            .url(sender.avatar_url.clone())
+                            .fetcher(context.fetcher.clone());
+                        div()
+                            .rounded_full()
+                            .when(index > 0, |this| this.ml(px(-8.)).border_1().border_color(colors.panel))
+                            .child(avatar)
+                    }))
+                    .into_any_element()
+            };
             h_flex()
                 .id("typing")
                 .role(Role::Status)
-                .aria_label(tr(Key::TypingIndicator))
+                .aria_label(label)
                 .items_end()
                 .gap(px(8.))
                 .px(px(16.))
                 .pt(px(6.))
-                .child(
-                    Avatar::new(context.title.clone(), px(26.))
-                        .url(context.avatar_url.clone())
-                        .fetcher(context.fetcher.clone()),
-                )
+                .child(avatars)
                 .child(
                     h_flex()
                         .gap(px(5.))

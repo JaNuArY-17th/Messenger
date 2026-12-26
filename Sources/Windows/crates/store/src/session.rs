@@ -52,6 +52,7 @@ pub struct Session {
     pub has_more_before: bool,
     pub history_needs_retry: bool,
     pub is_other_typing: bool,
+    pub typing_senders: Vec<TypingSender>,
     pub participants: Vec<ThreadParticipant>,
     pub is_loading_participants: bool,
     pub participant_results: Vec<RemoteSearchResult>,

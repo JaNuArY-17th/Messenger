@@ -32,6 +32,7 @@ impl MessageList {
         let new = rows::rows(messages, &state.grouping);
         let fresh = self.rows.last().map_or(0, |last| rows::incoming_after(messages, &last.id));
         let typing = state.is_other_typing;
+        let typing_senders = if typing { state.typing_senders.clone() } else { Vec::new() };
         let sent = state.send_revision != self.send_revision;
         self.send_revision = state.send_revision;
 
@@ -41,13 +42,15 @@ impl MessageList {
         } else {
             self.splice(new, fresh, window, cx);
         }
-        if typing != self.typing {
+        if typing != self.typing || typing_senders != self.typing_senders {
+            let turned_on = typing && !self.typing;
             self.typing = typing;
+            self.typing_senders = typing_senders;
             let footer = self.rows.len() + 1;
             if footer < self.list.item_count() {
                 self.list.remeasure_items(footer..footer + 1);
             }
-            if typing && !self.away {
+            if turned_on && !self.away {
                 self.follow_end(cx);
             }
         }

@@ -47,6 +47,7 @@ struct BackendReaction: Decodable, Sendable {
 
 struct BackendTypingStatus: Decodable, Sendable {
     let isTyping: Bool
+    let senders: [TypingSender]?
 }
 
 struct BackendTypingAck: Decodable, Sendable {

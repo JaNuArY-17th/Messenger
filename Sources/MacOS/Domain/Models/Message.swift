@@ -77,6 +77,95 @@ public struct MessageReaction: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+public struct TypingSender: Identifiable, Codable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let avatarURL: String?
+
+    public init(id: String, name: String, avatarURL: String? = nil) {
+        self.id = id
+        self.name = name
+        self.avatarURL = avatarURL
+    }
+}
+
+public enum TypingIndicatorDisplay {
+    public static func resolvedSenders(
+        _ senders: [TypingSender],
+        messages: [Message],
+        isGroup: Bool,
+        fallbackAvatarURL: String?,
+        fallbackTitle: String
+    ) -> [TypingSender] {
+        let enriched = senders.map { sender -> TypingSender in
+            let trimmedName = sender.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedAvatar = sender.avatarURL?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let needsName = trimmedName.isEmpty || trimmedName == sender.id
+            let needsAvatar = (trimmedAvatar ?? "").isEmpty
+            guard needsName || needsAvatar,
+                  let match = messages.last(where: { !$0.isOutgoing && $0.senderID == sender.id }) else {
+                return TypingSender(
+                    id: sender.id,
+                    name: trimmedName.isEmpty ? sender.id : trimmedName,
+                    avatarURL: (trimmedAvatar?.isEmpty == false) ? trimmedAvatar : nil
+                )
+            }
+            let resolvedName = needsName && !match.senderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? match.senderName
+                : (trimmedName.isEmpty ? sender.id : trimmedName)
+            let resolvedAvatar = needsAvatar ? match.senderAvatarURL : trimmedAvatar
+            return TypingSender(
+                id: sender.id,
+                name: resolvedName,
+                avatarURL: (resolvedAvatar?.isEmpty == false) ? resolvedAvatar : nil
+            )
+        }
+        if !enriched.isEmpty {
+            return enriched
+        }
+        if isGroup {
+            return []
+        }
+        return [TypingSender(id: "", name: fallbackTitle, avatarURL: fallbackAvatarURL)]
+    }
+
+    public static func headerSubtitle(
+        senders: [TypingSender],
+        isGroup: Bool,
+        isVietnamese: Bool,
+        defaultLabel: String
+    ) -> String {
+        guard isGroup else { return defaultLabel }
+        let names = senders
+            .map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !names.isEmpty else { return defaultLabel }
+        switch names.count {
+        case 1:
+            return isVietnamese ? "\(names[0]) đang nhập…" : "\(names[0]) is typing…"
+        case 2:
+            return isVietnamese ? "\(names[0]), \(names[1]) đang nhập…" : "\(names[0]), \(names[1]) are typing…"
+        default:
+            let extra = names.count - 2
+            if isVietnamese {
+                return "\(names[0]), \(names[1]) và \(extra) người khác đang nhập…"
+            }
+            return extra == 1
+                ? "\(names[0]), \(names[1]) and 1 other are typing…"
+                : "\(names[0]), \(names[1]) and \(extra) others are typing…"
+        }
+    }
+
+    public static func accessibilityLabel(
+        senders: [TypingSender],
+        isGroup: Bool,
+        isVietnamese: Bool,
+        defaultLabel: String
+    ) -> String {
+        headerSubtitle(senders: senders, isGroup: isGroup, isVietnamese: isVietnamese, defaultLabel: defaultLabel)
+    }
+}
+
 public struct MessageReadReceipt: Identifiable, Codable, Hashable, Sendable {
     public var id: String { userID }
     public let userID: String

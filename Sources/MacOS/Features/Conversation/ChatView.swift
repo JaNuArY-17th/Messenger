@@ -233,9 +233,23 @@ struct ChatView: View {
                     .lineLimit(1)
 
                 if store.isOtherTyping {
-                    Text(store.l10n.typingIndicator)
+                    let isGroup = matchedHeader?.isGroup ?? store.activeThreadIsGroup
+                    let resolvedTypers = TypingIndicatorDisplay.resolvedSenders(
+                        store.typingSenders,
+                        messages: store.renderedMessages,
+                        isGroup: isGroup,
+                        fallbackAvatarURL: avatar,
+                        fallbackTitle: title
+                    )
+                    Text(TypingIndicatorDisplay.headerSubtitle(
+                        senders: resolvedTypers,
+                        isGroup: isGroup,
+                        isVietnamese: store.l10n.isVietnamese,
+                        defaultLabel: store.l10n.typingIndicator
+                    ))
                         .font(.googleSans(size: 11, weight: .semibold))
                         .foregroundStyle(accent)
+                        .lineLimit(1)
                 } else if let subtitle = matchedHeader?.subtitle,
                           !subtitle.isEmpty,
                           subtitle != "End-to-end encrypted" {

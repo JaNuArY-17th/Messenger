@@ -51,6 +51,7 @@ impl Session {
             has_more_before: false,
             history_needs_retry: false,
             is_other_typing: false,
+            typing_senders: Vec::new(),
             participants: Vec::new(),
             is_loading_participants: false,
             participant_results: Vec::new(),

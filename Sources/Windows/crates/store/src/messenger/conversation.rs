@@ -94,6 +94,7 @@ pub(super) fn close(s: &mut Session, cx: &mut Context<Session>) {
     s.is_loading_older = false;
     s.history_needs_retry = false;
     s.is_other_typing = false;
+    s.typing_senders.clear();
     s.participants.clear();
     s.is_loading_participants = false;
     s.participant_results.clear();
@@ -382,10 +383,11 @@ fn readable_message(s: &Session) -> Option<(ThreadId, MessageId)> {
 
 pub(super) async fn refresh_typing(job: &Job, thread_id: &str, cx: &mut AsyncApp) -> Result<(), BackendError> {
     let id = thread_id.to_owned();
-    let is_typing = job.call(cx, move |api| async move { api.is_typing(&id).await }).await?;
+    let status = job.call(cx, move |api| async move { api.typing_status(&id).await }).await?;
     job.apply_in(thread_id, cx, |s, cx| {
-        s.is_other_typing = is_typing;
-        if !is_typing {
+        s.is_other_typing = status.is_typing;
+        s.typing_senders = if status.is_typing { status.senders } else { Vec::new() };
+        if !status.is_typing {
             live_mut(s).typing_poll = None;
         } else if live(s).typing_poll.is_none() {
             poll_typing(s, thread_id.to_owned(), cx);
@@ -400,10 +402,19 @@ fn poll_typing(s: &mut Session, thread_id: ThreadId, cx: &mut Context<Session>) 
         loop {
             sleep(cx, TYPING_POLL).await;
             let id = thread_id.clone();
-            let result = job.call(cx, move |api| async move { api.is_typing(&id).await }).await;
+            let result = job.call(cx, move |api| async move { api.typing_status(&id).await }).await;
             let go_on = job.apply_in(&thread_id, cx, |s, _| {
                 // An unanswered question must not leave the indicator on.
-                s.is_other_typing = result.unwrap_or(false);
+                match result {
+                    Ok(status) => {
+                        s.is_other_typing = status.is_typing;
+                        s.typing_senders = if status.is_typing { status.senders } else { Vec::new() };
+                    }
+                    Err(_) => {
+                        s.is_other_typing = false;
+                        s.typing_senders.clear();
+                    }
+                }
                 if !s.is_other_typing {
                     live_mut(s).typing_poll = None;
                 }

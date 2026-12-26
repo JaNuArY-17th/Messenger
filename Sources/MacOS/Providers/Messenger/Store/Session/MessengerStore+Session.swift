@@ -210,6 +210,7 @@ extension MessengerStore {
         let status = try await BackendAPIClient(socketPath: socketPath).typingIndicator(threadID: threadID)
         guard !Task.isCancelled, selectedThreadID == threadID, nativeBackendSocketPath == socketPath else { return }
         isOtherTyping = status.isTyping
+        typingSenders = status.isTyping ? (status.senders ?? []) : []
         if status.isTyping {
             startNativeTypingPoll(threadID: threadID, socketPath: socketPath)
         } else {
@@ -452,6 +453,7 @@ extension MessengerStore {
         isLoadingReactionDetails = false
         threadLoadState = .idle
         isOtherTyping = false
+        typingSenders = []
         outgoingTyping.reset()
         isLoadingThreads = false
         isSearchingRemote = false

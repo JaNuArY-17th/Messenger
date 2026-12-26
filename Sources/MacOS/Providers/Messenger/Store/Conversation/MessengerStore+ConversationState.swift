@@ -46,6 +46,11 @@ extension MessengerStore {
         set { conversationService.isOtherTyping = newValue }
         _modify { yield &conversationService.isOtherTyping }
     }
+    public var typingSenders: [TypingSender] {
+        get { conversationService.typingSenders }
+        set { conversationService.typingSenders = newValue }
+        _modify { yield &conversationService.typingSenders }
+    }
     var pendingThreadSwitchID: String? {
         get { conversationService.pendingThreadSwitchID }
         set { conversationService.pendingThreadSwitchID = newValue }

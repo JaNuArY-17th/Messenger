@@ -13,7 +13,7 @@ enum ChatHistoryHeaderState: Equatable {
 enum ChatTableRow: Equatable {
     case historyHeader(ChatHistoryHeaderState)
     case message(id: String, message: Message, grouping: MessageGroupInfo, isFirstMessage: Bool, isHighlighted: Bool)
-    case typingIndicator
+    case typingIndicator(senders: [TypingSender])
     case bottomSpacer
 
     var stableID: String {
