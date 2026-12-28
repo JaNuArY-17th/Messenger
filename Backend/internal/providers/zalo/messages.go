@@ -223,6 +223,8 @@ func mapMessage(m model.Message, group bool, account string) (string, message, b
 		snippet := d.Quote.Msg
 		if strings.TrimSpace(snippet) == "" {
 			snippet = quotedAttachmentLabel(d.Quote.Attach)
+		} else if _, ok := parseStrictStickerJSON(snippet); ok {
+			snippet = "[Sticker]"
 		}
 		out.ReplyTo = &reply{SenderName: name, Snippet: snippet, TargetID: target}
 	}
@@ -307,7 +309,7 @@ func (s *state) saveMessage(account string, m model.Message, group bool, histori
 		if recalled {
 			return false, nil
 		}
-		if data, ok := messageData(m); ok && !v.Outgoing {
+		if data, ok := messageData(m); ok {
 			raw, e := json.Marshal(data.Content)
 			if e == nil {
 				var str string

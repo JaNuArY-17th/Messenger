@@ -304,6 +304,9 @@ func quotedAttachmentLabel(attach string) string {
 	if json.Unmarshal([]byte(trimmed), &m) != nil {
 		return "[Attachment]"
 	}
+	if hasStrictStickerFields(m) {
+		return "[Sticker]"
+	}
 	href := richString(m["href"])
 	title := richString(m["title"])
 	if isZaloVoiceHost(href) {

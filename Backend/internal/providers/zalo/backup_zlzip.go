@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 
+	"messenger-native/backend/internal/domain"
 	"messenger-native/backend/internal/infrastructure/httpapi"
 )
 
@@ -440,10 +441,12 @@ func (s *state) importZlZipBackupContext(ctx context.Context, archivePath, keySt
 						}
 						if title, cards, ok := parseZaloRich(body); ok {
 							body = title
-							if len(cards) > 0 && cards[0].Kind == "image" && title == "" {
-								body = "[Photo]"
-							} else if len(cards) > 0 && cards[0].Title != "" {
+							if len(cards) > 0 && cards[0].Title != "" {
 								body = cards[0].Title
+							} else if len(cards) > 0 && title == "" {
+								if label := domain.MediaPreviewLabel(cards[0].Kind, cards[0].Title); label != "" {
+									body = label
+								}
 							}
 						}
 					}

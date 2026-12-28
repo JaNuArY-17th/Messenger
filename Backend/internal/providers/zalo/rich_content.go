@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/amrakk/zcago/model"
+	"messenger-native/backend/internal/domain"
 )
 
 func richTrustedMediaURL(raw string) string {
@@ -183,11 +184,9 @@ func parseZaloRich(raw string) (string, []attachment, bool) {
 		params := richObject(obj["params"])
 
 		// Some imported histories store sticker payloads without a message type.
-		// Require the category and type fields to avoid treating arbitrary IDs as stickers.
-		if obj["catId"] != nil && obj["type"] != nil {
-			if info, ok := parseStickerMap(obj); ok {
-				return "", []attachment{stickerAttachment("zalo-sticker-0", info)}, true
-			}
+		// Require explicit sticker fields to avoid treating arbitrary IDs as stickers.
+		if info, ok := parseStrictStickerMap(obj); ok {
+			return "", []attachment{stickerAttachment("zalo-sticker-0", info)}, true
 		}
 
 		// 0a) Zalo contact card: action == "recommened.user" (note Zalo's typo).
@@ -542,6 +541,10 @@ func repairRichMessage(tx *sql.Tx, account, thread, id, raw string) (bool, error
 		return false, err
 	}
 
+	if len(cards) == 1 && cards[0].Kind == "sticker" && cards[0].ID == "zalo-sticker-0" {
+		cards[0].ID = id
+	}
+
 	displayBody := title
 	snippet := title
 	if len(cards) > 0 {
@@ -550,13 +553,15 @@ func repairRichMessage(tx *sql.Tx, account, thread, id, raw string) (bool, error
 				snippet = "[Photo]"
 			}
 		} else {
-			if displayBody == "" {
-				displayBody = ""
-			} else if cards[0].Title != "" {
+			if displayBody != "" && cards[0].Title != "" {
 				displayBody = cards[0].Title
 			}
 			if cards[0].Title != "" {
 				snippet = cards[0].Title
+			} else if snippet == "" {
+				if label := domain.MediaPreviewLabel(cards[0].Kind, cards[0].Title); label != "" {
+					snippet = label
+				}
 			}
 		}
 	}
@@ -606,7 +611,10 @@ func migrateZaloRichHistory(db *sql.DB) error {
 	if err := runRichMigration(db, "rich-v5", true); err != nil {
 		return err
 	}
-	return runRichMigration(db, "rich-v6", true)
+	if err := runRichMigration(db, "rich-v6", true); err != nil {
+		return err
+	}
+	return runRichMigration(db, "rich-v7", true)
 }
 
 func runRichMigration(db *sql.DB, name string, includeOutgoing bool) error {
@@ -623,7 +631,7 @@ func runRichMigration(db *sql.DB, name string, includeOutgoing bool) error {
 	if includeOutgoing {
 		outFilter = ""
 	}
-	rows, err := db.Query(`SELECT m.account,m.thread,m.id,m.body,coalesce(z.data,''),coalesce(s.raw,'') FROM zalo_messages m LEFT JOIN zalo_message_meta z ON z.account=m.account AND z.thread=m.thread AND z.message=m.id LEFT JOIN zalo_rich_source s ON s.account=m.account AND s.thread=m.thread AND s.id=m.id WHERE m.recalled=0 ` + outFilter + ` AND (substr(ltrim(m.body),1,1) IN ('[','{') OR z.data LIKE '%bundle_data%' OR z.data LIKE '%customMsg%' OR z.data LIKE '%recommended.link%' OR z.data LIKE '%recommened.%' OR z.data LIKE '%msginfo.actionlist%' OR z.data LIKE '%l.a.header%' OR z.data LIKE '%l.a.child%' OR z.data LIKE '%oriUrl%' OR z.data LIKE '%fileSize%' OR s.raw<>'')`)
+	rows, err := db.Query(`SELECT m.account,m.thread,m.id,m.body,coalesce(z.data,''),coalesce(s.raw,'') FROM zalo_messages m LEFT JOIN zalo_message_meta z ON z.account=m.account AND z.thread=m.thread AND z.message=m.id LEFT JOIN zalo_rich_source s ON s.account=m.account AND s.thread=m.thread AND s.id=m.id WHERE m.recalled=0 ` + outFilter + ` AND (substr(ltrim(m.body),1,1) IN ('[','{') OR z.data LIKE '%bundle_data%' OR z.data LIKE '%customMsg%' OR z.data LIKE '%recommended.link%' OR z.data LIKE '%recommened.%' OR z.data LIKE '%msginfo.actionlist%' OR z.data LIKE '%l.a.header%' OR z.data LIKE '%l.a.child%' OR z.data LIKE '%oriUrl%' OR z.data LIKE '%fileSize%' OR z.data LIKE '%catId%' OR z.data LIKE '%cateId%' OR z.data LIKE '%stickerId%' OR s.raw<>'')`)
 	if err != nil {
 		return err
 	}
@@ -693,13 +701,22 @@ func runRichMigration(db *sql.DB, name string, includeOutgoing bool) error {
 						next := latestBody
 						if title, cards, ok := parseZaloRich(next); ok {
 							next = title
-							if next == "" && len(cards) > 0 && cards[0].Kind == "image" {
-								next = "[Photo]"
+							if next == "" && len(cards) > 0 {
+								if cards[0].Title != "" {
+									next = cards[0].Title
+								} else if label := domain.MediaPreviewLabel(cards[0].Kind, cards[0].Title); label != "" {
+									next = label
+								}
 							} else if len(cards) > 0 && cards[0].Title != "" {
 								next = cards[0].Title
 							}
-						} else if next == "" && strings.Contains(latestMedia, `"kind":"image"`) {
-							next = "[Photo]"
+						} else if next == "" && latestMedia != "" {
+							var atts []attachment
+							if json.Unmarshal([]byte(latestMedia), &atts) == nil && len(atts) > 0 {
+								if label := domain.MediaPreviewLabel(atts[0].Kind, atts[0].Title); label != "" {
+									next = label
+								}
+							}
 						}
 						if next != "" && !strings.HasPrefix(strings.TrimSpace(next), "{") && !strings.HasPrefix(strings.TrimSpace(next), "[") {
 							_, _ = tx.Exec("UPDATE zalo_threads SET snippet=? WHERE account=? AND id=? AND snippet=?", next, r.account, r.id, r.snippet)

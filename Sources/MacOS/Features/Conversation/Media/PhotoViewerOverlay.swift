@@ -16,6 +16,7 @@ private struct MediaPreviewItem: Identifiable, Hashable {
 
 struct PhotoViewerOverlay: View {
     @Bindable var store: WorkspaceStore
+    @Environment(\.conversationInteractionEnabled) private var interactionEnabled
     @FocusState private var isFocused: Bool
     @State private var image: NSImage?
     @State private var isLoading = false
@@ -167,7 +168,7 @@ struct PhotoViewerOverlay: View {
                             controlIcon("xmark", label: "Close viewer")
                         }
                         .buttonStyle(.plain)
-                        .keyboardShortcut(.cancelAction)
+                        .keyboardShortcut(interactionEnabled ? .cancelAction : nil)
                     }
 
                     Spacer()
@@ -183,18 +184,27 @@ struct PhotoViewerOverlay: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .focusable()
+            .focusable(interactionEnabled)
+            .focusEffectDisabled()
             .focused($isFocused)
             .onKeyPress(.leftArrow) {
+                guard interactionEnabled else { return .ignored }
                 moveSelection(by: -1)
                 return .handled
             }
             .onKeyPress(.rightArrow) {
+                guard interactionEnabled else { return .ignored }
                 moveSelection(by: 1)
                 return .handled
             }
-            .onExitCommand(perform: close)
-            .onAppear { isFocused = true }
+            .onExitCommand {
+                guard interactionEnabled else { return }
+                close()
+            }
+            .onAppear { isFocused = interactionEnabled }
+            .onChange(of: interactionEnabled) { _, enabled in
+                isFocused = enabled
+            }
             .onChange(of: store.selectedThreadID) { _, _ in
                 close()
             }

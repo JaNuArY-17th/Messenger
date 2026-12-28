@@ -38,7 +38,16 @@ func (s *state) inbox(w http.ResponseWriter, r *http.Request) {
 				attKind, attName = atts[0].Kind, atts[0].Title
 			}
 		}
-		if preview, kind, name := domain.InferMessagePreview(t.Snippet, attKind, attName); preview != "" {
+		snippetInput := t.Snippet
+		if strings.HasPrefix(strings.TrimSpace(snippetInput), "{") {
+			if title, cards, ok := parseZaloRich(snippetInput); ok && len(cards) > 0 {
+				snippetInput = title
+				if attKind == "" {
+					attKind, attName = cards[0].Kind, cards[0].Title
+				}
+			}
+		}
+		if preview, kind, name := domain.InferMessagePreview(snippetInput, attKind, attName); preview != "" {
 			t.Snippet = preview
 			t.LastMessageKind = kind
 			t.LastAttachmentName = name
@@ -182,7 +191,7 @@ func (s *state) messages(w http.ResponseWriter, r *http.Request) {
 						pendingStickers = append(pendingStickers, pendingStickerLookup{
 							msgIndex: len(out),
 							info:     info,
-							clearRaw: v.Body == "[Sticker]" || v.Body == "[Nhãn dán]" || mobileStickerCodeRe.MatchString(strings.TrimSpace(v.Body)) || strings.HasPrefix(v.Body, "{"),
+							clearRaw: v.Body == "[Sticker]" || v.Body == "[Nhãn dán]" || mobileStickerCodeRe.MatchString(strings.TrimSpace(v.Body)) || strings.HasPrefix(strings.TrimSpace(v.Body), "{"),
 						})
 					} else if info, ok := parseZaloSticker(v.Body, nil, ""); ok {
 						pendingStickers = append(pendingStickers, pendingStickerLookup{
@@ -191,6 +200,24 @@ func (s *state) messages(w http.ResponseWriter, r *http.Request) {
 							clearRaw: true,
 						})
 					}
+				} else if info, ok := parseStrictStickerJSON(v.Body); ok {
+					pendingStickers = append(pendingStickers, pendingStickerLookup{
+						msgIndex: len(out),
+						info:     info,
+						clearRaw: true,
+					})
+				} else if info, ok := parseStrictStickerJSON(rawContent); ok {
+					pendingStickers = append(pendingStickers, pendingStickerLookup{
+						msgIndex: len(out),
+						info:     info,
+						clearRaw: v.Body == "[Sticker]" || v.Body == "[Nhãn dán]" || strings.HasPrefix(strings.TrimSpace(v.Body), "{"),
+					})
+				} else if info, ok := parseStrictStickerMap(tmsg.Content.Other); ok {
+					pendingStickers = append(pendingStickers, pendingStickerLookup{
+						msgIndex: len(out),
+						info:     info,
+						clearRaw: v.Body == "[Sticker]" || v.Body == "[Nhãn dán]" || strings.HasPrefix(strings.TrimSpace(v.Body), "{"),
+					})
 				}
 			}
 			if !v.Recalled && len(v.Attachments) == 0 && typ == model.ThreadTypeGroup && (v.MsgType == "" || v.MsgType == "webchat" || v.MsgType == "chat.system") {

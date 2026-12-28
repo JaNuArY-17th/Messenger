@@ -196,6 +196,35 @@ func parseStickerMap(m map[string]any) (stickerInfo, bool) {
 	}, true
 }
 
+func hasStrictStickerFields(m map[string]any) bool {
+	if len(m) == 0 {
+		return false
+	}
+	hasCat := m["catId"] != nil || m["cateId"] != nil || m["cateID"] != nil
+	hasTypeOrChild := m["type"] != nil || m["childNumber"] != nil
+	hasExplicitID := m["stickerId"] != nil || m["stickerID"] != nil
+	return (hasCat && hasTypeOrChild) || hasExplicitID
+}
+
+func parseStrictStickerMap(m map[string]any) (stickerInfo, bool) {
+	if !hasStrictStickerFields(m) {
+		return stickerInfo{}, false
+	}
+	return parseStickerMap(m)
+}
+
+func parseStrictStickerJSON(raw string) (stickerInfo, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "{") || len(trimmed) > 1<<20 {
+		return stickerInfo{}, false
+	}
+	var m map[string]any
+	if json.Unmarshal([]byte(trimmed), &m) != nil {
+		return stickerInfo{}, false
+	}
+	return parseStrictStickerMap(m)
+}
+
 func parseZaloSticker(rawBody string, other map[string]any, attParams string) (stickerInfo, bool) {
 	if info, ok := parseStickerMap(other); ok {
 		return info, true

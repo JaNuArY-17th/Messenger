@@ -14,6 +14,7 @@ use messenger_core::custom_stickers::CustomStickerStore;
 
 enum Row {
     Header(&'static str),
+    CustomHeader,
     Note(&'static str),
     CreateCustom,
     Pack(StickerPack),
@@ -23,7 +24,7 @@ enum Row {
 impl Row {
     fn height(&self) -> Pixels {
         match self {
-            Self::Header(_) | Self::Note(_) => px(26.),
+            Self::Header(_) | Self::CustomHeader | Self::Note(_) => px(26.),
             Self::CreateCustom => px(40.),
             Self::Pack(_) => px(48.),
             Self::Tiles(_) => TILE + GAP,
@@ -37,6 +38,7 @@ pub(crate) struct StickerPicker {
     search: Entity<InputState>,
     query: Query,
     pack: Option<StickerPack>,
+    showing_all_custom: bool,
     studio: Option<Entity<CustomStickerStudio>>,
     hovered: Option<SharedString>,
     scroll: VirtualListScrollHandle,
@@ -71,6 +73,7 @@ impl StickerPicker {
             search,
             query: Query::Blank,
             pack: None,
+            showing_all_custom: false,
             studio: None,
             hovered: None,
             scroll: VirtualListScrollHandle::new(),
@@ -114,6 +117,31 @@ impl StickerPicker {
     fn rows(&self, cx: &App) -> Vec<Row> {
         let session = self.session.read(cx);
         let mut rows = Vec::new();
+        if self.showing_all_custom {
+            rows.push(Row::CreateCustom);
+            let search_term = match &self.query {
+                Query::Search(term) => Some(term.to_lowercase()),
+                _ => None,
+            };
+            let custom_tiles: Vec<Tile> = CustomStickerStore::default_location()
+                .load_all()
+                .into_iter()
+                .filter(|sticker| {
+                    let Some(term) = &search_term else { return true };
+                    sticker.name.to_lowercase().contains(term)
+                        || sticker.tags.iter().any(|tag| tag.to_lowercase().contains(term))
+                })
+                .map(|sticker| Tile {
+                    id: format!("custom/{}", sticker.id).into(),
+                    url: SharedString::default(),
+                    label: sticker.name.clone().into(),
+                    fit: Fit::Contain,
+                    pick: MediaPick::CustomSticker(sticker),
+                })
+                .collect();
+            rows.extend(tile_rows(custom_tiles).into_iter().map(Row::Tiles));
+            return rows;
+        }
         if self.query != Query::Blank || self.pack.is_some() {
             if session.media_partial {
                 rows.push(Row::Note(tr(Key::StickerSearchPartial)));
@@ -132,11 +160,12 @@ impl StickerPicker {
             rows.extend(tile_rows(tiles.collect()).into_iter().map(Row::Tiles));
             return rows;
         }
-        rows.push(Row::Header("Nhãn dán của tôi"));
+        rows.push(Row::CustomHeader);
         rows.push(Row::CreateCustom);
         let custom_tiles: Vec<Tile> = CustomStickerStore::default_location()
             .load_all()
             .into_iter()
+            .take(3)
             .map(|sticker| Tile {
                 id: format!("custom/{}", sticker.id).into(),
                 url: SharedString::default(),
@@ -201,6 +230,24 @@ impl StickerPicker {
             Row::Header(text) => {
                 note(*text, false, cx).h(row.height()).font_weight(FontWeight::SEMIBOLD).into_any_element()
             }
+            Row::CustomHeader => div()
+                .w_full()
+                .h(row.height())
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(note("Nhãn dán của tôi", false, cx).font_weight(FontWeight::SEMIBOLD))
+                .child(
+                    Button::new("custom-stickers-see-all")
+                        .ghost()
+                        .label("Xem thêm ›")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.showing_all_custom = true;
+                            this.scroll = VirtualListScrollHandle::new();
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
             Row::Note(text) => note(*text, false, cx).h(row.height()).into_any_element(),
             Row::CreateCustom => Button::new("open-custom-sticker-studio")
                 .ghost()
@@ -291,15 +338,28 @@ impl Render for StickerPicker {
         if let Some(studio) = &self.studio {
             return studio.clone().into_any_element();
         }
-        let heading = match &self.pack {
-            Some(pack) if self.query == Query::Blank => Button::new("sticker-back")
+        let heading = if self.showing_all_custom {
+            Button::new("custom-stickers-back")
                 .ghost()
                 .icon(IconName::ChevronLeft)
-                .label(pack.name.clone())
-                .tooltip(tr(Key::StickerPacksTitle))
-                .on_click(cx.listener(|this, _, _, cx| this.show_pack(None, cx)))
-                .into_any_element(),
-            _ => title(tr(Key::StickersPickerTitle)),
+                .label("Nhãn dán của tôi")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.showing_all_custom = false;
+                    this.scroll = VirtualListScrollHandle::new();
+                    cx.notify();
+                }))
+                .into_any_element()
+        } else {
+            match &self.pack {
+                Some(pack) if self.query == Query::Blank => Button::new("sticker-back")
+                    .ghost()
+                    .icon(IconName::ChevronLeft)
+                    .label(pack.name.clone())
+                    .tooltip(tr(Key::StickerPacksTitle))
+                    .on_click(cx.listener(|this, _, _, cx| this.show_pack(None, cx)))
+                    .into_any_element(),
+                _ => title(tr(Key::StickersPickerTitle)),
+            }
         };
         let search = search_field("sticker-search", &self.search, cx).into_any_element();
         let content = self.content(cx);

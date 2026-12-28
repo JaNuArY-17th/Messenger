@@ -3,9 +3,13 @@ package zalo
 import (
 	"context"
 	"encoding/json"
-	"github.com/amrakk/zcago/model"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/amrakk/zcago/model"
+	"messenger-native/backend/internal/infrastructure/httpapi"
 )
 
 func TestZaloRichContent(t *testing.T) {
@@ -244,5 +248,209 @@ func TestImportedVideoAndStickerPayloads(t *testing.T) {
 		if !ok || title != "" || len(cards) != 1 || cards[0].Kind != tc.kind || cards[0].URL == "" {
 			t.Fatalf("unexpected %s result: %q %+v %v", tc.kind, title, cards, ok)
 		}
+	}
+}
+
+func TestStickerRichV7MigrationAndSnippetRepair(t *testing.T) {
+	s := testState(t)
+	// Simulate an existing DB that already ran rich-v6 before sticker parsing was added.
+	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS zalo_migrations(name TEXT PRIMARY KEY);
+		INSERT INTO zalo_migrations(name) VALUES('rich-v1'),('rich-v2'),('rich-v3'),('rich-v4'),('rich-v5'),('rich-v6')`); err != nil {
+		t.Fatal(err)
+	}
+	rawSticker := `{"type":"7","catId":11786,"id":43520,"childNumber":-1}`
+	userJSON := `{"id":123,"name":"not a sticker"}`
+	for _, row := range []struct {
+		id       string
+		body     string
+		ts       int64
+		outgoing bool
+	}{
+		{"s-in", rawSticker, 1000, false},
+		{"s-out", rawSticker, 2000, true},
+		{"u-json", userJSON, 1500, false},
+	} {
+		if _, err := s.db.Exec("INSERT INTO zalo_messages(account,thread,id,sender,name,body,ts,outgoing,recalled) VALUES('acc','u-1',?,'9','Peer',?,?,?,0)", row.id, row.body, row.ts, row.outgoing); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec("INSERT INTO zalo_threads(account,id,title,snippet,updated,is_group) VALUES('acc','u-1','Peer',?,2000,0)", rawSticker); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := migrateZaloRichHistory(s.db); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []string{"s-in", "s-out"} {
+		var body, media string
+		if err := s.db.QueryRow("SELECT body FROM zalo_messages WHERE account='acc' AND thread='u-1' AND id=?", id).Scan(&body); err != nil {
+			t.Fatal(err)
+		}
+		if body != "" {
+			t.Fatalf("expected %s body to be cleared, got %q", id, body)
+		}
+		if err := s.db.QueryRow("SELECT attachments FROM zalo_message_media WHERE account='acc' AND thread='u-1' AND message=?", id).Scan(&media); err != nil {
+			t.Fatalf("expected %s media row: %v", id, err)
+		}
+		var atts []attachment
+		if err := json.Unmarshal([]byte(media), &atts); err != nil || len(atts) != 1 || atts[0].Kind != "sticker" || !strings.Contains(atts[0].URL, "eid=43520") {
+			t.Fatalf("unexpected %s attachment: %s", id, media)
+		}
+	}
+
+	var keptBody string
+	if err := s.db.QueryRow("SELECT body FROM zalo_messages WHERE account='acc' AND thread='u-1' AND id='u-json'").Scan(&keptBody); err != nil {
+		t.Fatal(err)
+	}
+	if keptBody != userJSON {
+		t.Fatalf("ordinary user JSON must remain untouched, got %q", keptBody)
+	}
+
+	var snippet string
+	if err := s.db.QueryRow("SELECT snippet FROM zalo_threads WHERE account='acc' AND id='u-1'").Scan(&snippet); err != nil {
+		t.Fatal(err)
+	}
+	if snippet != "[Sticker]" {
+		t.Fatalf("expected repaired thread snippet '[Sticker]', got %q", snippet)
+	}
+}
+
+func TestReadTimeStickerJSONHydrationAndInboxPreview(t *testing.T) {
+	s := testState(t)
+	rawSticker := `{"type":"7","catId":11786,"id":43520,"childNumber":-1}`
+	userJSON := `{"id":123,"name":"plain"}`
+	if _, err := s.db.Exec(`INSERT INTO zalo_messages(account,thread,id,sender,name,body,ts,outgoing,recalled) VALUES
+		('42','u-99','m1','99','Alice',?,1700000000000,0,0),
+		('42','u-99','m2','99','Alice',?,1700000001000,0,0)`, rawSticker, userJSON); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO zalo_threads(account,id,title,snippet,updated,is_group) VALUES('42','u-99','Alice',?,1700000000000,0)`, rawSticker); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	s.routes(mux)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/zalo/messages/u-99", nil)
+	req = req.WithContext(context.WithValue(req.Context(), httpapi.AccountIDKey{}, "42"))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("messages status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Messages []message `json:"messages"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Messages) != 2 {
+		t.Fatalf("expected 2 messages, got %d", len(resp.Messages))
+	}
+	byID := map[string]message{}
+	for _, m := range resp.Messages {
+		byID[m.ID] = m
+	}
+	if byID["m1"].Body != "" || len(byID["m1"].Attachments) != 1 || byID["m1"].Attachments[0].Kind != "sticker" || !strings.Contains(byID["m1"].Attachments[0].URL, "eid=43520") {
+		t.Fatalf("expected m1 to hydrate as sticker, got %+v", byID["m1"])
+	}
+	if byID["m2"].Body != userJSON || len(byID["m2"].Attachments) != 0 {
+		t.Fatalf("expected m2 user JSON to stay text, got %+v", byID["m2"])
+	}
+
+	inboxReq := httptest.NewRequest(http.MethodGet, "/v1/zalo/inbox", nil)
+	inboxReq = inboxReq.WithContext(context.WithValue(inboxReq.Context(), httpapi.AccountIDKey{}, "42"))
+	inboxRec := httptest.NewRecorder()
+	mux.ServeHTTP(inboxRec, inboxReq)
+	if inboxRec.Code != http.StatusOK {
+		t.Fatalf("inbox status = %d: %s", inboxRec.Code, inboxRec.Body.String())
+	}
+	var threads []thread
+	if err := json.Unmarshal(inboxRec.Body.Bytes(), &threads); err != nil {
+		t.Fatal(err)
+	}
+	if len(threads) != 1 || threads[0].Snippet != "[Sticker]" {
+		t.Fatalf("expected inbox snippet '[Sticker]', got %+v", threads)
+	}
+}
+
+func TestSyncV2LegacyAndQuoteStickerPayloads(t *testing.T) {
+	s := testState(t)
+	rawSticker := `{"type":"7","catId":11786,"id":43520,"childNumber":-1}`
+
+	// 1. Phone Sync v2 outgoing sticker
+	imported, err := s.storeSyncV2Rows(context.Background(), "acc", []syncV2StoredRow{{
+		MsgID:      "sync-out-1",
+		ThreadKey:  "u-55",
+		SenderID:   "acc",
+		SenderName: "Me",
+		Body:       rawSticker,
+		MsgType:    "webchat",
+		RawContent: rawSticker,
+		TS:         1700000000000,
+		Outgoing:   true,
+	}})
+	if err != nil || imported != 1 {
+		t.Fatalf("storeSyncV2Rows failed: imported=%d err=%v", imported, err)
+	}
+	var syncBody, syncMedia string
+	if err := s.db.QueryRow("SELECT body FROM zalo_messages WHERE account='acc' AND thread='u-55' AND id='sync-out-1'").Scan(&syncBody); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow("SELECT attachments FROM zalo_message_media WHERE account='acc' AND thread='u-55' AND message='sync-out-1'").Scan(&syncMedia); err != nil {
+		t.Fatal(err)
+	}
+	if syncBody != "" || !strings.Contains(syncMedia, `"kind":"sticker"`) || !strings.Contains(syncMedia, "eid=43520") {
+		t.Fatalf("unexpected syncV2 outgoing sticker: body=%q media=%s", syncBody, syncMedia)
+	}
+
+	// 2. Legacy import sticker
+	batch := &legacyBatch{ctx: context.Background(), db: s.db, account: "acc"}
+	if err := batch.add("Peer", "", false, importedHistoryRow{
+		ID:       "leg-1",
+		Thread:   "u-66",
+		Sender:   "acc",
+		Name:     "Me",
+		Body:     rawSticker,
+		TS:       1700000002000,
+		Outgoing: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := batch.flush(); err != nil {
+		t.Fatal(err)
+	}
+	var legBody, legMedia, legSnippet string
+	if err := s.db.QueryRow("SELECT body FROM zalo_messages WHERE account='acc' AND thread='u-66' AND id='leg-1'").Scan(&legBody); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow("SELECT attachments FROM zalo_message_media WHERE account='acc' AND thread='u-66' AND message='leg-1'").Scan(&legMedia); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow("SELECT snippet FROM zalo_threads WHERE account='acc' AND id='u-66'").Scan(&legSnippet); err != nil {
+		t.Fatal(err)
+	}
+	if legBody != "" || !strings.Contains(legMedia, `"kind":"sticker"`) || legSnippet != "[Sticker]" {
+		t.Fatalf("unexpected legacy import sticker: body=%q media=%s snippet=%q", legBody, legMedia, legSnippet)
+	}
+
+	// 3. Quote label & mapMessage quote snippet
+	if lbl := quotedAttachmentLabel(rawSticker); lbl != "[Sticker]" {
+		t.Fatalf("expected quotedAttachmentLabel '[Sticker]', got %q", lbl)
+	}
+	txt := "haha"
+	dm := model.NewUserMessage("acc", model.TMessage{
+		MsgID:   "m-quote",
+		UIDFrom: "99",
+		IDTo:    "acc",
+		TS:      "1700000003000",
+		MsgType: "webchat",
+		Content: model.Content{String: &txt},
+		Quote:   &model.TQuote{OwnerID: "99", FromD: "Peer", Msg: rawSticker},
+	})
+	_, mapped, ok := mapMessage(dm, false, "acc")
+	if !ok || mapped.ReplyTo == nil || mapped.ReplyTo.Snippet != "[Sticker]" {
+		t.Fatalf("expected quoted sticker snippet '[Sticker]', got %+v", mapped.ReplyTo)
 	}
 }

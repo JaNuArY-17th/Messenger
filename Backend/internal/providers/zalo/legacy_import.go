@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 
+	"messenger-native/backend/internal/domain"
 	"messenger-native/backend/internal/infrastructure/httpapi"
 )
 
@@ -167,6 +168,26 @@ func (b *legacyBatch) add(title, avatar string, group bool, row importedHistoryR
 	if row.TS < 100000000000 {
 		row.TS *= 1000
 	}
+	snippet := row.Body
+	if !row.Recalled && len(row.Attachments) == 0 && strings.HasPrefix(strings.TrimSpace(row.Body), "{") {
+		if title, cards, ok := parseZaloRich(row.Body); ok {
+			allow := !row.Outgoing || (len(cards) == 1 && (cards[0].ID == "zalo-photo-0" || cards[0].ID == "zalo-link-0" || cards[0].Kind == "zalo_contact" || cards[0].Kind == "zalo_call" || cards[0].Kind == "sticker"))
+			if allow {
+				if len(cards) == 1 && cards[0].Kind == "sticker" && cards[0].ID == "zalo-sticker-0" {
+					cards[0].ID = row.ID
+				}
+				row.Body = title
+				if len(cards) > 0 {
+					row.Attachments, _ = json.Marshal(cards)
+					if preview, _, _ := domain.InferMessagePreview(title, cards[0].Kind, cards[0].Title); preview != "" {
+						snippet = preview
+					}
+				} else {
+					snippet = title
+				}
+			}
+		}
+	}
 	if b.tx == nil {
 		var err error
 		b.tx, err = b.db.BeginTx(context.WithoutCancel(b.ctx), nil)
@@ -242,7 +263,7 @@ func (b *legacyBatch) add(title, avatar string, group bool, row importedHistoryR
  title=CASE WHEN zalo_threads.title='' OR zalo_threads.title=substr(zalo_threads.id,3) THEN excluded.title ELSE zalo_threads.title END,
  avatar=CASE WHEN zalo_threads.avatar='' THEN excluded.avatar ELSE zalo_threads.avatar END,
  snippet=CASE WHEN excluded.updated>zalo_threads.updated THEN excluded.snippet ELSE zalo_threads.snippet END,
- updated=max(zalo_threads.updated,excluded.updated)`, b.account, key, title, avatar, row.Body, row.TS, group)
+ updated=max(zalo_threads.updated,excluded.updated)`, b.account, key, title, avatar, snippet, row.TS, group)
 	if err != nil {
 		return err
 	}

@@ -22,18 +22,35 @@ struct StickerPickerView: View {
     @State private var partial = false
     @State private var reload = 0
     @State private var customStickers: [CustomSticker] = []
+    @State private var showingAllCustomStickers = false
 
     private var search: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var filteredCustomStickers: [CustomSticker] {
+        guard !search.isEmpty else { return customStickers }
+        return customStickers.filter { sticker in
+            sticker.name.localizedCaseInsensitiveContains(search) ||
+                sticker.tags.contains { $0.localizedCaseInsensitiveContains(search) }
+        }
+    }
     private var matchingPacks: [StickerPack] {
-        guard !search.isEmpty, selectedPack == nil else { return [] }
+        guard !search.isEmpty, selectedPack == nil, !showingAllCustomStickers else { return [] }
         return packs.filter { $0.name.localizedCaseInsensitiveContains(search) }
     }
-    private var requestKey: String { "\(selectedPack ?? "")|\(search)|\(reload)" }
+    private var requestKey: String { "\(showingAllCustomStickers)|\(selectedPack ?? "")|\(search)|\(reload)" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                if selectedPack != nil && search.isEmpty {
+                if showingAllCustomStickers {
+                    Button {
+                        query = ""
+                        showingAllCustomStickers = false
+                    } label: {
+                        Label("Nhãn dán của tôi", systemImage: "chevron.left")
+                            .font(.googleSans(size: 15, weight: .semibold))
+                    }
+                    .buttonStyle(.plain)
+                } else if selectedPack != nil && search.isEmpty {
                     Button {
                         selectedPack = nil
                     } label: {
@@ -53,7 +70,9 @@ struct StickerPickerView: View {
             PickerSearchField(text: $query, placeholder: store.l10n.stickerSearchPlaceholder)
                 .padding(.horizontal, 14)
             VStack(alignment: .leading, spacing: 8) {
-                if loading {
+                if showingAllCustomStickers {
+                    allCustomStickersPage
+                } else if loading {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let error, !search.isEmpty || selectedPack != nil || store.stickerCatalog.isEmpty {
                     Text(error).font(.googleSans(size: 12)).foregroundStyle(.secondary)
@@ -166,6 +185,12 @@ struct StickerPickerView: View {
             customStickers = store.customStickers()
         }
         .task(id: requestKey) {
+            if showingAllCustomStickers {
+                loading = false
+                error = nil
+                partial = false
+                return
+            }
             loading = true
             error = nil
             partial = false
@@ -218,30 +243,23 @@ struct StickerPickerView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button {
-                    openStudio(editing: nil)
+                    query = ""
+                    showingAllCustomStickers = true
                 } label: {
-                    Label("Tạo mới", systemImage: "plus")
-                        .font(.googleSans(size: 11, weight: .semibold))
+                    HStack(spacing: 3) {
+                        Text("Xem thêm")
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .font(.googleSans(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
             }
             LazyVGrid(columns: pickerColumns, spacing: 8) {
-                Button {
-                    openStudio(editing: nil)
-                } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 20, weight: .medium))
-                        Text("Tạo")
-                            .font(.googleSans(size: 10, weight: .medium))
-                    }
-                    .frame(width: pickerThumbnailSize, height: pickerThumbnailSize)
-                    .liquidGlassInputContainer(cornerRadius: 12, isFocused: false)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Tạo sticker")
+                createCustomStickerTile
 
-                ForEach(customStickers) { item in
+                ForEach(Array(customStickers.prefix(3))) { item in
                     CustomStickerTile(
                         sticker: item,
                         onSend: {
@@ -260,6 +278,51 @@ struct StickerPickerView: View {
                 }
             }
         }
+    }
+
+    private var allCustomStickersPage: some View {
+        CustomScrollView {
+            LazyVGrid(columns: pickerColumns, spacing: 8) {
+                createCustomStickerTile
+
+                ForEach(filteredCustomStickers) { item in
+                    CustomStickerTile(
+                        sticker: item,
+                        onSend: {
+                            store.sendCustomSticker(item)
+                            onClose()
+                        },
+                        onEdit: {
+                            openStudio(editing: item)
+                        },
+                        onDelete: {
+                            store.deleteCustomSticker(item)
+                            customStickers = store.customStickers()
+                            CustomStickerStudioPresenter.shared.notifyLibraryChanged()
+                        }
+                    )
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 14)
+        }
+    }
+
+    private var createCustomStickerTile: some View {
+        Button {
+            openStudio(editing: nil)
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: "plus")
+                    .font(.system(size: 20, weight: .medium))
+                Text("Tạo")
+                    .font(.googleSans(size: 10, weight: .medium))
+            }
+            .frame(width: pickerThumbnailSize, height: pickerThumbnailSize)
+            .liquidGlassInputContainer(cornerRadius: 12, isFocused: false)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Tạo sticker")
     }
 
     private func openStudio(editing: CustomSticker?) {

@@ -533,10 +533,8 @@ func (s *state) storeSyncV2Rows(ctx context.Context, account string, rows []sync
 			account, row.ThreadKey, row.MsgID, row.SenderID, row.SenderName, row.Body, row.TS, row.Outgoing)
 		if execErr == nil {
 			if n, _ := res.RowsAffected(); n > 0 {
-				if !row.Outgoing {
-					if _, e := repairRichMessage(tx, account, row.ThreadKey, row.MsgID, row.RawContent); e != nil {
-						return 0, e
-					}
+				if _, e := repairRichMessage(tx, account, row.ThreadKey, row.MsgID, row.RawContent); e != nil {
+					return 0, e
 				}
 				imported++
 			}
