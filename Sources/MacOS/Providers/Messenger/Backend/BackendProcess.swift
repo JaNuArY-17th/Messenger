@@ -52,14 +52,7 @@ final class BackendProcess {
         self.databaseKeyTimeout = databaseKeyTimeout
     }
 
-    func start() async throws {
-        guard process?.isRunning != true else { return }
-        let helperURL = helperURLOverride ?? Bundle.main.bundleURL
-            .appendingPathComponent("Contents/Helpers/MessengerBackend", isDirectory: false)
-        guard FileManager.default.isExecutableFile(atPath: helperURL.path) else {
-            throw BackendError.helperMissing
-        }
-
+    func resolvedSupportDirectory() throws -> URL {
         let supportDirectory: URL
         if let override = supportDirectoryOverride {
             supportDirectory = override
@@ -88,6 +81,18 @@ final class BackendProcess {
                 create: true
             ).appendingPathComponent(directory, isDirectory: true)
         }
+        return supportDirectory
+    }
+
+    func start() async throws {
+        guard process?.isRunning != true else { return }
+        let helperURL = helperURLOverride ?? Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Helpers/MessengerBackend", isDirectory: false)
+        guard FileManager.default.isExecutableFile(atPath: helperURL.path) else {
+            throw BackendError.helperMissing
+        }
+
+        let supportDirectory = try resolvedSupportDirectory()
         try FileManager.default.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
         let stagingURL = supportDirectory.appendingPathComponent("Staging", isDirectory: true)
         try FileManager.default.createDirectory(at: stagingURL, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

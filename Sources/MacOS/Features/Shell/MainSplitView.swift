@@ -77,7 +77,7 @@ struct MainSplitView: View {
         store.pendingUnsendMessage != nil
     }
 
-    var body: some View {
+    private var workspaceContent: some View {
         ZStack {
             if !store.hasConnectedAccount {
                 ProviderConnectCarousel(store: store, selected: $loginProvider, movingForward: $loginMovingForward)
@@ -321,6 +321,10 @@ struct MainSplitView: View {
                 .transition(.opacity)
             }
         }
+    }
+
+    private var windowContent: some View {
+        workspaceContent
         .zaloFloatingCallHost(store: store)
         .modifier(ZaloAccountLoginPresenter(store: store))
         .onReceive(NotificationCenter.default.publisher(for: .zaloCallAgain)) { notification in
@@ -380,6 +384,10 @@ struct MainSplitView: View {
                 .zIndex(30)
             }
         }
+    }
+
+    private var settingsContent: some View {
+        windowContent
         .modifier(ConnectModalStateObserver(store: store, selected: $modalProvider,
                                             movingForward: $modalMovingForward, isPresented: $showConnectModal))
         .overlay {
@@ -429,6 +437,10 @@ struct MainSplitView: View {
         .animation(.easeInOut(duration: 0.18), value: isSettingsPresented)
         .toolbarBackground(.hidden, for: .windowToolbar)
         .animation(.easeInOut(duration: 0.22), value: store.authState == .ready)
+    }
+
+    private var chatContent: some View {
+        settingsContent
         .overlay {
             if store.showQuickSwitcher {
                 ZStack {
@@ -496,6 +508,10 @@ struct MainSplitView: View {
             }
         }
         .animation(.easeInOut(duration: 0.16), value: store.showRestoreSheet)
+    }
+
+    var body: some View {
+        chatContent
         .overlay {
             if let message = store.forwardingMessage {
                 ZStack {

@@ -283,16 +283,28 @@ private struct ZaloManualSyncSettingsSection: View {
 }
 
 extension ZaloStore {
-    func signInQR() async throws {
+    private func prepareLogin() async throws -> ZaloAPI? {
         await logoutTask?.value
-        guard let api else { throw BackendAPIError.notReady }
+        try Task.checkCancellation()
+        if isStartingBackend || !process.isRunning { await start() }
+        try Task.checkCancellation()
+        // A concurrent restore may have signed in while the form was visible.
+        guard account == nil else { return nil }
+        guard process.isRunning, let api, try await api.client.health().status == "ready" else {
+            throw BackendAPIError.notReady
+        }
+        try Task.checkCancellation()
+        return api
+    }
+
+    func signInQR() async throws {
+        guard let api = try await prepareLogin() else { return }
         qrStatus = "starting"; qrImage = ""
         try await api.startQR()
         try await waitForZaloLogin(api)
     }
     func signInPassword(phone: String, password: String, iso: String) async throws {
-        await logoutTask?.value
-        guard let api else { throw BackendAPIError.notReady }
+        guard let api = try await prepareLogin() else { return }
         qrStatus = "password_pending"; qrImage = ""
         do {
             try await api.startPasswordLogin(phone: phone, password: password, iso: iso)
@@ -311,7 +323,7 @@ extension ZaloStore {
                 qrImage = login.image
                 if login.state == "connected", !login.userID.isEmpty {
                     qrImage = ""
-                    await activate(login)
+                    await activate(login, interactive: true)
                     return
                 }
                 if login.state == "password_failed" {

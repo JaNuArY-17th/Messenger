@@ -129,7 +129,7 @@ func TestWhatsmeowDeviceSaveWithSQLCipher(t *testing.T) {
 	}
 }
 
-func wrapTestConsumerMessage(t *testing.T, consumer *waConsumerApplication.ConsumerApplication) []byte {
+func wrapTestConsumerMessage(t testing.TB, consumer *waConsumerApplication.ConsumerApplication) []byte {
 	t.Helper()
 	sub := &waMsgApplication.MessageApplication_SubProtocolPayload_ConsumerMessage{}
 	if err := sub.Set(consumer); err != nil {
@@ -151,7 +151,7 @@ func wrapTestConsumerMessage(t *testing.T, consumer *waConsumerApplication.Consu
 	return msgAppBytes
 }
 
-func makeTestBackupTextMessage(t *testing.T, msgID, senderID string, tsMS int64, text string) *securehistory.DecryptedMessage {
+func makeTestBackupTextMessage(t testing.TB, msgID, senderID string, tsMS int64, text string) *securehistory.DecryptedMessage {
 	t.Helper()
 	consumer := &waConsumerApplication.ConsumerApplication{
 		Payload: &waConsumerApplication.ConsumerApplication_Payload{

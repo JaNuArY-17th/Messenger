@@ -1,7 +1,6 @@
 package zalo
 
 import (
-	"bytes"
 	"context"
 	"crypto/md5"
 	"encoding/hex"
@@ -14,6 +13,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -36,8 +36,39 @@ func isSupportedZaloImageExt(ext string) bool {
 	}
 }
 
-func decodeImageDimensions(data []byte) (int, int) {
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+var photoCDNClient = &http.Client{
+	Timeout:       30 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+// The caller owns the staged file. Close the response before starting an upload.
+func downloadStagedPhoto(ctx context.Context, raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || !trustedCDN(u) {
+		return "", fmt.Errorf("invalid Zalo photo URL")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := photoCDNClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxZaloPhotoBytes {
+		return "", fmt.Errorf("invalid Zalo photo response")
+	}
+	return stageQuickImage(resp.Body, maxZaloPhotoBytes)
+}
+
+func photoDimensions(path string) (int, int) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 800, 600
+	}
+	defer f.Close()
+	cfg, _, err := image.DecodeConfig(io.LimitReader(f, maxZaloPhotoBytes))
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
 		return 800, 600
 	}
@@ -69,8 +100,6 @@ func (s *state) sendPhoto(w http.ResponseWriter, r *http.Request) {
 		uploadPath string
 		cleanup    func()
 		caption    string
-		width      int
-		height     int
 		totalSize  int64
 	)
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
@@ -113,14 +142,6 @@ func (s *state) sendPhoto(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		totalSize = written
-		if f, err := os.Open(tmpPath); err == nil {
-			header := make([]byte, 512*1024)
-			n, _ := io.ReadFull(f, header)
-			_ = f.Close()
-			width, height = decodeImageDimensions(header[:n])
-		} else {
-			width, height = 800, 600
-		}
 		uploadPath = tmpPath
 		cleanup = func() { _ = os.Remove(tmpPath) }
 	} else {
@@ -148,14 +169,10 @@ func (s *state) sendPhoto(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		totalSize = info.Size()
-		if raw, err := os.ReadFile(uploadPath); err == nil {
-			width, height = decodeImageDimensions(raw)
-		} else {
-			width, height = 800, 600
-		}
 		cleanup = func() {}
 	}
 	defer cleanup()
+	width, height := photoDimensions(uploadPath)
 
 	uploaded, err := c.UploadAttachment(r.Context(), threadID, typ, model.NewStringAttachment(uploadPath))
 	if err != nil {

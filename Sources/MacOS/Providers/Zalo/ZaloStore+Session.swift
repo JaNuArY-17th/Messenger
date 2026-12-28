@@ -7,11 +7,56 @@ extension ZaloStore {
         guard let path = process.socketPath else { return nil }
         return ZaloAPI(path: path, account: account)
     }
-    func start() async {
-        guard account == nil || !process.isRunning || authState != .ready else { return }
-        guard !isStartingBackend else { return }
-        isStartingBackend = true
-        defer { isStartingBackend = false }
+    func restoreAtLaunch() async {
+        // Legacy sessions can exist on disk without a recorded account slot.
+        if fixedAccountSlot == "default", !process.isRunning,
+           let directory = try? process.resolvedSupportDirectory(),
+           !FileManager.default.fileExists(atPath: directory.appendingPathComponent("messenger.sqlite").path) {
+            authState = .needsAuth(AuthPromptInfo(stage: "zalo", title: "Sign in to Zalo", message: ""))
+            return
+        }
+        await start()
+    }
+
+    func start(makeProcess: @escaping @MainActor (URL?, [String: String]) -> BackendProcess = {
+        BackendProcess(provider: .zalo, supportDirectory: $0, environmentOverrides: $1)
+    }) async {
+        guard !Task.isCancelled, account == nil || !process.isRunning || authState != .ready else { return }
+        // A retry must wait for the canceled helper to release its socket.
+        if let previous = backendStartTask, previous.isCancelled {
+            await previous.value
+            if backendStartTask == previous { backendStartTask = nil }
+            guard !Task.isCancelled else { return }
+        }
+        let task: Task<Void, Never>
+        if let backendStartTask {
+            task = backendStartTask
+        } else {
+            backendStartWaiters.removeAll()
+            task = Task { await self.startAndRestore(makeProcess: makeProcess) }
+            backendStartTask = task
+        }
+        let waiter = UUID()
+        backendStartWaiters.insert(waiter)
+        defer {
+            backendStartWaiters.remove(waiter)
+            if backendStartTask == task { backendStartTask = nil }
+        }
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            Task { @MainActor in
+                guard self.backendStartWaiters.remove(waiter) != nil,
+                      self.backendStartWaiters.isEmpty, self.backendStartTask == task else { return }
+                task.cancel()
+            }
+        }
+    }
+
+    private func startAndRestore(makeProcess: @MainActor (URL?, [String: String]) -> BackendProcess) async {
+        await logoutTask?.value
+        guard !Task.isCancelled else { return }
+        var launched: BackendProcess?
         let previousAccount = account
         if accountSlots.isEmpty { restoreAccountSlots() }
         selectedAccountSlot = fixedAccountSlot
@@ -23,21 +68,24 @@ extension ZaloStore {
                 if let expectedAccount, !expectedAccount.isEmpty { environment["MESSENGER_ZALO_EXPECTED_ACCOUNT"] = expectedAccount }
                 let otherAccounts = accountSlots.filter { $0.id != fixedAccountSlot }.compactMap(\.accountID)
                 if !otherAccounts.isEmpty { environment["MESSENGER_ZALO_EXCLUDED_ACCOUNTS"] = otherAccounts.joined(separator: ",") }
-                process = BackendProcess(provider: .zalo, supportDirectory: directory, environmentOverrides: environment)
+                process = makeProcess(directory, environment)
+                launched = process
                 try await process.start()
             }
-            if Task.isCancelled { await process.stopAndWait(); return }
+            try Task.checkCancellation()
             guard let api else { throw BackendAPIError.notReady }
             var ready = false
             for _ in 0..<100 {
                 if (try? await api.client.health().status) == "ready" { ready = true; break }
-                try? await Task.sleep(for: .milliseconds(100))
+                try await Task.sleep(for: .milliseconds(100))
             }
+            try Task.checkCancellation()
             guard ready else { throw BackendAPIError.notReady }
             var restoreError: Error?
             for attempt in 0..<2 {
                 do {
                     let login = try await api.restore()
+                    try Task.checkCancellation()
                     if !login.userID.isEmpty {
                         await activate(login)
                         return
@@ -47,12 +95,14 @@ extension ZaloStore {
                     restoreError = nil
                     break
                 } catch {
+                    try Task.checkCancellation()
                     restoreError = error
                     if attempt == 0 {
-                        try? await Task.sleep(for: .milliseconds(1500))
+                        try await Task.sleep(for: .milliseconds(1500))
                     }
                 }
             }
+            try Task.checkCancellation()
             if let restoreError {
                 authState = .needsAuth(AuthPromptInfo(
                     stage: "zalo",
@@ -69,11 +119,15 @@ extension ZaloStore {
                 authState = .needsAuth(AuthPromptInfo(stage: "zalo", title: "Sign in to Zalo", message: ""))
             }
         } catch {
+            if Task.isCancelled {
+                if let launched { await launched.stopAndWait() }
+                return
+            }
             authState = .needsAuth(AuthPromptInfo(stage: "zalo", title: "Zalo unavailable",
                 message: "Check the local backend and try again.", errorMessage: error.localizedDescription))
         }
     }
-    func activate(_ login: ZaloLogin) async {
+    func activate(_ login: ZaloLogin, interactive: Bool = false) async {
         let savedSlots = UserDefaults.standard.data(forKey: "zalo.accountSlots.v1")
             .flatMap { try? JSONDecoder().decode([ZaloAccountSlot].self, from: $0) } ?? accountSlots
         if savedSlots.contains(where: { $0.id != selectedAccountSlot && $0.accountID == login.userID }) {
@@ -83,6 +137,7 @@ extension ZaloStore {
                 message: "This Zalo account is already connected in another slot."))
             return
         }
+        if interactive { needsPostLoginImportPrompt = true }
         account = login.userID
         recordAccountSlot(name: login.name, avatarURL: login.avatarURL)
         if let api {
@@ -760,6 +815,7 @@ extension ZaloStore {
         }
     }
     func stop() {
+        backendStartTask?.cancel()
         cancelAccountMonitoring()
         clearPendingFiles()
         zaloCalls.stop()
@@ -789,10 +845,10 @@ extension ZaloStore {
         historyExhausted = []; historyLoadNeedsRetry = false
         unreadTotalCount = 0; showThreadInfo = false
         authState = .needsAuth(AuthPromptInfo(stage: "zalo", title: "Sign in to Zalo", message: ""))
-        if logoutBackend {
-            logoutTask = Task { if let oldAPI { try? await oldAPI.logout(wipeLocalData: wipeLocalData) } }
-        } else {
-            logoutTask = nil
+        // Keep the old helper alive through logout and wait for it to release SQLite.
+        logoutTask = Task { [process] in
+            if logoutBackend, let oldAPI { try? await oldAPI.logout(wipeLocalData: wipeLocalData) }
+            await process.stopAndWait()
         }
     }
     func confirmUncertainSendWasDelivered(_ item: UncertainSend) { resolveSend(item, delivered: true) }

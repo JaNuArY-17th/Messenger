@@ -61,7 +61,6 @@ final class ZaloAccountCoordinator {
         guard let accountStore = storesBySlot[slot], accountStore.account != nil,
               signingOutSlots.insert(slot).inserted else { return }
         defer { signingOutSlots.remove(slot) }
-        let wasRunning = accountStore.process.isRunning
         if let performLogout {
             try await performLogout(accountStore)
         } else {
@@ -87,8 +86,6 @@ final class ZaloAccountCoordinator {
             }
         } else {
             slots.removeAll { $0.id == slot }
-            accountStore.stop()
-            await accountStore.process.stopAndWait()
             if wipeLocalData, ZaloAccountSlot.isValidID(slot),
                let slotDir = try? accountStore.accountDirectory(slot) {
                 try? FileManager.default.removeItem(at: slotDir)
@@ -97,12 +94,6 @@ final class ZaloAccountCoordinator {
         }
         if let data = try? JSONEncoder().encode(slots) { userDefaults.set(data, forKey: "zalo.accountSlots.v1") }
         for store in storesBySlot.values { store.accountSlots = slots }
-        if slot == "default", wasRunning {
-            // The backend was started with the previous account's expected ID.
-            accountStore.stop()
-            await accountStore.process.stopAndWait()
-            await accountStore.start()
-        }
     }
 
     func addAccount() async {
@@ -150,7 +141,7 @@ final class ZaloAccountCoordinator {
 
     func start() async {
         await withTaskGroup(of: Void.self) { group in
-            for accountStore in storesBySlot.values { group.addTask { await accountStore.start() } }
+            for accountStore in storesBySlot.values { group.addTask { await accountStore.restoreAtLaunch() } }
         }
         selectConnectedAccountIfNeeded()
     }

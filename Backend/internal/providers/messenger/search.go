@@ -8,5 +8,5 @@ import (
 )
 
 func registerThreadSearchRoute(mux *http.ServeMux, db *sql.DB) {
-	search.Register(mux, searchstore.Store{DB: db})
+	search.Register(mux, searchstore.NewStore(db))
 }

@@ -11,17 +11,15 @@ extension InstagramStore {
         return InstagramAPI(path: path, account: account)
     }
 
-    func start() async {
+    func start(loadSession: @escaping @Sendable () throws -> StoredSessionCredentials? = {
+        try SessionCredentialStore.loadChecked(provider: .instagram)
+    }) async {
         do {
-            try await process.start()
-            guard let api else { throw BackendAPIError.notReady }
-            var ready = false
-            for _ in 0..<100 {
-                if (try? await api.client.health().status) == "ready" { ready = true; break }
-                try? await Task.sleep(for: .milliseconds(100))
-            }
-            guard ready else { throw BackendAPIError.notReady }
-            if let saved = try SessionCredentialStore.loadChecked(provider: .instagram) {
+            let saved = try await Task.detached(priority: .userInitiated) {
+                try loadSession()
+            }.value
+            guard !Task.isCancelled else { return }
+            if let saved, !saved.cookies.isEmpty {
                 do {
                     try await connect(cookies: saved.cookies, save: false)
                     return
@@ -52,8 +50,16 @@ extension InstagramStore {
     func connect(cookies: [String: String], save: Bool = true) async throws {
         await logoutTask?.value
         logoutTask = nil
-        guard let api else { throw BackendAPIError.notReady }
         try Task.checkCancellation()
+        try await process.start()
+        guard let api else { throw BackendAPIError.notReady }
+        var ready = false
+        for _ in 0..<100 {
+            if (try? await api.client.health().status) == "ready" { ready = true; break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try Task.checkCancellation()
+        guard ready else { throw BackendAPIError.notReady }
         let login = try await api.login(cookies)
         try Task.checkCancellation()
         let id = String(login.userID)
@@ -511,10 +517,11 @@ extension InstagramStore {
         InstagramCDNLoader.clearRegisteredURLs()
         SessionCredentialStore.delete(provider: .instagram)
         authState = .needsAuth(AuthPromptInfo(stage: "instagram", title: "Sign in to Instagram", message: ""))
-        logoutTask = Task {
+        logoutTask = Task { [process] in
             if let oldAPI {
                 let _: BackendMutationResult? = try? await oldAPI.client.request("POST", path: "/v1/logout", body: Data("{}".utf8))
             }
+            await process.stopAndWait()
         }
     }
     func confirmUncertainSendWasDelivered(_ item: UncertainSend) { resolveSend(item, delivered: true) }

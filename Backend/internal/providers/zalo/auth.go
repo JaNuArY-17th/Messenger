@@ -30,10 +30,7 @@ func zaloImageMetadata(path string) (model.AttachmentMetadata, error) {
 	if err != nil {
 		return model.AttachmentMetadata{}, err
 	}
-	w, h := 800, 600
-	if raw, err := os.ReadFile(path); err == nil {
-		w, h = decodeImageDimensions(raw)
-	}
+	w, h := photoDimensions(path)
 	return model.AttachmentMetadata{
 		Size:   info.Size(),
 		Width:  w,

@@ -11,8 +11,9 @@ import (
 )
 
 type historyRequest struct {
-	done chan struct{}
-	err  error
+	done        chan struct{}
+	triggerOnce sync.Once
+	err         error
 }
 type historyPage struct {
 	cursor    string
@@ -47,9 +48,17 @@ func (h *historySync) isExhausted(typ model.ThreadType) bool {
 	return p != nil && p.exhausted
 }
 
+// Only a live session can report the end of the history queue.
+func (h *historySync) requestError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return h.ctx.Err()
+}
+
 // Requests are shared across views because the SDK pages the whole account.
 func (h *historySync) request(ctx context.Context, typ model.ThreadType) (*historyRequest, bool) {
-	if ctx.Err() != nil {
+	if h.requestError(ctx) != nil {
 		return nil, false
 	}
 	h.mu.Lock()
@@ -69,27 +78,30 @@ func (h *historySync) request(ctx context.Context, typ model.ThreadType) (*histo
 		cursor = &value
 	}
 	go func() {
-		timer := time.NewTimer(20 * time.Second)
-		defer timer.Stop()
+		// The key, socket write and response share one deadline. A single
+		// view leaving must not cancel the page for other waiters.
+		pageCtx, cancel := context.WithTimeout(h.ctx, 20*time.Second)
+		defer cancel()
 		select {
-		case <-h.keyReady:
-		case <-h.ctx.Done():
-			h.fail(typ, req, h.ctx.Err())
+		case <-req.done:
 			return
-		case <-timer.C:
-			h.fail(typ, req, errors.New("history key timed out"))
+		case <-h.keyReady:
+		case <-pageCtx.Done():
+			h.fail(typ, req, pageCtx.Err())
 			return
 		}
-		if err := h.ln.RequestOldMessages(h.ctx, typ, cursor); err != nil {
-			h.fail(typ, req, errors.New("history request failed"))
+		if err := h.ln.RequestOldMessages(pageCtx, typ, cursor); err != nil {
+			if cause := pageCtx.Err(); cause != nil {
+				h.fail(typ, req, cause)
+			} else {
+				h.fail(typ, req, errors.New("history request failed"))
+			}
 			return
 		}
 		select {
 		case <-req.done:
-		case <-h.ctx.Done():
-			h.fail(typ, req, h.ctx.Err())
-		case <-timer.C:
-			h.fail(typ, req, errors.New("history request timed out"))
+		case <-pageCtx.Done():
+			h.fail(typ, req, pageCtx.Err())
 		}
 	}()
 	return req, true
@@ -141,7 +153,7 @@ func (h *historySync) received(typ model.ThreadType, oldest string, more *bool) 
 func (h *historySync) waitNext(ctx context.Context, typ model.ThreadType) (bool, error) {
 	req, ok := h.request(ctx, typ)
 	if !ok {
-		return false, nil
+		return false, h.requestError(ctx)
 	}
 	select {
 	case <-ctx.Done():
@@ -190,12 +202,22 @@ func (s *state) triggerSync() {
 	s.mu.RUnlock()
 	if h != nil {
 		for _, typ := range []model.ThreadType{model.ThreadTypeUser, model.ThreadTypeGroup} {
-			threadType := typ
-			go func() {
-				if _, err := h.waitNext(h.ctx, threadType); err != nil {
-					s.recordHistoryError(err)
-				}
-			}()
+			req, ok := h.request(h.ctx, typ)
+			if !ok {
+				continue
+			}
+			// Repeated sync triggers share one error observer per pending page.
+			req.triggerOnce.Do(func() {
+				go func() {
+					select {
+					case <-h.ctx.Done():
+					case <-req.done:
+						if req.err != nil && h.ctx.Err() == nil {
+							s.recordHistoryError(req.err)
+						}
+					}
+				}()
+			})
 		}
 	}
 }
@@ -220,6 +242,9 @@ func (s *state) fetchHistory(ctx context.Context, account, key string, typ model
 		}
 		req, more := h.request(ctx, typ)
 		if !more {
+			if err := h.requestError(ctx); err != nil {
+				return "unavailable", err
+			}
 			return "exhausted", nil
 		}
 		// Preload may supply this thread while the account history request is pending.
