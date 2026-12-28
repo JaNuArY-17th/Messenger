@@ -57,6 +57,7 @@ extension ZaloStore {
         await logoutTask?.value
         guard !Task.isCancelled else { return }
         var launched: BackendProcess?
+        let startingGeneration = generation
         let previousAccount = account
         if accountSlots.isEmpty { restoreAccountSlots() }
         selectedAccountSlot = fixedAccountSlot
@@ -86,6 +87,7 @@ extension ZaloStore {
                 do {
                     let login = try await api.restore()
                     try Task.checkCancellation()
+                    guard generation == startingGeneration else { return }
                     if !login.userID.isEmpty {
                         await activate(login)
                         return
@@ -103,6 +105,7 @@ extension ZaloStore {
                 }
             }
             try Task.checkCancellation()
+            guard generation == startingGeneration else { return }
             if let restoreError {
                 authState = .needsAuth(AuthPromptInfo(
                     stage: "zalo",
@@ -150,11 +153,18 @@ extension ZaloStore {
         authState = .ready
         recoveryState = .syncing
         generation = UUID()
+        let active = generation
         await refreshCategories()
+        guard generation == active, account == login.userID else { return }
         await refreshInbox()
+        guard generation == active, account == login.userID else { return }
         await refreshOutbox()
+        guard generation == active, account == login.userID else { return }
         startEvents()
-        Task { await rescheduleLocalReminders() }
+        Task {
+            guard generation == active, account == login.userID else { return }
+            await rescheduleLocalReminders()
+        }
         if let api { zaloCalls.startListening(api: api, account: login.userID) }
     }
     @discardableResult

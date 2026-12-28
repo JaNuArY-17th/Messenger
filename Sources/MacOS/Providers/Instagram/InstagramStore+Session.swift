@@ -14,26 +14,33 @@ extension InstagramStore {
     func start(loadSession: @escaping @Sendable () throws -> StoredSessionCredentials? = {
         try SessionCredentialStore.loadChecked(provider: .instagram)
     }) async {
+        guard !restoringSession, !connectingSession, authState != .ready, !Task.isCancelled else { return }
+        restoringSession = true
+        defer { restoringSession = false }
+        let current = generation
         do {
             let saved = try await Task.detached(priority: .userInitiated) {
                 try loadSession()
             }.value
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, generation == current else { return }
             if let saved, !saved.cookies.isEmpty {
                 do {
                     try await connect(cookies: saved.cookies, save: false)
                     return
                 } catch BackendTransportError.httpFailure(401, let message) {
+                    guard generation == current, !Task.isCancelled else { return }
                     instagramLog.error("Instagram restore rejected with HTTP 401: \(message, privacy: .public)")
                     authState = .needsAuth(AuthPromptInfo(stage: "instagram", title: "Sign in to Instagram",
                         message: "Your Instagram session has expired.", errorMessage: message))
                     return
                 } catch BackendTransportError.httpFailure(403, let message) {
+                    guard generation == current, !Task.isCancelled else { return }
                     instagramLog.error("Instagram restore requires verification (HTTP 403): \(message, privacy: .public)")
                     authState = .needsAuth(AuthPromptInfo(stage: "instagram", title: "Verify your Instagram account",
                         message: "Open Instagram in a browser to complete verification, then retry.", errorMessage: message))
                     return
                 } catch {
+                    guard generation == current, !Task.isCancelled else { return }
                     instagramLog.error("Instagram restore temporarily failed: \(error.localizedDescription, privacy: .public)")
                     authState = .needsAuth(AuthPromptInfo(stage: "instagram", title: "Instagram temporarily unavailable",
                         message: "Check your connection and retry. Your saved session is still kept.", errorMessage: error.localizedDescription))
@@ -42,26 +49,39 @@ extension InstagramStore {
             }
             authState = .needsAuth(AuthPromptInfo(stage: "instagram", title: "Sign in to Instagram", message: ""))
         } catch {
+            guard generation == current, !Task.isCancelled else { return }
             authState = .needsAuth(AuthPromptInfo(stage: "instagram", title: "Instagram unavailable",
                 message: "Check the local backend and try again.", errorMessage: error.localizedDescription))
         }
     }
 
     func connect(cookies: [String: String], save: Bool = true) async throws {
+        guard !connectingSession else { throw BackendAPIError.notReady }
+        connectingSession = true
+        defer { connectingSession = false }
+        // An interactive login supersedes any outstanding Keychain read.
+        if save { generation = UUID() }
+        let current = generation
+        func checkAttempt() throws {
+            try Task.checkCancellation()
+            guard current == generation else { throw CancellationError() }
+        }
         await logoutTask?.value
+        try checkAttempt()
         logoutTask = nil
-        try Task.checkCancellation()
         try await process.start()
+        try checkAttempt()
         guard let api else { throw BackendAPIError.notReady }
         var ready = false
         for _ in 0..<100 {
+            try checkAttempt()
             if (try? await api.client.health().status) == "ready" { ready = true; break }
             try await Task.sleep(for: .milliseconds(100))
         }
-        try Task.checkCancellation()
+        try checkAttempt()
         guard ready else { throw BackendAPIError.notReady }
         let login = try await api.login(cookies)
-        try Task.checkCancellation()
+        try checkAttempt()
         let id = String(login.userID)
         guard login.userID > 0 else { throw InstagramError.invalidSession }
         if save {
@@ -73,8 +93,11 @@ extension InstagramStore {
         profile = MessagingProfile(name: login.name, avatarURL: login.avatarURL, username: login.username)
         authState = .ready
         recoveryState = .online
+        let active = generation
         await refreshInbox()
+        guard generation == active else { return }
         await refreshOutbox()
+        guard generation == active else { return }
         startEvents()
     }
 

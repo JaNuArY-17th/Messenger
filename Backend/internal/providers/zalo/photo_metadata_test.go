@@ -58,3 +58,14 @@ func TestStagedPhotoMetadata(t *testing.T) {
 		t.Fatal("accepted invalid CDN")
 	}
 }
+
+func TestPhotoUploadRoute(t *testing.T) {
+	for _, c := range []struct {
+		path string
+		file bool
+	}{{"a.Gif", true}, {"a.BMP", true}, {"a.png", false}, {"a.jpeg", false}, {"a.webp", false}} {
+		if requiresFileUpload(c.path) != c.file {
+			t.Errorf("wrong route for %s", c.path)
+		}
+	}
+}

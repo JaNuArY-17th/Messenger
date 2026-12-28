@@ -2,8 +2,6 @@ package zalo
 
 import (
 	"context"
-	"crypto/md5"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -26,6 +24,15 @@ import (
 )
 
 const maxZaloPhotoBytes = 50 << 20
+
+// The SDK classifies GIF and BMP as async files, not photo uploads.
+func requiresFileUpload(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".gif", ".bmp":
+		return true
+	}
+	return false
+}
 
 func isSupportedZaloImageExt(ext string) bool {
 	switch strings.ToLower(strings.TrimPrefix(ext, ".")) {
@@ -172,6 +179,14 @@ func (s *state) sendPhoto(w http.ResponseWriter, r *http.Request) {
 		cleanup = func() {}
 	}
 	defer cleanup()
+	if requiresFileUpload(uploadPath) {
+		if caption != "" {
+			http.Error(w, "GIF and BMP must be sent as files without a caption", http.StatusUnsupportedMediaType)
+			return
+		}
+		s.sendUploadedAsyncFile(w, r, c, account, key, threadID, typ, uploadPath)
+		return
+	}
 	width, height := photoDimensions(uploadPath)
 
 	uploaded, err := c.UploadAttachment(r.Context(), threadID, typ, model.NewStringAttachment(uploadPath))
@@ -350,19 +365,6 @@ func (s *state) sendUploadedAsyncFile(w http.ResponseWriter, r *http.Request, c 
 		http.Error(w, "Invalid file", 400)
 		return
 	}
-	srcFile, err := os.Open(uploadPath)
-	if err != nil {
-		http.Error(w, "Failed to read file", 500)
-		return
-	}
-	hasher := md5.New()
-	_, copyErr := io.Copy(hasher, io.LimitReader(srcFile, maxZaloPhotoBytes+1))
-	_ = srcFile.Close()
-	if copyErr != nil {
-		http.Error(w, "Failed to read file", 500)
-		return
-	}
-	checksum := hex.EncodeToString(hasher.Sum(nil))
 	fileName := filepath.Base(uploadPath)
 	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(uploadPath), "."))
 	totalSize := info.Size()
@@ -388,7 +390,7 @@ func (s *state) sendUploadedAsyncFile(w http.ResponseWriter, r *http.Request, c 
 	}
 	payload := map[string]any{
 		"fileId":      fidVal,
-		"checksum":    checksum,
+		"checksum":    f.Checksum,
 		"checksumSha": "",
 		"extension":   ext,
 		"totalSize":   totalSize,

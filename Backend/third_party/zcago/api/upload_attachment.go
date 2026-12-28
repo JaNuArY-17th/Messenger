@@ -2,16 +2,19 @@ package api
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"slices"
 	"strconv"
-	"sync"
 	"time"
 
+	"github.com/amrakk/zcago/config"
 	"github.com/amrakk/zcago/errs"
 	"github.com/amrakk/zcago/internal/httpx"
 	"github.com/amrakk/zcago/internal/jsonx"
@@ -41,12 +44,11 @@ type (
 		ChunkID    int     `json:"chunkId"`
 	}
 	fileAttachmentData struct {
-		FilePath     string                 `json:"filePath"`
-		FileType     model.FileType         `json:"fileType"` // "video" | "others"
-		ChunkContent []httpx.FormData       `json:"chunkContent"`
-		FileData     fileData               `json:"fileData"`
-		Params       attachmentParams       `json:"params"`
-		Source       model.AttachmentSource `json:"source"`
+		FileType model.FileType `json:"fileType"` // "video" | "others"
+		Reader   io.Reader
+		FileData fileData               `json:"fileData"`
+		Params   attachmentParams       `json:"params"`
+		Source   model.AttachmentSource `json:"source"`
 	}
 
 	rawResponse struct {
@@ -132,67 +134,38 @@ var uploadAttachmentFactory = apiFactory[UploadAttachmentResponse, UploadAttachm
 			chunkSize := shareFile.ChunkSizeFile
 			isGroup := threadType == model.ThreadTypeGroup
 
+			if chunkSize <= 0 {
+				return nil, errors.New("invalid upload chunk size")
+			}
 			attachments := make([]fileAttachmentData, 0, len(sources))
 			for _, source := range sources {
-				var (
-					reader       io.Reader
-					closer       io.Closer
-					fileName     string
-					fileMetadata model.AttachmentMetadata
-				)
-				cleanup := func() {
-					if closer != nil {
-						_ = closer.Close()
-					}
+				if err := ctx.Err(); err != nil {
+					return nil, err
 				}
-
+				var fileMetadata model.AttachmentMetadata
+				var fileName string
+				var reader io.Reader
 				if f := source.String(); f != "" {
-					r, err := os.Open(f)
-					if err != nil {
-						return nil, errs.WrapZCA("failed to read file", "api.UploadAttachment", err)
-					}
-
-					reader = r
-					closer = r
-
+					var err error
 					fileMetadata, fileName, err = sc.GetImageMetadata(f)
 					if err != nil {
-						cleanup()
 						return nil, err
 					}
-				} else if f := source.Object(); f != nil {
-					reader, fileName, fileMetadata = f.Data, f.Filename, f.Metadata
+				} else if obj := source.Object(); obj != nil && obj.Data != nil {
+					reader, fileName, fileMetadata = obj.Data, obj.Filename, obj.Metadata
+				} else {
+					return nil, errs.ErrSourceEmpty
 				}
-
 				ext := source.GetExtension()
 				if !isValidExtension(ext) {
-					cleanup()
 					return nil, errs.ErrInvalidExtension
 				}
+				if fileMetadata.Size <= 0 {
+					return nil, errs.ErrSourceEmpty
+				}
 				if isExceedMaxFileSize(fileMetadata.Size) {
-					cleanup()
 					return nil, errs.ErrExceedMaxFileSize
 				}
-
-				forms, err := httpx.BuildFormData(
-					"chunkContent", reader,
-					httpx.WithContentType("application/octet-stream"),
-					httpx.WithFileName(fileName),
-					httpx.WithChunkSize(chunkSize),
-				)
-				cleanup()
-
-				if err != nil || len(forms) == 0 {
-					return nil, errs.WrapZCA("failed to build form data", "api.UploadAttachment", err)
-				}
-
-				chunkContent := make([]httpx.FormData, len(forms))
-				for i, formData := range forms {
-					if formData != nil {
-						chunkContent[i] = *formData
-					}
-				}
-
 				params := attachmentParams{
 					FileName:   fileName,
 					ClientID:   clientID,
@@ -201,7 +174,7 @@ var uploadAttachmentFactory = apiFactory[UploadAttachmentResponse, UploadAttachm
 					IsE2EE:     0,
 					JXL:        0,
 					ChunkID:    1,
-					TotalChunk: int((fileMetadata.Size + chunkSize - 1) / chunkSize),
+					TotalChunk: int(1 + (fileMetadata.Size-1)/chunkSize),
 				}
 				clientID++
 
@@ -222,9 +195,8 @@ var uploadAttachmentFactory = apiFactory[UploadAttachmentResponse, UploadAttachm
 				}
 
 				attachments = append(attachments, fileAttachmentData{
-					FilePath:     fileName,
-					FileType:     fileType,
-					ChunkContent: chunkContent,
+					FileType: fileType,
+					Reader:   reader,
 					FileData: fileData{
 						FileName:  fileName,
 						TotalSize: fileMetadata.Size,
@@ -248,130 +220,189 @@ var uploadAttachmentFactory = apiFactory[UploadAttachmentResponse, UploadAttachm
 				targetServiceURL += "/message"
 			}
 
-			var (
-				mu      sync.Mutex
-				g, gctx = errgroup.WithContext(ctx)
-				results = make([]UploadAttachment, 0, len(attachments))
-				cbWG    sync.WaitGroup
-			)
-
-			for ai := range attachments {
-				a := attachments[ai]
-				baseParams := a.Params
-
-				for ci := 0; ci < baseParams.TotalChunk; ci++ {
-					chunk := ci
-
-					g.Go(func() error {
-						p := baseParams
-						p.ChunkID = baseParams.ChunkID + chunk
-
-						enc, err := u.EncodeAES(jsonx.Stringify(p))
-						if err != nil {
-							return errs.WrapZCA("failed to encrypt params", "api.UploadAttachment", err)
-						}
-
-						url := u.MakeURL(
-							targetServiceURL+pathMap[a.FileType],
-							map[string]any{"type": typeParam, "params": enc},
-							true,
-						)
-						reqCtx := gctx
-						resp, err := u.Request(reqCtx, url, &httpx.RequestOptions{
-							Method:  http.MethodPost,
-							Headers: a.ChunkContent[chunk].Header,
-							Body:    a.ChunkContent[chunk].Body,
-						})
-						if err != nil {
-							return err
-						}
-
-						data, err := resolveResponse[rawResponse](sc, resp, true)
-						_ = resp.Body.Close()
-						if err != nil {
-							return err
-						}
-
-						hasFileID := data.FileID != nil && *data.FileID != "-1"
-						hasPhotoID := data.PhotoID != nil && *data.PhotoID != "-1"
-
-						if hasFileID || hasPhotoID {
-							switch a.FileType {
-							case model.FileTypeVideo, model.FileTypeOther:
-								fileID := *data.FileID
-
-								cbWG.Add(1)
-								uploadCallback := func(wsData model.UploadAttachment) {
-									defer cbWG.Done()
-									checksum := a.Source.GetLargeFileMD5()
-
-									result := UploadAttachment{
-										FileType:     a.FileType,
-										Finished:     data.Finished,
-										ClientFileID: data.ClientFileID,
-										ChunkID:      data.ChunkID,
-										TotalSize:    a.FileData.TotalSize,
-										File: &UploadFileInfo{
-											FileID:   fileID,
-											FileURL:  wsData.FileURL,
-											FileName: a.FileData.FileName,
-											Checksum: checksum.Checksum,
-										},
-									}
-
-									mu.Lock()
-									results = append(results, result)
-									mu.Unlock()
-								}
-
-								sc.UploadCallback().Set(fileID, uploadCallback, 0)
-
-							case model.FileTypeImage:
-								result := UploadAttachment{
-									FileType:     model.FileTypeImage,
-									Finished:     data.Finished,
-									ClientFileID: data.ClientFileID,
-									ChunkID:      data.ChunkID,
-									TotalSize:    a.FileData.TotalSize,
-
-									Image: &UploadImageInfo{
-										HDSize:    a.FileData.TotalSize,
-										PhotoID:   *data.PhotoID,
-										Width:     *a.FileData.Width,
-										Height:    *a.FileData.Height,
-										NormalURL: *data.NormalURL,
-										HDURL:     *data.HDURL,
-										ThumbURL:  *data.ThumbURL,
-									},
-								}
-
-								mu.Lock()
-								results = append(results, result)
-								mu.Unlock()
-							}
-						}
-						return nil
-					})
+			results := make([]UploadAttachment, 0, len(attachments))
+			for _, attachment := range attachments {
+				result, err := uploadOne(ctx, sc, attachment, chunkSize, func(ctx context.Context, params attachmentParams, form *httpx.FormData) (rawResponse, error) {
+					enc, err := u.EncodeAES(jsonx.Stringify(params))
+					if err != nil {
+						return rawResponse{}, errs.WrapZCA("failed to encrypt params", "api.UploadAttachment", err)
+					}
+					url := u.MakeURL(targetServiceURL+pathMap[attachment.FileType], map[string]any{"type": typeParam, "params": enc}, true)
+					resp, err := u.Request(ctx, url, &httpx.RequestOptions{Method: http.MethodPost, Headers: form.Header, Body: form.Body})
+					if err != nil {
+						return rawResponse{}, err
+					}
+					defer resp.Body.Close()
+					return resolveResponse[rawResponse](sc, resp, true)
+				})
+				if err != nil {
+					return nil, err
 				}
+				results = append(results, result)
 			}
-
-			if err := g.Wait(); err != nil {
-				return nil, err
-			}
-			cbWG.Wait()
-
 			return results, nil
 		}, nil
 	},
 )
+
+type sendChunk func(context.Context, attachmentParams, *httpx.FormData) (rawResponse, error)
+
+func uploadOne(ctx context.Context, sc session.Context, a fileAttachmentData, chunkSize int64, send sendChunk) (UploadAttachment, error) {
+	var zero UploadAttachment
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	src := a.Reader
+	if path := a.Source.String(); path != "" {
+		file, err := os.Open(path)
+		if err != nil {
+			return zero, err
+		}
+		defer file.Close()
+		src = file
+	}
+	if src == nil {
+		return zero, errs.ErrSourceEmpty
+	}
+	var watch *session.UploadWatch
+	hash := md5.New()
+	if a.FileType != model.FileTypeImage {
+		watch = sc.UploadCallback().WatchUploads()
+		defer watch.Close()
+		src = io.TeeReader(src, hash)
+	}
+	data, err := streamChunks(ctx, src, a.Params, chunkSize, send)
+	if err != nil {
+		return zero, err
+	}
+	result := UploadAttachment{
+		FileType:     a.FileType,
+		Finished:     data.Finished,
+		ClientFileID: data.ClientFileID,
+		ChunkID:      data.ChunkID,
+		TotalSize:    a.FileData.TotalSize,
+	}
+	if a.FileType == model.FileTypeImage {
+		if !validUploadID(data.PhotoID) || data.NormalURL == nil || *data.NormalURL == "" || a.FileData.Width == nil || a.FileData.Height == nil {
+			return zero, errors.New("incomplete photo upload response")
+		}
+		normal := *data.NormalURL
+		image := &UploadImageInfo{
+			PhotoID:   *data.PhotoID,
+			Width:     *a.FileData.Width,
+			Height:    *a.FileData.Height,
+			HDSize:    a.FileData.TotalSize,
+			NormalURL: normal,
+			HDURL:     normal,
+			ThumbURL:  normal,
+		}
+		if data.HDURL != nil && *data.HDURL != "" {
+			image.HDURL = *data.HDURL
+		}
+		if data.ThumbURL != nil && *data.ThumbURL != "" {
+			image.ThumbURL = *data.ThumbURL
+		}
+		result.Image = image
+	} else {
+		if !validUploadID(data.FileID) {
+			return zero, errors.New("missing upload file ID")
+		}
+		wait, cancel := context.WithTimeout(ctx, config.DefaultUploadCallbackTTL)
+		defer cancel()
+		event, err := watch.Wait(wait, *data.FileID)
+		if err != nil {
+			return zero, fmt.Errorf("waiting for upload confirmation: %w", err)
+		}
+		if event.FileURL == "" {
+			return zero, errors.New("missing uploaded file URL")
+		}
+		result.File = &UploadFileInfo{
+			FileID:   *data.FileID,
+			FileURL:  event.FileURL,
+			FileName: a.FileData.FileName,
+			Checksum: hex.EncodeToString(hash.Sum(nil)),
+		}
+	}
+	return result, nil
+}
+
+func validUploadID(id *string) bool { return id != nil && *id != "" && *id != "-1" }
+
+// Keep at most two in-flight requests and one form being assembled. Read the
+// source sequentially so non-seekable readers and file checksums work too.
+func streamChunks(ctx context.Context, src io.Reader, params attachmentParams, size int64, send sendChunk) (rawResponse, error) {
+	type job struct {
+		params attachmentParams
+		form   *httpx.FormData
+	}
+	jobs := make(chan job)
+	group, work := errgroup.WithContext(ctx)
+	group.Go(func() error {
+		defer close(jobs)
+		remaining := params.TotalSize
+		for i := 0; i < params.TotalChunk; i++ {
+			if err := work.Err(); err != nil {
+				return err
+			}
+			n := min(remaining, size)
+			part := &io.LimitedReader{R: src, N: n}
+			forms, err := httpx.BuildFormData("chunkContent", part, httpx.WithContentType("application/octet-stream"), httpx.WithFileName(params.FileName))
+			if err != nil {
+				return err
+			}
+			if part.N != 0 {
+				return io.ErrUnexpectedEOF
+			}
+			remaining -= n
+			p := params
+			p.ChunkID += i
+			select {
+			case jobs <- job{p, forms[0]}:
+			case <-work.Done():
+				return work.Err()
+			}
+		}
+		return nil
+	})
+	var results [2]rawResponse
+	for i := range results {
+		group.Go(func() error {
+			for j := range jobs {
+				if err := work.Err(); err != nil {
+					return err
+				}
+				data, err := send(work, j.params, j.form)
+				if err != nil {
+					return err
+				}
+				if validUploadID(data.PhotoID) || validUploadID(data.FileID) {
+					if !results[i].Finished || data.Finished {
+						results[i] = data
+					}
+				}
+			}
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return rawResponse{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return rawResponse{}, err
+	}
+	if results[1].Finished || !(validUploadID(results[0].FileID) || validUploadID(results[0].PhotoID)) {
+		return results[1], nil
+	}
+	return results[0], nil
+}
 
 func (r *rawResponse) UnmarshalJSON(data []byte) error {
 	type alias rawResponse
 	aux := &struct {
 		*alias
 
-		Finished any `json:"finished"`
-		PhotoID  any `json:"photoId"`
+		Finished any             `json:"finished"`
+		PhotoID  json.RawMessage `json:"photoId"`
 	}{
 		alias: (*alias)(r),
 	}
@@ -380,21 +411,21 @@ func (r *rawResponse) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
-	switch v := aux.PhotoID.(type) {
-	case float64:
-		s := strconv.FormatInt(int64(v), 10)
-		r.PhotoID = &s
-	case string:
-		r.PhotoID = &v
-	case json.Number:
-		s := v.String()
-		r.PhotoID = &s
-	case nil:
-	default:
-		s := fmt.Sprintf("%v", v)
-		r.PhotoID = &s
+	r.PhotoID = nil
+	if len(aux.PhotoID) > 0 && string(aux.PhotoID) != "null" {
+		var id string
+		if aux.PhotoID[0] == '"' {
+			if err := json.Unmarshal(aux.PhotoID, &id); err != nil {
+				return err
+			}
+		} else {
+			if _, err := strconv.ParseUint(string(aux.PhotoID), 10, 64); err != nil && string(aux.PhotoID) != "-1" {
+				return errors.New("invalid photo ID")
+			}
+			id = string(aux.PhotoID)
+		}
+		r.PhotoID = &id
 	}
-
 	switch v := aux.Finished.(type) {
 	case bool:
 		r.Finished = v

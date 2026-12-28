@@ -381,10 +381,7 @@ func (ln *listener) handleFileDone(ctx context.Context, content events.ControlCo
 	url := content.Data.UploadAttachment.URL
 	uploadObject := model.NewUploadAttachment(idStr, url)
 
-	if cb, ok := ln.sc.UploadCallback().Get(idStr); ok {
-		go cb(uploadObject)
-		ln.sc.UploadCallback().Delete(idStr)
-	}
+	ln.sc.UploadCallback().Deliver(uploadObject)
 	emit(ctx, ln.ch.UploadAttachment, uploadObject)
 }
 

@@ -30,10 +30,12 @@ struct ConnectModalStateObserver: ViewModifier {
             }
             .onChange(of: store.connectedProviders) { previous, connected in
                 store.reconcileConnectedProviders()
-                // Zalo finishes its import prompt after the account becomes connected.
-                if isPresented, selected != .zalo, !previous.contains(selected), connected.contains(selected) {
-                    isPresented = false
+                guard isPresented, !previous.contains(selected), connected.contains(selected) else { return }
+                if selected == .zalo {
+                    guard let adapter = store.zaloAdapter, adapter.pendingLoginSlotID == nil,
+                          adapter.store.account != nil, !adapter.store.needsPostLoginImportPrompt else { return }
                 }
+                isPresented = false
             }
     }
 }

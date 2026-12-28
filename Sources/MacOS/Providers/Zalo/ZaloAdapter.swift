@@ -290,54 +290,73 @@ extension ZaloStore {
         try Task.checkCancellation()
         // A concurrent restore may have signed in while the form was visible.
         guard account == nil else { return nil }
+        let current = generation
         guard process.isRunning, let api, try await api.client.health().status == "ready" else {
             throw BackendAPIError.notReady
         }
         try Task.checkCancellation()
+        guard current == generation, account == nil else { throw CancellationError() }
         return api
     }
 
     func signInQR() async throws {
         guard let api = try await prepareLogin() else { return }
         qrStatus = "starting"; qrImage = ""
-        try await api.startQR()
-        try await waitForZaloLogin(api)
+        try await runLogin(api) { try await api.startQR() }
     }
     func signInPassword(phone: String, password: String, iso: String) async throws {
         guard let api = try await prepareLogin() else { return }
         qrStatus = "password_pending"; qrImage = ""
-        do {
+        try await runLogin(api) {
             try await api.startPasswordLogin(phone: phone, password: password, iso: iso)
-        } catch {
-            if Task.isCancelled { await cancelZaloLogin(api) }
-            throw error
         }
-        try await waitForZaloLogin(api)
     }
-    private func waitForZaloLogin(_ api: ZaloAPI) async throws {
+
+    private func runLogin(_ api: ZaloAPI, begin: () async throws -> Void) async throws {
+        let current = generation
+        var started = false
         do {
-            for _ in 0..<190 {
-                try Task.checkCancellation()
-                let login = try await api.status()
-                qrStatus = login.state
-                qrImage = login.image
-                if login.state == "connected", !login.userID.isEmpty {
-                    qrImage = ""
-                    await activate(login, interactive: true)
-                    return
-                }
-                if login.state == "password_failed" {
-                    throw ZaloPasswordLoginError(message: login.error ?? "Không thể đăng nhập bằng mật khẩu.")
-                }
-                if login.state == "failed" || login.state == "expired" { throw ZaloError.loginFailed }
-                try await Task.sleep(for: .seconds(1))
-            }
-            throw ZaloError.loginFailed
+            try await begin()
+            started = true
+            try await waitForZaloLogin(generation: current) { try await api.status() }
         } catch {
-            await cancelZaloLogin(api)
-            qrImage = ""; qrStatus = ""
+            if current == generation {
+                qrImage = ""; qrStatus = ""
+                if started || Task.isCancelled { await cancelZaloLogin(api) }
+            }
             throw error
         }
+    }
+
+    func waitForZaloLogin(generation current: UUID, status: () async throws -> ZaloLogin) async throws {
+        for _ in 0..<190 {
+            try Task.checkCancellation()
+            guard generation == current else { throw CancellationError() }
+            let login = try await status()
+            // Unix socket requests can finish after the sign-in form is dismissed.
+            try Task.checkCancellation()
+            guard generation == current else { throw CancellationError() }
+            qrStatus = login.state
+            qrImage = login.image
+            if login.state == "connected", !login.userID.isEmpty {
+                qrImage = ""
+                await activate(login, interactive: true)
+                guard account == login.userID else { throw ZaloError.loginFailed }
+                return
+            }
+            if login.state == "password_failed" {
+                throw ZaloPasswordLoginError(message: login.error ?? "Không thể đăng nhập bằng mật khẩu.")
+            }
+            if login.state == "failed" || login.state == "expired" {
+                if let message = login.error, ["Zalo account is already connected in another slot",
+                    "Zalo account does not match the saved account slot"].contains(message) {
+                    throw ZaloPasswordLoginError(message: message)
+                }
+                throw ZaloError.loginFailed
+            }
+            try await Task.sleep(for: .seconds(1))
+        }
+        throw ZaloError.loginFailed
     }
     private func cancelZaloLogin(_ api: ZaloAPI) async {
         await Task.detached {

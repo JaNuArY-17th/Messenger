@@ -233,6 +233,16 @@ func (s *state) forwardMessage(w http.ResponseWriter, r *http.Request) {
 								failed++
 								continue
 							}
+							if requiresFileUpload(tmpPath) {
+								recorder := &quickPhotoResponse{header: make(http.Header)}
+								s.sendUploadedAsyncFile(recorder, r, c, account, t, tid, typ, tmpPath)
+								if recorder.status == http.StatusOK {
+									succeeded++
+								} else {
+									failed++
+								}
+								continue
+							}
 							up, err := c.UploadAttachment(r.Context(), tid, typ, model.NewStringAttachment(tmpPath))
 							if err != nil || len(up) == 0 || up[0].Image == nil || up[0].Image.PhotoID == "" {
 								failed++

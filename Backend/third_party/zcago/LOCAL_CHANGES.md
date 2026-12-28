@@ -6,3 +6,5 @@ Local fork of github.com/amrakk/zcago v0.3.0 (MIT, see LICENSE).
 - Preserve complete attachment objects, including additional photo URL fields.
 - Decode history pages per message and expose the server's pagination flag and invalid-record status.
 - Use the documented initial history cursor and retain the distinction between user and group responses.
+- Stream multipart uploads with two workers, hash files during reads and validate upload IDs and URLs.
+- Register upload watches before dispatch and bound callback waits by cancellation and timeout.

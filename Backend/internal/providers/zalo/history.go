@@ -222,6 +222,19 @@ func (s *state) triggerSync() {
 	}
 }
 
+// Keep the cursor comparison contiguous so SQLite can seek directly
+// into zalo_message_time_desc, including when timestamps tie.
+func (s *state) hasHistoryBefore(ctx context.Context, account, key string, before int64, beforeID string) (bool, error) {
+	var found bool
+	var err error
+	if before == 0 {
+		err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM zalo_messages WHERE account=? AND thread=?)`, account, key).Scan(&found)
+	} else {
+		err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM zalo_messages WHERE account=? AND thread=? AND (ts,id)<(?,?))`, account, key, before, beforeID).Scan(&found)
+	}
+	return found, err
+}
+
 // Fetch account pages until this thread has an older message. The service can
 // retain only a limited history, so an exhausted queue is distinct from failure.
 func (s *state) fetchHistory(ctx context.Context, account, key string, typ model.ThreadType, before int64, beforeID string) (string, error) {
@@ -232,12 +245,11 @@ func (s *state) fetchHistory(ctx context.Context, account, key string, typ model
 		return "unavailable", errors.New("Zalo listener is not connected")
 	}
 	for i := 0; i < 20; i++ {
-		var found int
-		err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM zalo_messages WHERE account=? AND thread=? AND (?=0 OR ts<? OR (ts=? AND id<?)))`, account, key, before, before, before, beforeID).Scan(&found)
+		found, err := s.hasHistoryBefore(ctx, account, key, before, beforeID)
 		if err != nil {
 			return "unavailable", err
 		}
-		if found > 0 {
+		if found {
 			return "loaded", nil
 		}
 		req, more := h.request(ctx, typ)
@@ -258,12 +270,12 @@ func (s *state) fetchHistory(ctx context.Context, account, key string, typ model
 			case <-req.done:
 				waiting = false
 			case <-ticker.C:
-				err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM zalo_messages WHERE account=? AND thread=? AND (?=0 OR ts<? OR (ts=? AND id<?)))`, account, key, before, before, before, beforeID).Scan(&found)
+				found, err := s.hasHistoryBefore(ctx, account, key, before, beforeID)
 				if err != nil {
 					ticker.Stop()
 					return "unavailable", err
 				}
-				if found != 0 {
+				if found {
 					ticker.Stop()
 					return "loaded", nil
 				}
@@ -272,8 +284,8 @@ func (s *state) fetchHistory(ctx context.Context, account, key string, typ model
 		ticker.Stop()
 		if req.err != nil {
 			// Check once more in case preload completed as the request timed out.
-			err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM zalo_messages WHERE account=? AND thread=? AND (?=0 OR ts<? OR (ts=? AND id<?)))`, account, key, before, before, before, beforeID).Scan(&found)
-			if err == nil && found != 0 {
+			found, err := s.hasHistoryBefore(ctx, account, key, before, beforeID)
+			if err == nil && found {
 				return "loaded", nil
 			}
 			return "unavailable", req.err

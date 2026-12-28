@@ -92,3 +92,48 @@ final class SessionLifecycleTests: XCTestCase {
         XCTAssertNil(store.account)
     }
 }
+
+extension SessionLifecycleTests {
+    func testStaleInstagramReadCannotReplaceNewSession() async {
+        for fails in [false, true] {
+            let store = InstagramStore()
+            let gate = DispatchSemaphore(value: 0)
+            let (started, signal) = AsyncStream<Void>.makeStream()
+            let load = Task {
+                await store.start {
+                    signal.yield(())
+                    gate.wait()
+                    if fails { throw BackendAPIError.notReady }
+                    return nil
+                }
+            }
+            for await _ in started { break }
+            store.generation = UUID()
+            store.account = "new"
+            store.authState = .ready
+            gate.signal()
+            await load.value
+            XCTAssertEqual(store.authState, .ready)
+            XCTAssertEqual(store.account, "new")
+        }
+    }
+
+    func testLateZaloStatusCannotActivateClosedSlot() async throws {
+        for cancel in [false, true] {
+            let store = ZaloStore()
+            let attempt = Task {
+                try await store.waitForZaloLogin(generation: store.generation) {
+                    if cancel { withUnsafeCurrentTask { $0?.cancel() } }
+                    else { store.generation = UUID() }
+                    return ZaloLogin(state: "connected", userID: "fixture", name: "", avatarURL: "", image: "", error: nil)
+                }
+            }
+            do {
+                try await attempt.value
+                XCTFail("Late login result should be ignored")
+            } catch is CancellationError {}
+            XCTAssertNil(store.account)
+            XCTAssertFalse(store.needsPostLoginImportPrompt)
+        }
+    }
+}
