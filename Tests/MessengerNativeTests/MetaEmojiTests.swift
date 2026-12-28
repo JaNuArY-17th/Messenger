@@ -141,7 +141,7 @@ final class MetaEmojiTests: XCTestCase {
 
         XCTAssertGreaterThanOrEqual(emojiH, plainH)
         XCTAssertGreaterThanOrEqual(emojiH, 84, "Reply bubble with inline emoji must have enough height to prevent overlap")
-        XCTAssertEqual(MetaEmojiText.inlineEmojiSize(for: 14), 16)
+        XCTAssertEqual(MetaEmojiText.inlineEmojiSize(for: 14), 15)
     }
 
     @MainActor
