@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::{Context as _, bail, ensure};
 use messenger_core::api::BackendClient;
 use messenger_core::api::messenger::MessengerApi;
+use messenger_core::api::whatsapp::WhatsAppApi;
 use messenger_core::usecase::media_url::{
     accepts_instagram_cdn, accepts_zalo_cdn, backend_attachment_id, giphy_id,
 };
@@ -32,6 +33,8 @@ pub struct MediaFetcher {
 enum Source {
     /// Messenger: the backend downloads with the account's session and checks the URL itself.
     Backend(Option<BackendClient>),
+    /// WhatsApp: the backend serves relative `/v1/whatsapp/...` media routes scoped to the account.
+    WhatsApp(Option<BackendClient>),
     /// Public URLs, loaded without cookies from the provider's own hosts only.
     Cdn { accepts: fn(&str) -> bool, fallbacks: Fallbacks },
 }
@@ -55,6 +58,10 @@ impl MediaFetcher {
                     bail!("unsupported media URL")
                 })
             }
+            Source::WhatsApp(client) => {
+                let api = WhatsAppApi::new(client.clone().context("the backend is not running")?);
+                Ok(api.media_url(url).await?)
+            }
             Source::Cdn { accepts, fallbacks } => {
                 let (accepts, url) = (*accepts, url.to_owned());
                 let fallback = lock(fallbacks).get(&url).cloned();
@@ -75,6 +82,10 @@ pub(crate) fn fetcher(s: &Session) -> MediaFetcher {
         Driver::Messenger(state) => Source::Backend(state.client()),
         Driver::Instagram(_) => Source::Cdn { accepts: accepts_instagram_cdn, fallbacks: Fallbacks::default() },
         Driver::Zalo(state) => Source::Cdn { accepts: accepts_zalo_cdn, fallbacks: state.fallbacks.clone() },
+        Driver::Telegram(state) => Source::Backend(state.core.client.clone()),
+        Driver::WhatsApp(state) => {
+            Source::WhatsApp(state.core.client.clone().zip(s.account_id.clone()).map(|(c, a)| c.scoped(a)))
+        }
     };
     MediaFetcher { source }
 }
@@ -94,7 +105,8 @@ pub(crate) fn media_url(s: &Session, attachment_id: &str) -> Option<String> {
             url
         }),
         Driver::Instagram(_) => accepts_instagram_cdn(attachment_id).then(|| attachment_id.to_owned()),
-        Driver::Zalo(_) => None,
+        Driver::WhatsApp(_) => attachment_id.starts_with("/v1/whatsapp/").then(|| attachment_id.to_owned()),
+        Driver::Zalo(_) | Driver::Telegram(_) => None,
     }
 }
 

@@ -29,7 +29,7 @@ pub(crate) fn unified_rows(s: &Session) -> &[Conversation] {
     match &s.driver {
         Driver::Messenger(state) => state.inbox_threads(),
         Driver::Instagram(state) if s.selected_folder != InboxFolder::Chats => state.chat_threads(),
-        Driver::Instagram(_) | Driver::Zalo(_) => &s.threads,
+        Driver::Instagram(_) | Driver::Zalo(_) | Driver::Telegram(_) | Driver::WhatsApp(_) => &s.threads,
     }
 }
 
@@ -38,6 +38,8 @@ pub(crate) fn is_group(s: &Session, thread_id: &str) -> bool {
         Driver::Messenger(state) => state.is_group(thread_id).unwrap_or(false),
         Driver::Instagram(state) => state.is_group(thread_id),
         Driver::Zalo(state) => state.is_group(thread_id),
+        Driver::Telegram(state) => state.is_group(thread_id),
+        Driver::WhatsApp(state) => state.is_group(thread_id),
     }
 }
 
@@ -46,6 +48,8 @@ pub(crate) fn shared_page(s: &Session, before: SharedCursor, cx: &App) -> Task<a
         ProviderId::Messenger => crate::messenger::shared_page(s, before, cx),
         ProviderId::Instagram => crate::instagram::shared_page(s, before, cx),
         ProviderId::Zalo => crate::zalo::shared_page(s, before, cx),
+        ProviderId::Telegram => crate::telegram::shared_page(s, before, cx),
+        ProviderId::WhatsApp => crate::whatsapp::shared_page(s, before, cx),
     }
 }
 

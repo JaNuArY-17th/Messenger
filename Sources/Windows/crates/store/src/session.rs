@@ -115,6 +115,8 @@ macro_rules! commands {
                     ProviderId::Messenger => crate::messenger::$name(self, $($arg,)* cx),
                     ProviderId::Instagram => crate::instagram::$name(self, $($arg,)* cx),
                     ProviderId::Zalo => crate::zalo::$name(self, $($arg,)* cx),
+                    ProviderId::Telegram => crate::telegram::$name(self, $($arg,)* cx),
+                    ProviderId::WhatsApp => crate::whatsapp::$name(self, $($arg,)* cx),
                 }
             }
         )* }

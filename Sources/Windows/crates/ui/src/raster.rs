@@ -109,6 +109,8 @@ pub(crate) fn logo(provider: ProviderId, px: u32) -> RgbaImage {
         ProviderId::Messenger => resource!("Icons/messenger-logo.png"),
         ProviderId::Instagram => nearest!("provider-instagram-color"),
         ProviderId::Zalo => nearest!("zalo-logo"),
+        ProviderId::Telegram => nearest!("telegram-logo"),
+        ProviderId::WhatsApp => nearest!("whatsapp-logo"),
     };
     let source = image::ImageReader::new(Cursor::new(png)).with_guessed_format().ok().and_then(|r| r.decode().ok());
     let mut logo = resized(&source.expect("bundled logos are valid").into_rgba8(), px, px);

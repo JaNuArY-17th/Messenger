@@ -64,7 +64,7 @@ fn can_edit_nickname(session: &Session, member: &ThreadParticipant) -> bool {
             !e2ee && session.participants.len() > 1 && session.participants.iter().any(|member| member.is_self)
         }
         ProviderId::Zalo => member.can_edit_nickname == Some(true) && !member.is_self,
-        ProviderId::Instagram => false,
+        ProviderId::Instagram | ProviderId::Telegram | ProviderId::WhatsApp => false,
     }
 }
 

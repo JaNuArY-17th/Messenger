@@ -16,7 +16,7 @@ fn rules(provider: ProviderId) -> Option<(&'static [&'static str; 8], &'static s
     match provider {
         ProviderId::Messenger => Some((&MESSENGER_COOKIES, "c_user")),
         ProviderId::Instagram => Some((&INSTAGRAM_COOKIES, "ds_user_id")),
-        ProviderId::Zalo => None,
+        ProviderId::Zalo | ProviderId::Telegram | ProviderId::WhatsApp => None,
     }
 }
 
@@ -125,6 +125,10 @@ impl CookieLoginDraft {
         let other = match provider {
             ProviderId::Messenger => ProviderId::Instagram,
             ProviderId::Instagram | ProviderId::Zalo => ProviderId::Messenger,
+            ProviderId::Telegram | ProviderId::WhatsApp => {
+                self.status = CookieLoginStatus::WrongPlatform;
+                return;
+            }
         };
         if provider == ProviderId::Zalo || validated_cookies(other, &parsed).is_some() {
             self.status = CookieLoginStatus::WrongPlatform;

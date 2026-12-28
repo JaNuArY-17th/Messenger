@@ -15,7 +15,7 @@ final class CallCoordinator {
             switch account.provider {
             case .messenger: adapter = MessengerCallAdapter()
             case .instagram: adapter = InstagramCallAdapter()
-            case .zalo: continue
+            case .zalo, .telegram, .whatsapp: continue
             }
             let session = CallWebSession(account: account, adapter: adapter)
             session.onIncoming = { [weak self] session in self?.incoming(session) }

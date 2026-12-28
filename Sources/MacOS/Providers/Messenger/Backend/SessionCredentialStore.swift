@@ -81,10 +81,18 @@ enum SessionCredentialStore {
     }
 
     private static func baseQuery(provider: MessagingProviderID) -> [String: Any] {
-        [
+        let keychainAccount: String
+        switch provider {
+        case .messenger: keychainAccount = account
+        case .instagram: keychainAccount = "instagram-session-cookies"
+        case .zalo: keychainAccount = "zalo-session"
+        case .telegram: keychainAccount = "telegram-session"
+        case .whatsapp: keychainAccount = "whatsapp-session"
+        }
+        return [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: provider == .messenger ? account : "instagram-session-cookies"
+            kSecAttrAccount as String: keychainAccount
         ]
     }
 }

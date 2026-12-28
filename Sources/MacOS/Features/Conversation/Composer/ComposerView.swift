@@ -463,7 +463,11 @@ struct ComposerView: View {
                         .accessibilityLabel(store.l10n.createPoll)
                         .disabled(store.isSendingFile || store.isSendingPickerMedia)
                         .appPopover(isPresented: $isPollComposerPresented, arrowEdge: .bottom) {
-                            PollCreationView(store: store, onClose: { isPollComposerPresented = false })
+                            if store.activeProviderID == .whatsapp, let wa = store.session as? WhatsAppStore {
+                                WhatsAppPollCreatorView(store: wa, onClose: { isPollComposerPresented = false })
+                            } else {
+                                PollCreationView(store: store, onClose: { isPollComposerPresented = false })
+                            }
                         }
                     }
                 }

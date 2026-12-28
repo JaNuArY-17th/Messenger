@@ -23,6 +23,12 @@ pub(super) struct SignIn {
     /// Shown inside the dialog, which closes once the shown provider is connected.
     modal: bool,
     pub cookies: Vec<Field>,
+    pub telegram_fields: Vec<Field>,
+    pub telegram_phone_mode: bool,
+    pub telegram_credentials_open: bool,
+    telegram_qr_attempted: bool,
+    pub whatsapp_fields: Vec<Field>,
+    pub whatsapp_pair_mode: bool,
     pub draft: CookieLoginDraft,
     submission: Option<SubmissionId>,
     pub step: Vec<Field>,
@@ -40,7 +46,7 @@ fn cookie_names(provider: ProviderId) -> &'static [&'static str] {
     match provider {
         ProviderId::Messenger => &["c_user", "xs", "datr", "sb", "fr", "wd", "ps_l", "ps_n"],
         ProviderId::Instagram => &["sessionid", "csrftoken", "ds_user_id", "mid", "ig_did", "rur", "shbid", "shbts"],
-        ProviderId::Zalo => &[],
+        ProviderId::Zalo | ProviderId::Telegram | ProviderId::WhatsApp => &[],
     }
 }
 
@@ -85,6 +91,12 @@ impl SignIn {
             provider,
             modal,
             cookies: Vec::new(),
+            telegram_fields: Vec::new(),
+            telegram_phone_mode: false,
+            telegram_credentials_open: false,
+            telegram_qr_attempted: false,
+            whatsapp_fields: Vec::new(),
+            whatsapp_pair_mode: false,
             draft: CookieLoginDraft::default(),
             submission: None,
             step: Vec::new(),
@@ -138,6 +150,26 @@ impl SignIn {
                 self.field(name, name, !plain, window, cx)
             })
             .collect();
+        self.telegram_fields = if self.provider == ProviderId::Telegram {
+            vec![
+                self.field("api_id", "API ID", false, window, cx),
+                self.field("api_hash", "API Hash", true, window, cx),
+                self.field("phone", "+1 555 123 4567", false, window, cx),
+                self.field("code", "12345", false, window, cx),
+                self.field("password", "2FA password", true, window, cx),
+            ]
+        } else {
+            Vec::new()
+        };
+        self.whatsapp_fields = if self.provider == ProviderId::WhatsApp {
+            vec![self.field("phone", "+15551234567", false, window, cx)]
+        } else {
+            Vec::new()
+        };
+        self.whatsapp_pair_mode = false;
+        self.telegram_phone_mode = false;
+        self.telegram_credentials_open = false;
+        self.telegram_qr_attempted = false;
         self.step = Vec::new();
         self.step_fields = Vec::new();
         self.image = None;
@@ -164,7 +196,13 @@ impl SignIn {
                     cx.notify();
                 }
             }
-            InputEvent::PressEnter { .. } => this.submit(cx),
+            InputEvent::PressEnter { .. } => {
+                if this.provider == ProviderId::Telegram && matches!(id.as_str(), "api_id" | "api_hash") {
+                    this.save_telegram_credentials(cx);
+                } else {
+                    this.submit(cx);
+                }
+            }
             _ => {}
         });
         Field { name: name.to_owned(), secret, input, _events: events }
@@ -176,6 +214,7 @@ impl SignIn {
         let session = session.read(cx);
         let ready = session.auth == AuthState::Ready;
         let (busy, failed) = (session.login.busy, session.login.error.is_some());
+        let telegram_login = session.login.clone();
         let fields = session.login.fields.clone();
         let image = session.login.qr_image.clone();
 
@@ -205,6 +244,16 @@ impl SignIn {
                 (bytes, image)
             });
         }
+        if self.provider == ProviderId::Telegram {
+            let login = &telegram_login;
+            if login.telegram_configured == Some(true) && !login.busy && login.error.is_none()
+                && !self.telegram_phone_mode && !self.telegram_qr_attempted
+                && login.auth_step.as_deref().unwrap_or("idle") == "idle"
+            {
+                self.telegram_qr_attempted = true;
+                self.request(LoginRequest::Qr, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -220,10 +269,162 @@ impl SignIn {
         self.session(cx).update(cx, |session, cx| session.cancel_sign_in(cx));
     }
 
+    /// Starts Telegram QR login after credentials have been saved.
+    pub fn start_telegram_qr(&mut self, cx: &mut Context<Self>) {
+        if self.session(cx).read(cx).login.busy {
+            return;
+        }
+        self.telegram_qr_attempted = true;
+        self.request(LoginRequest::Qr, cx);
+    }
+
+    pub fn save_telegram_credentials(&mut self, cx: &mut Context<Self>) {
+        let value = |name: &str, cx: &App| -> String {
+            self.telegram_fields
+                .iter()
+                .find(|field| field.name == name)
+                .map(|field| field.input.read(cx).value().trim().to_owned())
+                .unwrap_or_default()
+        };
+        let api_id = value("api_id", cx).parse::<i64>().ok().filter(|id| *id > 0);
+        let api_hash = Some(value("api_hash", cx)).filter(|hash| !hash.is_empty());
+        if let (Some(api_id), Some(api_hash)) = (api_id, api_hash) {
+            self.telegram_qr_attempted = false;
+            self.telegram_credentials_open = false;
+            self.request(LoginRequest::TelegramConfig { api_id, api_hash }, cx);
+        }
+    }
+
+    pub fn set_telegram_phone_mode(&mut self, phone: bool, cx: &mut Context<Self>) {
+        if self.telegram_phone_mode == phone { return; }
+        self.telegram_phone_mode = phone;
+        self.telegram_qr_attempted = false;
+        let step = self.session(cx).read(cx).login.auth_step.clone();
+        if step.as_deref().is_some_and(|s| s != "idle") { self.cancel(cx); }
+        if !phone {
+            let session = self.session(cx);
+            let login = &session.read(cx).login;
+            if login.telegram_configured == Some(true) && !login.busy {
+                self.start_telegram_qr(cx);
+            }
+        }
+        self.focus_pending = phone;
+        cx.notify();
+    }
+
+    pub fn toggle_telegram_credentials(&mut self, cx: &mut Context<Self>) {
+        self.telegram_credentials_open = !self.telegram_credentials_open;
+        cx.notify();
+    }
+
+    pub fn cancel_telegram_step(&mut self, cx: &mut Context<Self>) {
+        self.telegram_phone_mode = true;
+        self.telegram_qr_attempted = false;
+        self.cancel(cx);
+    }
+
+    /// Submits the current Telegram auth step based on `login.auth_step`.
+    pub fn submit_telegram(&mut self, cx: &mut Context<Self>) {
+        if self.session(cx).read(cx).login.busy {
+            return;
+        }
+        let value = |name: &str, cx: &App| -> String {
+            self.telegram_fields
+                .iter()
+                .find(|field| field.name == name)
+                .map(|field| field.input.read(cx).value().trim().to_owned())
+                .unwrap_or_default()
+        };
+        let step = self.session(cx).read(cx).login.auth_step.clone().unwrap_or_default();
+        match step.as_str() {
+            "awaiting_code" => {
+                let code = value("code", cx);
+                if !code.is_empty() {
+                    self.request(LoginRequest::TelegramCode(code), cx);
+                }
+            }
+            "awaiting_password" => {
+                let password = value("password", cx);
+                if !password.is_empty() {
+                    self.request(LoginRequest::TelegramPassword(password), cx);
+                }
+            }
+            _ => {
+                let phone = value("phone", cx);
+                let api_id = value("api_id", cx).parse::<i64>().ok().filter(|id| *id > 0);
+                let api_hash = Some(value("api_hash", cx)).filter(|hash| !hash.is_empty());
+                if !phone.is_empty() {
+                    self.request(LoginRequest::TelegramPhone { phone, api_id, api_hash }, cx);
+                } else if let (Some(api_id), Some(api_hash)) = (api_id, api_hash) {
+                    self.request(LoginRequest::TelegramConfig { api_id, api_hash }, cx);
+                }
+            }
+        }
+    }
+
+    /// Submits the WhatsApp phone-number pairing request.
+    pub fn submit_whatsapp(&mut self, cx: &mut Context<Self>) {
+        let session = self.session(cx);
+        let (busy, step) = {
+            let s = session.read(cx);
+            (s.login.busy, s.login.auth_step.clone().unwrap_or_default())
+        };
+        if busy {
+            return;
+        }
+        let pair_mode = self.whatsapp_pair_mode || step == "awaiting_pair_code";
+        let phone = self
+            .whatsapp_fields
+            .iter()
+            .find(|field| field.name == "phone")
+            .map(|field| field.input.read(cx).value().trim().to_owned())
+            .unwrap_or_default();
+        if pair_mode {
+            if phone.is_empty() {
+                session.update(cx, |s, cx| {
+                    s.login.error = Some(
+                        crate::widgets::text(
+                            "Vui lòng nhập số điện thoại kèm mã quốc gia.",
+                            "Please enter your phone number with country code.",
+                        )
+                        .to_owned(),
+                    );
+                    cx.notify();
+                });
+                return;
+            }
+            self.request(LoginRequest::WhatsAppPairPhone(phone), cx);
+        } else {
+            self.request(LoginRequest::Qr, cx);
+        }
+    }
+
+    pub fn set_whatsapp_pair_mode(&mut self, pair_mode: bool, cx: &mut Context<Self>) {
+        let step = self.session(cx).read(cx).login.auth_step.clone().unwrap_or_default();
+        let active_qr = step == "awaiting_qr";
+        let active_pair = step == "awaiting_pair_code";
+        if (pair_mode && active_qr) || (!pair_mode && active_pair) {
+            self.cancel(cx);
+        }
+        if self.whatsapp_pair_mode != pair_mode {
+            self.whatsapp_pair_mode = pair_mode;
+            if pair_mode {
+                self.focus_pending = true;
+            }
+            cx.notify();
+        }
+    }
+
     /// Enter or the main button: the native step when one is shown, else the cookies.
     pub fn submit(&mut self, cx: &mut Context<Self>) {
         if self.session(cx).read(cx).login.busy {
             return;
+        }
+        if self.provider == ProviderId::Telegram {
+            return self.submit_telegram(cx);
+        }
+        if self.provider == ProviderId::WhatsApp {
+            return self.submit_whatsapp(cx);
         }
         if !self.step.is_empty() {
             let answers = self
@@ -280,8 +481,8 @@ mod tests {
     #[test]
     fn arrows_wrap_around() {
         let all = ProviderId::ALL;
-        assert_eq!(neighbour(&all, ProviderId::Messenger, -1), ProviderId::Zalo);
-        assert_eq!(neighbour(&all, ProviderId::Zalo, 1), ProviderId::Messenger);
+        assert_eq!(neighbour(&all, ProviderId::Messenger, -1), ProviderId::WhatsApp);
+        assert_eq!(neighbour(&all, ProviderId::WhatsApp, 1), ProviderId::Messenger);
         assert_eq!(neighbour(&all[..1], ProviderId::Messenger, 1), ProviderId::Messenger);
         assert_eq!(neighbour(&[], ProviderId::Zalo, 1), ProviderId::Zalo);
     }

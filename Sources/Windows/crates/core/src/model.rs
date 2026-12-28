@@ -37,17 +37,21 @@ pub enum ProviderId {
     Messenger,
     Instagram,
     Zalo,
+    Telegram,
+    WhatsApp,
 }
 
 impl ProviderId {
     /// Every provider, in navigation order.
-    pub const ALL: [Self; 3] = [Self::Messenger, Self::Instagram, Self::Zalo];
+    pub const ALL: [Self; 5] = [Self::Messenger, Self::Instagram, Self::Zalo, Self::Telegram, Self::WhatsApp];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Messenger => "messenger",
             Self::Instagram => "instagram",
             Self::Zalo => "zalo",
+            Self::Telegram => "telegram",
+            Self::WhatsApp => "whatsapp",
         }
     }
 
@@ -57,6 +61,8 @@ impl ProviderId {
             Self::Messenger => "Messenger",
             Self::Instagram => "Instagram",
             Self::Zalo => "Zalo",
+            Self::Telegram => "Telegram",
+            Self::WhatsApp => "WhatsApp",
         }
     }
 
@@ -65,6 +71,8 @@ impl ProviderId {
             Self::Messenger => Capabilities::MESSENGER,
             Self::Instagram => Capabilities::INSTAGRAM,
             Self::Zalo => Capabilities::ZALO,
+            Self::Telegram => Capabilities::TELEGRAM,
+            Self::WhatsApp => Capabilities::WHATSAPP,
         }
     }
 }
@@ -78,7 +86,7 @@ impl std::fmt::Display for ProviderId {
 bitflags::bitflags! {
     /// What a provider supports; the UI hides everything else.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-    pub struct Capabilities: u32 {
+    pub struct Capabilities: u64 {
         const ATTACHMENTS = 1 << 0;
         const STICKERS = 1 << 1;
         const GIFS = 1 << 2;
@@ -99,6 +107,39 @@ bitflags::bitflags! {
         /// Replies may only quote text messages.
         const TEXT_REPLIES_ONLY = 1 << 17;
         const MENTIONS = 1 << 18;
+        // Telegram-exclusive capabilities.
+        const CHANNELS = 1 << 19;
+        const FORUM_TOPICS = 1 << 20;
+        const CHAT_FOLDERS = 1 << 21;
+        const SCHEDULED_MESSAGES = 1 << 22;
+        const SILENT_MESSAGES = 1 << 23;
+        const SPOILERS = 1 << 24;
+        const VIDEO_NOTES = 1 << 25;
+        const SAVED_MESSAGES = 1 << 26;
+        const BOT_COMMANDS = 1 << 27;
+        const AUTO_DELETE_TIMER = 1 << 28;
+        const QUIZ_POLLS = 1 << 29;
+        const CHANNEL_COMMENTS = 1 << 30;
+        const CONTACTS = 1 << 31;
+        // WhatsApp-exclusive capabilities.
+        const PAIR_PHONE = 1 << 32;
+        const HISTORY_SYNC = 1 << 33;
+        const COMMUNITIES = 1 << 34;
+        const NEWSLETTERS = 1 << 35;
+        const STATUS_STORIES = 1 << 36;
+        const BROADCAST_LISTS = 1 << 37;
+        const VIEW_ONCE = 1 << 38;
+        const DISAPPEARING_MESSAGES = 1 << 39;
+        const STARRED_MESSAGES = 1 << 40;
+        const KEEP_IN_CHAT = 1 << 41;
+        const GROUP_SAFETY_CONTROLS = 1 << 42;
+        const LOCATION_MESSAGES = 1 << 43;
+        const CONTACT_CARDS = 1 << 44;
+        const PLAYED_RECEIPTS = 1 << 45;
+        const NUMBER_LOOKUP = 1 << 46;
+        const PRIVACY_CONTROLS = 1 << 47;
+        const LABELS = 1 << 48;
+        const LID_RESOLUTION = 1 << 49;
 
         const MESSENGER = Self::ATTACHMENTS.bits() | Self::STICKERS.bits() | Self::GIFS.bits()
             | Self::REPLIES.bits() | Self::REACTIONS.bits() | Self::EDITING.bits()
@@ -113,6 +154,31 @@ bitflags::bitflags! {
             | Self::BLOCKING.bits() | Self::OUTBOX_RESOLUTION.bits() | Self::MENTIONS.bits();
         const ZALO = Self::PINNING.bits() | Self::OUTBOX_RESOLUTION.bits() | Self::REPLIES.bits()
             | Self::TEXT_REPLIES_ONLY.bits() | Self::MENTIONS.bits();
+        const TELEGRAM = Self::ATTACHMENTS.bits() | Self::STICKERS.bits() | Self::GIFS.bits()
+            | Self::REPLIES.bits() | Self::REACTIONS.bits() | Self::EDITING.bits()
+            | Self::UNSENDING.bits() | Self::FORWARDING.bits() | Self::POLLS.bits()
+            | Self::CONVERSATION_MANAGEMENT.bits() | Self::GROUPS.bits() | Self::PINNING.bits()
+            | Self::GROUP_MANAGEMENT.bits() | Self::DELETION.bits() | Self::BLOCKING.bits()
+            | Self::MENTIONS.bits() | Self::CHANNELS.bits() | Self::FORUM_TOPICS.bits()
+            | Self::CHAT_FOLDERS.bits() | Self::SCHEDULED_MESSAGES.bits()
+            | Self::SILENT_MESSAGES.bits() | Self::SPOILERS.bits() | Self::VIDEO_NOTES.bits()
+            | Self::SAVED_MESSAGES.bits() | Self::BOT_COMMANDS.bits()
+            | Self::AUTO_DELETE_TIMER.bits() | Self::QUIZ_POLLS.bits()
+            | Self::CHANNEL_COMMENTS.bits();
+        const WHATSAPP = Self::ATTACHMENTS.bits() | Self::STICKERS.bits()
+            | Self::REPLIES.bits() | Self::REACTIONS.bits() | Self::EDITING.bits()
+            | Self::UNSENDING.bits() | Self::FORWARDING.bits() | Self::POLLS.bits()
+            | Self::CONVERSATION_MANAGEMENT.bits() | Self::GROUPS.bits() | Self::PINNING.bits()
+            | Self::GROUP_MANAGEMENT.bits() | Self::DELETION.bits() | Self::BLOCKING.bits()
+            | Self::MENTIONS.bits() | Self::CONTACTS.bits()
+            | Self::PAIR_PHONE.bits() | Self::HISTORY_SYNC.bits() | Self::COMMUNITIES.bits()
+            | Self::NEWSLETTERS.bits() | Self::STATUS_STORIES.bits() | Self::BROADCAST_LISTS.bits()
+            | Self::VIEW_ONCE.bits() | Self::DISAPPEARING_MESSAGES.bits()
+            | Self::STARRED_MESSAGES.bits() | Self::KEEP_IN_CHAT.bits()
+            | Self::GROUP_SAFETY_CONTROLS.bits() | Self::LOCATION_MESSAGES.bits()
+            | Self::CONTACT_CARDS.bits() | Self::PLAYED_RECEIPTS.bits()
+            | Self::NUMBER_LOOKUP.bits() | Self::PRIVACY_CONTROLS.bits()
+            | Self::LABELS.bits() | Self::LID_RESOLUTION.bits();
     }
 }
 

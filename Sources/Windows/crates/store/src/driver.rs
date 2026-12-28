@@ -3,13 +3,15 @@ use std::collections::{HashMap, HashSet};
 
 use messenger_core::model::*;
 
-use crate::{Session, instagram, messenger, types::*, zalo};
+use crate::{Session, instagram, messenger, telegram, types::*, whatsapp, zalo};
 
 #[expect(clippy::large_enum_variant, reason = "one per session, never moved around")]
 pub(crate) enum Driver {
     Messenger(messenger::State),
     Instagram(instagram::State),
     Zalo(zalo::State),
+    Telegram(telegram::State),
+    WhatsApp(whatsapp::State),
 }
 
 impl Session {
@@ -18,6 +20,8 @@ impl Session {
             ProviderId::Messenger => Driver::Messenger(messenger::State::default()),
             ProviderId::Instagram => Driver::Instagram(instagram::State::default()),
             ProviderId::Zalo => Driver::Zalo(zalo::State::default()),
+            ProviderId::Telegram => Driver::Telegram(telegram::State::default()),
+            ProviderId::WhatsApp => Driver::WhatsApp(whatsapp::State::default()),
         };
         Self {
             provider,

@@ -80,6 +80,7 @@ public struct L10n: Sendable {
     public var calls: Calls { Calls(language: language) }
     public var searchUI: SearchUI { SearchUI(language: language) }
     public var errors: Errors { Errors(language: language) }
+    public var whatsapp: WhatsApp { WhatsApp(language: language) }
 
     public struct Common: Sendable {
         let language: AppLanguage
@@ -208,6 +209,169 @@ public struct L10n: Sendable {
         public var imageSendFailedRetry: String { s(.errorsImageSendFailedRetry) }
         public var noMessagesToMarkRead: String { s(.errorsNoMessagesToMarkRead) }
         public var imageExceedsLimit: String { s(.errorsImageExceedsLimit) }
+    }
+
+    public struct WhatsApp: Sendable {
+        let language: AppLanguage
+        private func s(_ key: L10nKey) -> String { L10nTable.string(key, language: language) }
+        private func f(_ key: L10nKey, _ args: CVarArg...) -> String {
+            let template = s(key)
+            #if DEBUG
+            if UserDefaults.standard.bool(forKey: L10nTable.debugShowKeysDefaultsKey) { return template }
+            #endif
+            return String(format: template, locale: language.locale, arguments: args)
+        }
+
+        public var linkTitle: String { s(.waLinkTitle) }
+        public var linkSubtitle: String { s(.waLinkSubtitle) }
+        public var modeQR: String { s(.waModeQR) }
+        public var modePhone: String { s(.waModePhone) }
+        public var qrLoadFailed: String { s(.waQRLoadFailed) }
+        public var generatingQR: String { s(.waGeneratingQR) }
+        public var qrExpiresPrefix: String { s(.waQRExpiresPrefix) }
+        public var qrInstructions: String { s(.waQRInstructions) }
+        public var refreshQR: String { s(.waRefreshQR) }
+        public var phoneLabel: String { s(.waPhoneLabel) }
+        public var pushNotificationToggle: String { s(.waPushNotificationToggle) }
+        public var pairCodeInstructions: String { s(.waPairCodeInstructions) }
+        public var copied: String { s(.waCopied) }
+        public var copyCode: String { s(.waCopyCode) }
+        public var pairPhoneHelp: String { s(.waPairPhoneHelp) }
+        public var requestingCode: String { s(.waRequestingCode) }
+        public var getPairingCode: String { s(.waGetPairingCode) }
+        public var requestNewCode: String { s(.waRequestNewCode) }
+        public var syncComplete: String { s(.waSyncComplete) }
+        public var syncing: String { s(.waSyncing) }
+        public func syncStatus(_ phase: String) -> String {
+            switch phase.lowercased() {
+            case "connecting": s(.waSyncConnecting)
+            case "bootstrap": s(.waSyncBootstrap)
+            case "recent": s(.waSyncRecent)
+            case "full": s(.waSyncFull)
+            case "done", "complete", "completed", "idle": s(.waSyncComplete)
+            default: s(.waSyncing)
+            }
+        }
+        public func syncChatsCount(_ count: Int) -> String { f(.waSyncChatsCount, count) }
+        public func syncMessagesCount(_ count: Int) -> String { f(.waSyncMessagesCount, count) }
+        public var loadOlder: String { s(.waLoadOlder) }
+        public var filterAll: String { s(.waFilterAll) }
+        public var filterUnread: String { s(.waFilterUnread) }
+        public var filterCommunities: String { s(.waFilterCommunities) }
+        public var filterNewsletters: String { s(.waFilterNewsletters) }
+        public var filterBroadcasts: String { s(.waFilterBroadcasts) }
+        public var filterStatus: String { s(.waFilterStatus) }
+        public var filterStarred: String { s(.waFilterStarred) }
+        public var noCommunities: String { s(.waNoCommunities) }
+        public var noCommunitiesDesc: String { s(.waNoCommunitiesDesc) }
+        public func communityMeta(members: Int, groups: Int) -> String { f(.waCommunityMeta, members, groups) }
+        public var announcements: String { s(.waAnnouncements) }
+        public var noNewsletters: String { s(.waNoNewsletters) }
+        public var noNewslettersDesc: String { s(.waNoNewslettersDesc) }
+        public func followersCount(_ count: Int) -> String { f(.waFollowersCount, count) }
+        public var following: String { s(.waFollowing) }
+        public var follow: String { s(.waFollow) }
+        public var noRecentUpdates: String { s(.waNoRecentUpdates) }
+        public func viewsCount(_ count: Int) -> String { f(.waViewsCount, count) }
+        public var postStatusTitle: String { s(.waPostStatusTitle) }
+        public var statusPlaceholder: String { s(.waStatusPlaceholder) }
+        public var post: String { s(.waPost) }
+        public var mediaStatus: String { s(.waMediaStatus) }
+        public var mediaStatusUpdate: String { s(.waMediaStatusUpdate) }
+        public var broadcastNotice: String { s(.waBroadcastNotice) }
+        public var noBroadcasts: String { s(.waNoBroadcasts) }
+        public var noBroadcastsDesc: String { s(.waNoBroadcastsDesc) }
+        public func recipientsCount(_ count: Int) -> String { f(.waRecipientsCount, count) }
+        public var searchStarredPlaceholder: String { s(.waSearchStarredPlaceholder) }
+        public var noStarred: String { s(.waNoStarred) }
+        public var noStarredDesc: String { s(.waNoStarredDesc) }
+        public var jump: String { s(.waJump) }
+        public var unstar: String { s(.waUnstar) }
+        public var viewOnceVideo: String { s(.waViewOnceVideo) }
+        public var viewOnceVoice: String { s(.waViewOnceVoice) }
+        public var viewOncePhoto: String { s(.waViewOncePhoto) }
+        public var viewOnceUnavailable: String { s(.waViewOnceUnavailable) }
+        public var opened: String { s(.waOpened) }
+        public var reveal: String { s(.waReveal) }
+        public var keptBadge: String { s(.waKeptBadge) }
+        public var copyPhone: String { s(.waCopyPhone) }
+        public var chat: String { s(.waChat) }
+        public var liveLocation: String { s(.waLiveLocation) }
+        public var location: String { s(.waLocation) }
+        public var openInMaps: String { s(.waOpenInMaps) }
+        public var createPoll: String { s(.waCreatePoll) }
+        public var pollQuestion: String { s(.waPollQuestion) }
+        public func pollOption(_ index: Int) -> String { f(.waPollOption, index) }
+        public var addOption: String { s(.waAddOption) }
+        public var allowMultiple: String { s(.waAllowMultiple) }
+        public var sendPoll: String { s(.waSendPoll) }
+        public var disappearingMessages: String { s(.waDisappearingMessages) }
+        public var timerOff: String { s(.waTimerOff) }
+        public var timer24h: String { s(.waTimer24h) }
+        public var timer7d: String { s(.waTimer7d) }
+        public var timer90d: String { s(.waTimer90d) }
+        public var groupSafetyTitle: String { s(.waGroupSafetyTitle) }
+        public var groupTopic: String { s(.waGroupTopic) }
+        public var updateTopicPlaceholder: String { s(.waUpdateTopicPlaceholder) }
+        public var announceOnly: String { s(.waAnnounceOnly) }
+        public var lockedInfo: String { s(.waLockedInfo) }
+        public var joinApproval: String { s(.waJoinApproval) }
+        public var whoCanAddMembers: String { s(.waWhoCanAddMembers) }
+        public var allMembers: String { s(.waAllMembers) }
+        public var adminsOnly: String { s(.waAdminsOnly) }
+        public var applySafety: String { s(.waApplySafety) }
+        public var inviteLink: String { s(.waInviteLink) }
+        public var loadLink: String { s(.waLoadLink) }
+        public var revokeReset: String { s(.waRevokeReset) }
+        public var joinViaCodePlaceholder: String { s(.waJoinViaCodePlaceholder) }
+        public var join: String { s(.waJoin) }
+        public func pendingJoinRequests(_ count: Int) -> String { f(.waPendingJoinRequests, count) }
+        public var approve: String { s(.waApprove) }
+        public var reject: String { s(.waReject) }
+        public var settingsAccountSubtitleDefault: String { s(.waSettingsAccountSubtitleDefault) }
+        public var settingsActive: String { s(.waSettingsActive) }
+        public func settingsChatsCount(_ count: Int) -> String { f(.waSettingsChatsCount, count) }
+        public var settingsHistorySync: String { s(.waSettingsHistorySync) }
+        public var settingsRefresh: String { s(.waSettingsRefresh) }
+        public var settingsDefaultTimer: String { s(.waSettingsDefaultTimer) }
+        public var settingsDefaultTimerSubtitle: String { s(.waSettingsDefaultTimerSubtitle) }
+        public var settingsLabels: String { s(.waSettingsLabels) }
+        public func settingsLabelsCount(_ count: Int) -> String { f(.waSettingsLabelsCount, count) }
+        public var settingsLinkedSession: String { s(.waSettingsLinkedSession) }
+        public var settingsUnlink: String { s(.waSettingsUnlink) }
+        public var settingsUnlinkTitle: String { s(.waSettingsUnlinkTitle) }
+        public var settingsUnlinkMessage: String { s(.waSettingsUnlinkMessage) }
+        public func settingsLinkedDevices(_ count: Int) -> String { f(.waSettingsLinkedDevices, count) }
+        public var settingsNoDevices: String { s(.waSettingsNoDevices) }
+        public var settingsNoDevicesSubtitle: String { s(.waSettingsNoDevicesSubtitle) }
+        public func settingsDeviceTitle(_ id: Int) -> String { f(.waSettingsDeviceTitle, id) }
+        public var checkNumberTitle: String { s(.waCheckNumberTitle) }
+        public var check: String { s(.waCheck) }
+        public var notOnWhatsApp: String { s(.waNotOnWhatsApp) }
+        public var privacyTitle: String { s(.waPrivacyTitle) }
+        public var privacyLastSeen: String { s(.waPrivacyLastSeen) }
+        public var privacyOnline: String { s(.waPrivacyOnline) }
+        public var privacyProfile: String { s(.waPrivacyProfile) }
+        public var privacyStatus: String { s(.waPrivacyStatus) }
+        public var privacyReadReceipts: String { s(.waPrivacyReadReceipts) }
+        public var privacyGroupAdd: String { s(.waPrivacyGroupAdd) }
+        public var privacyCallAdd: String { s(.waPrivacyCallAdd) }
+        public var privacyMessages: String { s(.waPrivacyMessages) }
+        public var privacyDefense: String { s(.waPrivacyDefense) }
+        public var privacyStickers: String { s(.waPrivacyStickers) }
+        public var privacyEveryone: String { s(.waPrivacyEveryone) }
+        public var privacyContacts: String { s(.waPrivacyContacts) }
+        public var privacyContactsExcept: String { s(.waPrivacyContactsExcept) }
+        public var privacyNobody: String { s(.waPrivacyNobody) }
+        public var privacyMatchLastSeen: String { s(.waPrivacyMatchLastSeen) }
+        public var privacyOn: String { s(.waPrivacyOn) }
+        public var privacyOff: String { s(.waPrivacyOff) }
+        public var privacyKnownContacts: String { s(.waPrivacyKnownContacts) }
+        public var privacyStandard: String { s(.waPrivacyStandard) }
+        public func blocklistTitle(_ count: Int) -> String { f(.waBlocklistTitle, count) }
+        public var blocklistPlaceholder: String { s(.waBlocklistPlaceholder) }
+        public var block: String { s(.waBlock) }
+        public var unblock: String { s(.waUnblock) }
     }
 
     public struct Inbox: Sendable {

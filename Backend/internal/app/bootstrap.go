@@ -8,6 +8,8 @@ import (
 	"messenger-native/backend/internal/providers/instagram"
 	"messenger-native/backend/internal/providers/messenger"
 	"messenger-native/backend/internal/providers/messenger/auth"
+	"messenger-native/backend/internal/providers/telegram"
+	"messenger-native/backend/internal/providers/whatsapp"
 	"messenger-native/backend/internal/providers/zalo"
 	"os"
 )
@@ -16,7 +18,15 @@ func registeredProviders() map[provider.ID]provider.Runtime {
 	runtime := messenger.Runtime{}
 	ig := instagram.Runtime{}
 	za := zalo.Runtime{}
-	return map[provider.ID]provider.Runtime{runtime.ID(): runtime, ig.ID(): ig, za.ID(): za}
+	tg := telegram.Runtime{}
+	wa := whatsapp.Runtime{}
+	return map[provider.ID]provider.Runtime{
+		runtime.ID(): runtime,
+		ig.ID():      ig,
+		za.ID():      za,
+		tg.ID():      tg,
+		wa.ID():      wa,
+	}
 }
 
 func Run(args []string) int {

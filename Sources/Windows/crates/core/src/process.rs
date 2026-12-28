@@ -84,6 +84,8 @@ pub fn provider_dir(root: &Path, provider: ProviderId) -> PathBuf {
         ProviderId::Messenger => root.to_path_buf(),
         ProviderId::Instagram => root.join("Instagram"),
         ProviderId::Zalo => root.join("Zalo"),
+        ProviderId::Telegram => root.join("Telegram"),
+        ProviderId::WhatsApp => root.join("WhatsApp"),
     }
 }
 

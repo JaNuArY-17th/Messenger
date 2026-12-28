@@ -24,6 +24,8 @@ pub fn provider_tint(provider: ProviderId) -> Hsla {
         ProviderId::Messenger => rgb(0x0085ff),
         ProviderId::Instagram => rgb(0xcc2b7d),
         ProviderId::Zalo => rgb(0x0180c6),
+        ProviderId::Telegram => rgb(0x26a5e4),
+        ProviderId::WhatsApp => rgb(0x0f7a41),
     }
     .into()
 }

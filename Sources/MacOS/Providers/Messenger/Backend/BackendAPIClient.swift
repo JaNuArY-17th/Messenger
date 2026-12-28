@@ -6,16 +6,15 @@ struct BackendAPIClient: Sendable {
     let dataDirectory: URL?
 
     @MainActor
-    init(socketPath: String, accountID: String? = nil, dataDirectory: URL? = nil) {
+    init(socketPath: String, accountID: String? = nil, dataDirectory: URL? = nil, allowSharedFallback: Bool = true) {
         self.socketPath = socketPath
-        self.accountID = accountID ?? BackendProcess.shared.activeAccountID
+        self.accountID = accountID ?? (allowSharedFallback ? BackendProcess.shared.activeAccountID : nil)
         self.dataDirectory = dataDirectory ?? BackendProcess.dataDirectoriesBySocket[socketPath]
     }
 
     @MainActor
-
     func scoped(to accountID: String) -> BackendAPIClient {
-        BackendAPIClient(socketPath: socketPath, accountID: accountID, dataDirectory: dataDirectory)
+        BackendAPIClient(socketPath: socketPath, accountID: accountID, dataDirectory: dataDirectory, allowSharedFallback: false)
     }
 
     func get<Value: Decodable & Sendable>(_ path: String) async throws -> Value {

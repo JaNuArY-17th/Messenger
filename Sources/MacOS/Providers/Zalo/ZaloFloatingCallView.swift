@@ -22,6 +22,7 @@ struct ZaloFloatingCallView: View {
     @State private var showDevices = false
     @State private var isHoveringHandle = false
     @State private var didPushDragCursor = false
+    @State private var swapPrimaryVideo = false
 
     var body: some View {
         Group {
@@ -46,6 +47,14 @@ struct ZaloFloatingCallView: View {
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                     mode = .full
                 }
+            }
+            if newPhase == .idle {
+                swapPrimaryVideo = false
+            }
+        }
+        .onChange(of: calls.cameraOn) { _, isOn in
+            if !isOn {
+                swapPrimaryVideo = false
             }
         }
         .onDisappear {
@@ -139,8 +148,8 @@ struct ZaloFloatingCallView: View {
                     )
             }
 
-            if !calls.remoteFrames.isEmpty {
-                videoGrid
+            if hasVideoSection {
+                videoSection
             }
 
             fullControlsRow
@@ -148,7 +157,7 @@ struct ZaloFloatingCallView: View {
         .padding(.top, 6)
         .padding(.horizontal, 14)
         .padding(.bottom, 14)
-        .frame(width: calls.remoteFrames.isEmpty ? 286 : 320)
+        .frame(width: hasVideoSection ? 320 : 286)
         .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .zaloFloatingCallSurface(
             RoundedRectangle(cornerRadius: 20, style: .continuous),
@@ -246,24 +255,99 @@ struct ZaloFloatingCallView: View {
         }
     }
 
-    private var videoGrid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 8)], spacing: 8) {
-            ForEach(calls.remoteFrames.keys.sorted(), id: \.self) { key in
-                if let frame = calls.remoteFrames[key] {
-                    Image(decorative: frame.image, scale: 1)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(height: 120)
-                        .frame(maxWidth: .infinity)
-                        .background(Color.black)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75)
+    private var activeLocalFrame: ZaloVideoFrame? {
+        calls.cameraOn ? calls.localFrame : nil
+    }
+
+    private var hasVideoSection: Bool {
+        !calls.remoteFrames.isEmpty || activeLocalFrame != nil
+    }
+
+    @ViewBuilder
+    private var videoSection: some View {
+        let remoteKeys = calls.remoteFrames.keys.sorted()
+        if remoteKeys.count == 1, let remote = calls.remoteFrames[remoteKeys[0]] {
+            if let local = activeLocalFrame {
+                let primaryIsLocal = swapPrimaryVideo
+                ZStack(alignment: .bottomTrailing) {
+                    videoTile(
+                        frame: primaryIsLocal ? local : remote,
+                        height: 180,
+                        mirrored: primaryIsLocal,
+                        cornerRadius: 12,
+                        badge: primaryIsLocal ? "Bạn" : nil
+                    )
+
+                    videoTile(
+                        frame: primaryIsLocal ? remote : local,
+                        height: 66,
+                        mirrored: !primaryIsLocal,
+                        cornerRadius: 9,
+                        borderOpacity: 0.34
+                    )
+                    .frame(width: 88, height: 66)
+                    .shadow(color: .black.opacity(0.38), radius: 6, y: 2)
+                    .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .onTapGesture {
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                            swapPrimaryVideo.toggle()
                         }
+                    }
+                    .help("Nhấn để hoán đổi góc nhìn")
+                    .accessibilityLabel("Hoán đổi video chính và camera của bạn")
+                    .padding(8)
+                }
+            } else {
+                videoTile(frame: remote, height: 180, mirrored: false, cornerRadius: 12)
+            }
+        } else if remoteKeys.isEmpty, let local = activeLocalFrame {
+            videoTile(frame: local, height: 168, mirrored: true, cornerRadius: 12, badge: "Bạn")
+        } else {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 8)], spacing: 8) {
+                ForEach(remoteKeys, id: \.self) { key in
+                    if let frame = calls.remoteFrames[key] {
+                        videoTile(frame: frame, height: 120, mirrored: false, cornerRadius: 12)
+                    }
+                }
+                if let local = activeLocalFrame {
+                    videoTile(frame: local, height: 120, mirrored: true, cornerRadius: 12, badge: "Bạn")
                 }
             }
         }
+    }
+
+    private func videoTile(
+        frame: ZaloVideoFrame,
+        height: CGFloat,
+        mirrored: Bool,
+        cornerRadius: CGFloat = 12,
+        borderOpacity: Double = 0.14,
+        badge: String? = nil
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return Image(decorative: frame.image, scale: 1)
+            .resizable()
+            .scaledToFill()
+            .scaleEffect(x: mirrored ? -1 : 1, y: 1)
+            .frame(height: height)
+            .frame(maxWidth: .infinity)
+            .background(Color.black)
+            .clipShape(shape)
+            .overlay(alignment: .bottomLeading) {
+                if let badge {
+                    Text(badge)
+                        .font(.googleSans(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(.black.opacity(0.48), in: Capsule())
+                        .padding(7)
+                }
+            }
+            .overlay {
+                shape.strokeBorder(Color.white.opacity(borderOpacity), lineWidth: 0.75)
+                    .allowsHitTesting(false)
+            }
     }
 
     @ViewBuilder

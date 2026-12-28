@@ -31,6 +31,16 @@ func TestZaloRegistered(t *testing.T) {
 	}
 }
 
+func TestWhatsAppRegistered(t *testing.T) {
+	runtime, ok := registeredProviders()[provider.WhatsApp]
+	if !ok || runtime.ID() != provider.WhatsApp {
+		t.Fatal("WhatsApp provider is not registered")
+	}
+	if len(runtime.Capabilities()) != 24 {
+		t.Fatalf("expected 24 WhatsApp capabilities, got %d", len(runtime.Capabilities()))
+	}
+}
+
 func TestDefaultBrowserCookieImportRejectsInvalidSite(t *testing.T) {
 	if code := Run([]string{"cookie-import", "--from-default-browser", "--site", "zalo"}); code != 2 {
 		t.Fatalf("expected exit code 2, got %d", code)

@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import CoreGraphics
+import CoreVideo
 import Darwin
 import Foundation
 import Testing
@@ -114,8 +115,30 @@ struct ZaloCallAudioSessionTests {
         defer { codec.stop() }
         let camera = ZaloVideoCamera(codec: codec)
         #expect(!camera.isDesiredRunning)
+        #expect(camera.isEncodingEnabled)
+        camera.setEncodingEnabled(false)
+        #expect(!camera.isEncodingEnabled)
         camera.stop()
         #expect(!camera.isDesiredRunning)
+    }
+
+    @Test
+    func videoCameraBuildsLocalPreviewFrameFromPixelBuffer() throws {
+        let codec = ZaloVideoCodec(onEncoded: { _, _ in }, onImage: { _ in })
+        defer { codec.stop() }
+        let camera = ZaloVideoCamera(codec: codec)
+        var pixel: CVPixelBuffer?
+        #expect(CVPixelBufferCreate(kCFAllocatorDefault, 320, 240, kCVPixelFormatType_32BGRA, nil, &pixel) == kCVReturnSuccess)
+        let buffer = try #require(pixel)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        if let base = CVPixelBufferGetBaseAddress(buffer) {
+            memset(base, 140, CVPixelBufferGetDataSize(buffer))
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+
+        let preview = try #require(camera.makePreviewFrame(from: buffer))
+        #expect(preview.image.width == 320)
+        #expect(preview.image.height == 240)
     }
 
     @Test

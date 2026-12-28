@@ -84,8 +84,18 @@ pub enum LoginRequest {
     /// Fields of the current native sign-in step (Messenger).
     NativeStep(BTreeMap<String, String>),
     NativeBack,
-    /// Start or refresh QR sign-in (Zalo).
+    /// Start or refresh QR sign-in (Zalo, Telegram, WhatsApp).
     Qr,
+    /// Start WhatsApp 8-digit phone-number pairing.
+    WhatsAppPairPhone(String),
+    /// Configure Telegram API credentials.
+    TelegramConfig { api_id: i64, api_hash: String },
+    /// Start Telegram phone sign-in (with optional api_id/api_hash).
+    TelegramPhone { phone: String, api_id: Option<i64>, api_hash: Option<String> },
+    /// Submit Telegram login verification code.
+    TelegramCode(String),
+    /// Submit Telegram 2FA cloud password.
+    TelegramPassword(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -98,6 +108,8 @@ pub struct LoginField {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LoginUi {
+    /// Telegram reports whether API credentials have been saved.
+    pub telegram_configured: Option<bool>,
     pub busy: bool,
     pub error: Option<String>,
     pub instructions: Option<String>,
@@ -108,6 +120,22 @@ pub struct LoginUi {
     pub qr_image: Option<Arc<Vec<u8>>>,
     /// Name shown once the QR code was scanned.
     pub scanned_name: Option<String>,
+    /// Current auth step (Telegram: idle, awaiting_code, awaiting_password, awaiting_qr, connected).
+    pub auth_step: Option<String>,
+    /// Login QR deep-link URL or raw QR payload (Telegram, WhatsApp).
+    pub qr_url: Option<String>,
+    /// 8-digit phone-number pairing code (WhatsApp).
+    pub pair_code: Option<String>,
+    /// Pairing/QR expiry Unix timestamp (WhatsApp).
+    pub pair_expires_at: Option<i64>,
+    /// Multi-device history sync progress 0.0..=1.0 (WhatsApp).
+    pub history_sync_progress: Option<f32>,
+    /// Multi-device history sync phase label (WhatsApp).
+    pub sync_status: Option<String>,
+    /// Number of chats synced during history sync (WhatsApp).
+    pub synced_chats: Option<i64>,
+    /// Number of messages synced during history sync (WhatsApp).
+    pub synced_messages: Option<i64>,
 }
 
 /// Holds secrets: deliberately not `Debug`.

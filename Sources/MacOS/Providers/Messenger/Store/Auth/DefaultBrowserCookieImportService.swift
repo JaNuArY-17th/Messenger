@@ -80,6 +80,8 @@ enum DefaultBrowserCookieImportService {
         case .messenger: "messenger"
         case .instagram: "instagram"
         case .zalo: nil
+        case .telegram: nil
+        case .whatsapp: nil
         }
     }
 
@@ -88,6 +90,8 @@ enum DefaultBrowserCookieImportService {
         case .messenger: URL(string: "https://www.messenger.com/")
         case .instagram: URL(string: "https://www.instagram.com/")
         case .zalo: nil
+        case .telegram: nil
+        case .whatsapp: nil
         }
     }
 
@@ -113,6 +117,10 @@ enum DefaultBrowserCookieImportService {
         case .instagram:
             return InstagramStore.validatedCookies(parsed)
         case .zalo:
+            return nil
+        case .telegram:
+            return nil
+        case .whatsapp:
             return nil
         }
     }

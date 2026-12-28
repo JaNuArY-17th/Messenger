@@ -17,6 +17,7 @@ final class ZaloCallController {
     private(set) var incoming = false
     private(set) var video = false
     private(set) var cameraOn = false
+    private(set) var localFrame: ZaloVideoFrame?
     private(set) var remoteFrames: [UInt32: ZaloVideoFrame] = [:]
     private var videoReceiver: ZaloVideoReceiver?
     private var groupID = ""
@@ -127,6 +128,7 @@ final class ZaloCallController {
                 session = response["sessId"]?.text ?? response["session"]?.text ?? response["callSetting"]?.object["session"]?.text ?? ""
                 relays = ZaloCallRelay.extract(response)
                 try prepareRelay()
+                if video { startLocalPreviewIfNeeded(generation: generation, token: token) }
                 try await Task.sleep(for: .milliseconds(320))
                 guard self.generation == generation, self.callToken == token, !Task.isCancelled else { return }
                 guard let relay = relays.first, let ip = ZaloCallRelay.localIPv4(),
@@ -211,6 +213,7 @@ final class ZaloCallController {
                 session = (response["callSetting"]?.object["session"] ?? response["session"] ?? response["sessId"])?.text ?? ""
                 relays = ZaloCallRelay.extract(response)
                 try prepareRelay()
+                if video { startLocalPreviewIfNeeded(generation: generation, token: token) }
                 try await Task.sleep(for: .milliseconds(320))
                 guard self.generation == generation, callToken == token, !Task.isCancelled else { return }
                 guard let relay = relays.first, let ip = ZaloCallRelay.localIPv4(), let port = audio?.transport.localPort,
@@ -262,7 +265,15 @@ final class ZaloCallController {
             }
         }, onImage: { _ in })
         videoCodec = codec
-        camera = ZaloVideoCamera(codec: codec)
+        let localCamera = ZaloVideoCamera(codec: codec) { [weak self] frame in
+            Task { @MainActor in
+                guard let self, self.generation == generation, self.callToken == token,
+                      self.cameraOn || self.cameraStarting else { return }
+                self.localFrame = frame
+            }
+        }
+        localCamera.setEncodingEnabled(false)
+        camera = localCamera
         let receiver = ZaloVideoReceiver { [weak self] source, frame in
             Task { @MainActor in
                 guard let self, self.generation == generation, self.callToken == token, self.phase == .connected else { return }
@@ -288,6 +299,28 @@ final class ZaloCallController {
             if let packet {
                 try? audio.transport.send(packet, to: relay.rtp)
                 if relay.rtcp != relay.rtp { try? audio.transport.send(packet, to: relay.rtcp) }
+            }
+        }
+    }
+
+    private func startLocalPreviewIfNeeded(generation: UUID, token: UUID) {
+        guard cameraOn, let camera else { return }
+        camera.setEncodingEnabled(false)
+        cameraStarting = true
+        Task { [weak self] in
+            do {
+                try await camera.start()
+                guard let self, self.generation == generation, self.callToken == token,
+                      self.cameraOn, !Task.isCancelled else {
+                    camera.stop()
+                    return
+                }
+                self.cameraStarting = false
+            } catch {
+                guard let self, self.generation == generation, self.callToken == token else { return }
+                self.cameraStarting = false
+                self.cameraOn = false
+                self.localFrame = nil
             }
         }
     }
@@ -515,11 +548,13 @@ final class ZaloCallController {
                 connectedAt = Date()
                 phase = .connected
                 if cameraOn {
+                    camera?.setEncodingEnabled(true)
                     cameraStarting = true
                     do {
                         try await camera?.start()
                     } catch {
                         cameraOn = false
+                        localFrame = nil
                     }
                     cameraStarting = false
                     guard self.generation == generation, self.callToken == token, !Task.isCancelled, phase == .connected else {
@@ -569,10 +604,12 @@ final class ZaloCallController {
         if cameraOn || cameraStarting {
             let wasOn = cameraOn
             cameraStarting = false
-            camera.stop(); cameraOn = false
+            camera.setEncodingEnabled(false)
+            camera.stop(); cameraOn = false; localFrame = nil
             if wasOn { sendMediaState(api) }
         } else {
             cameraStarting = true
+            camera.setEncodingEnabled(true)
             let generation = self.generation, token = callToken
             Task {
                 do {
@@ -589,6 +626,7 @@ final class ZaloCallController {
                     if self.generation == generation, self.callToken == token {
                         cameraStarting = false
                         cameraOn = false
+                        localFrame = nil
                     }
                 }
             }
@@ -688,7 +726,7 @@ final class ZaloCallController {
         videoCodec?.stop(); videoCodec = nil
         videoReceiver?.stop(); videoReceiver = nil
         audio?.stop(); audio = nil
-        remoteFrames = [:]; cameraOn = false; video = false
+        localFrame = nil; remoteFrames = [:]; cameraOn = false; video = false
         selected = nil; tokens = [:]; relays = []; muted = false
     }
     private func finish() {

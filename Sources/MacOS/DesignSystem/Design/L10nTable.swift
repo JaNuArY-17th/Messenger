@@ -418,6 +418,152 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case reactionsTitle = "reactions.title"
     case reactionsAllTab = "reactions.allTab"
     case reactionsClickToRemove = "reactions.clickToRemove"
+
+    // MARK: - WhatsApp
+    case waLinkTitle = "whatsapp.linkTitle"
+    case waLinkSubtitle = "whatsapp.linkSubtitle"
+    case waModeQR = "whatsapp.modeQR"
+    case waModePhone = "whatsapp.modePhone"
+    case waQRLoadFailed = "whatsapp.qrLoadFailed"
+    case waGeneratingQR = "whatsapp.generatingQR"
+    case waQRExpiresPrefix = "whatsapp.qrExpiresPrefix"
+    case waQRInstructions = "whatsapp.qrInstructions"
+    case waRefreshQR = "whatsapp.refreshQR"
+    case waPhoneLabel = "whatsapp.phoneLabel"
+    case waPushNotificationToggle = "whatsapp.pushNotificationToggle"
+    case waPairCodeInstructions = "whatsapp.pairCodeInstructions"
+    case waCopied = "whatsapp.copied"
+    case waCopyCode = "whatsapp.copyCode"
+    case waPairPhoneHelp = "whatsapp.pairPhoneHelp"
+    case waRequestingCode = "whatsapp.requestingCode"
+    case waGetPairingCode = "whatsapp.getPairingCode"
+    case waRequestNewCode = "whatsapp.requestNewCode"
+    case waSyncConnecting = "whatsapp.syncConnecting"
+    case waSyncBootstrap = "whatsapp.syncBootstrap"
+    case waSyncRecent = "whatsapp.syncRecent"
+    case waSyncFull = "whatsapp.syncFull"
+    case waSyncComplete = "whatsapp.syncComplete"
+    case waSyncing = "whatsapp.syncing"
+    case waSyncChatsCount = "whatsapp.syncChatsCount"
+    case waSyncMessagesCount = "whatsapp.syncMessagesCount"
+    case waLoadOlder = "whatsapp.loadOlder"
+    case waFilterAll = "whatsapp.filterAll"
+    case waFilterUnread = "whatsapp.filterUnread"
+    case waFilterCommunities = "whatsapp.filterCommunities"
+    case waFilterNewsletters = "whatsapp.filterNewsletters"
+    case waFilterBroadcasts = "whatsapp.filterBroadcasts"
+    case waFilterStatus = "whatsapp.filterStatus"
+    case waFilterStarred = "whatsapp.filterStarred"
+    case waNoCommunities = "whatsapp.noCommunities"
+    case waNoCommunitiesDesc = "whatsapp.noCommunitiesDesc"
+    case waCommunityMeta = "whatsapp.communityMeta"
+    case waAnnouncements = "whatsapp.announcements"
+    case waNoNewsletters = "whatsapp.noNewsletters"
+    case waNoNewslettersDesc = "whatsapp.noNewslettersDesc"
+    case waFollowersCount = "whatsapp.followersCount"
+    case waFollowing = "whatsapp.following"
+    case waFollow = "whatsapp.follow"
+    case waNoRecentUpdates = "whatsapp.noRecentUpdates"
+    case waViewsCount = "whatsapp.viewsCount"
+    case waPostStatusTitle = "whatsapp.postStatusTitle"
+    case waStatusPlaceholder = "whatsapp.statusPlaceholder"
+    case waPost = "whatsapp.post"
+    case waMediaStatus = "whatsapp.mediaStatus"
+    case waMediaStatusUpdate = "whatsapp.mediaStatusUpdate"
+    case waBroadcastNotice = "whatsapp.broadcastNotice"
+    case waNoBroadcasts = "whatsapp.noBroadcasts"
+    case waNoBroadcastsDesc = "whatsapp.noBroadcastsDesc"
+    case waRecipientsCount = "whatsapp.recipientsCount"
+    case waSearchStarredPlaceholder = "whatsapp.searchStarredPlaceholder"
+    case waNoStarred = "whatsapp.noStarred"
+    case waNoStarredDesc = "whatsapp.noStarredDesc"
+    case waJump = "whatsapp.jump"
+    case waUnstar = "whatsapp.unstar"
+    case waViewOnceVideo = "whatsapp.viewOnceVideo"
+    case waViewOnceVoice = "whatsapp.viewOnceVoice"
+    case waViewOncePhoto = "whatsapp.viewOncePhoto"
+    case waViewOnceUnavailable = "whatsapp.viewOnceUnavailable"
+    case waOpened = "whatsapp.opened"
+    case waReveal = "whatsapp.reveal"
+    case waKeptBadge = "whatsapp.keptBadge"
+    case waCopyPhone = "whatsapp.copyPhone"
+    case waChat = "whatsapp.chat"
+    case waLiveLocation = "whatsapp.liveLocation"
+    case waLocation = "whatsapp.location"
+    case waOpenInMaps = "whatsapp.openInMaps"
+    case waCreatePoll = "whatsapp.createPoll"
+    case waPollQuestion = "whatsapp.pollQuestion"
+    case waPollOption = "whatsapp.pollOption"
+    case waAddOption = "whatsapp.addOption"
+    case waAllowMultiple = "whatsapp.allowMultiple"
+    case waSendPoll = "whatsapp.sendPoll"
+    case waDisappearingMessages = "whatsapp.disappearingMessages"
+    case waTimerOff = "whatsapp.timerOff"
+    case waTimer24h = "whatsapp.timer24h"
+    case waTimer7d = "whatsapp.timer7d"
+    case waTimer90d = "whatsapp.timer90d"
+    case waGroupSafetyTitle = "whatsapp.groupSafetyTitle"
+    case waGroupTopic = "whatsapp.groupTopic"
+    case waUpdateTopicPlaceholder = "whatsapp.updateTopicPlaceholder"
+    case waAnnounceOnly = "whatsapp.announceOnly"
+    case waLockedInfo = "whatsapp.lockedInfo"
+    case waJoinApproval = "whatsapp.joinApproval"
+    case waWhoCanAddMembers = "whatsapp.whoCanAddMembers"
+    case waAllMembers = "whatsapp.allMembers"
+    case waAdminsOnly = "whatsapp.adminsOnly"
+    case waApplySafety = "whatsapp.applySafety"
+    case waInviteLink = "whatsapp.inviteLink"
+    case waLoadLink = "whatsapp.loadLink"
+    case waRevokeReset = "whatsapp.revokeReset"
+    case waJoinViaCodePlaceholder = "whatsapp.joinViaCodePlaceholder"
+    case waJoin = "whatsapp.join"
+    case waPendingJoinRequests = "whatsapp.pendingJoinRequests"
+    case waApprove = "whatsapp.approve"
+    case waReject = "whatsapp.reject"
+    case waSettingsAccountSubtitleDefault = "whatsapp.settingsAccountSubtitleDefault"
+    case waSettingsActive = "whatsapp.settingsActive"
+    case waSettingsChatsCount = "whatsapp.settingsChatsCount"
+    case waSettingsHistorySync = "whatsapp.settingsHistorySync"
+    case waSettingsRefresh = "whatsapp.settingsRefresh"
+    case waSettingsDefaultTimer = "whatsapp.settingsDefaultTimer"
+    case waSettingsDefaultTimerSubtitle = "whatsapp.settingsDefaultTimerSubtitle"
+    case waSettingsLabels = "whatsapp.settingsLabels"
+    case waSettingsLabelsCount = "whatsapp.settingsLabelsCount"
+    case waSettingsLinkedSession = "whatsapp.settingsLinkedSession"
+    case waSettingsUnlink = "whatsapp.settingsUnlink"
+    case waSettingsUnlinkTitle = "whatsapp.settingsUnlinkTitle"
+    case waSettingsUnlinkMessage = "whatsapp.settingsUnlinkMessage"
+    case waSettingsLinkedDevices = "whatsapp.settingsLinkedDevices"
+    case waSettingsNoDevices = "whatsapp.settingsNoDevices"
+    case waSettingsNoDevicesSubtitle = "whatsapp.settingsNoDevicesSubtitle"
+    case waSettingsDeviceTitle = "whatsapp.settingsDeviceTitle"
+    case waCheckNumberTitle = "whatsapp.checkNumberTitle"
+    case waCheck = "whatsapp.check"
+    case waNotOnWhatsApp = "whatsapp.notOnWhatsApp"
+    case waPrivacyTitle = "whatsapp.privacyTitle"
+    case waPrivacyLastSeen = "whatsapp.privacyLastSeen"
+    case waPrivacyOnline = "whatsapp.privacyOnline"
+    case waPrivacyProfile = "whatsapp.privacyProfile"
+    case waPrivacyStatus = "whatsapp.privacyStatus"
+    case waPrivacyReadReceipts = "whatsapp.privacyReadReceipts"
+    case waPrivacyGroupAdd = "whatsapp.privacyGroupAdd"
+    case waPrivacyCallAdd = "whatsapp.privacyCallAdd"
+    case waPrivacyMessages = "whatsapp.privacyMessages"
+    case waPrivacyDefense = "whatsapp.privacyDefense"
+    case waPrivacyStickers = "whatsapp.privacyStickers"
+    case waPrivacyEveryone = "whatsapp.privacyEveryone"
+    case waPrivacyContacts = "whatsapp.privacyContacts"
+    case waPrivacyContactsExcept = "whatsapp.privacyContactsExcept"
+    case waPrivacyNobody = "whatsapp.privacyNobody"
+    case waPrivacyMatchLastSeen = "whatsapp.privacyMatchLastSeen"
+    case waPrivacyOn = "whatsapp.privacyOn"
+    case waPrivacyOff = "whatsapp.privacyOff"
+    case waPrivacyKnownContacts = "whatsapp.privacyKnownContacts"
+    case waPrivacyStandard = "whatsapp.privacyStandard"
+    case waBlocklistTitle = "whatsapp.blocklistTitle"
+    case waBlocklistPlaceholder = "whatsapp.blocklistPlaceholder"
+    case waBlock = "whatsapp.block"
+    case waUnblock = "whatsapp.unblock"
 }
 
 /// Single source of truth for all localized strings in the app.
@@ -860,6 +1006,152 @@ public enum L10nTable {
         .reactionsTitle: "Cảm xúc về tin nhắn",
         .reactionsAllTab: "Tất cả",
         .reactionsClickToRemove: "Nhấn để gỡ",
+
+        // WhatsApp
+        .waLinkTitle: "Liên kết WhatsApp",
+        .waLinkSubtitle: "Kết nối thiết bị phụ bằng mã QR hoặc mã 8 ký tự qua số điện thoại",
+        .waModeQR: "Mã QR",
+        .waModePhone: "Số điện thoại",
+        .waQRLoadFailed: "Không thể tải mã QR",
+        .waGeneratingQR: "Đang tạo mã QR…",
+        .waQRExpiresPrefix: "Tự động làm mới • hết hạn",
+        .waQRInstructions: "Mở WhatsApp trên điện thoại → Cài đặt → Thiết bị đã liên kết → Liên kết thiết bị",
+        .waRefreshQR: "Làm mới QR",
+        .waPhoneLabel: "Số điện thoại (định dạng quốc tế)",
+        .waPushNotificationToggle: "Hiển thị thông báo đẩy trên điện thoại",
+        .waPairCodeInstructions: "Nhập mã 8 ký tự này trên điện thoại của bạn",
+        .waCopied: "Đã sao chép",
+        .waCopyCode: "Sao chép mã",
+        .waPairPhoneHelp: "WhatsApp → Thiết bị đã liên kết → Liên kết thiết bị → Liên kết bằng số điện thoại",
+        .waRequestingCode: "Đang lấy mã…",
+        .waGetPairingCode: "Lấy mã liên kết",
+        .waRequestNewCode: "Lấy mã mới",
+        .waSyncConnecting: "Đang kết nối điện thoại…",
+        .waSyncBootstrap: "Đang đồng bộ đoạn chat & danh bạ…",
+        .waSyncRecent: "Đang đồng bộ tin nhắn gần đây…",
+        .waSyncFull: "Đang đồng bộ toàn bộ lịch sử…",
+        .waSyncComplete: "Đồng bộ hoàn tất",
+        .waSyncing: "Đang đồng bộ…",
+        .waSyncChatsCount: "%d đoạn chat",
+        .waSyncMessagesCount: "%d tin nhắn",
+        .waLoadOlder: "Tải cũ hơn",
+        .waFilterAll: "Tất cả",
+        .waFilterUnread: "Chưa đọc",
+        .waFilterCommunities: "Cộng đồng",
+        .waFilterNewsletters: "Kênh",
+        .waFilterBroadcasts: "Phát sóng",
+        .waFilterStatus: "Trạng thái",
+        .waFilterStarred: "Gắn sao",
+        .waNoCommunities: "Chưa có cộng đồng",
+        .waNoCommunitiesDesc: "Các cộng đồng bạn tham gia sẽ hiện ở đây kèm nhóm thông báo và nhóm con.",
+        .waCommunityMeta: "%d thành viên • %d nhóm",
+        .waAnnouncements: "Thông báo",
+        .waNoNewsletters: "Chưa có kênh",
+        .waNoNewslettersDesc: "Các kênh WhatsApp bạn theo dõi sẽ hiển thị tại đây.",
+        .waFollowersCount: "%d người theo dõi",
+        .waFollowing: "Đang theo dõi",
+        .waFollow: "Theo dõi",
+        .waNoRecentUpdates: "Chưa có cập nhật gần đây.",
+        .waViewsCount: "%d lượt xem",
+        .waPostStatusTitle: "Đăng cập nhật trạng thái",
+        .waStatusPlaceholder: "Chia sẻ trạng thái văn bản…",
+        .waPost: "Đăng",
+        .waMediaStatus: "Trạng thái đa phương tiện",
+        .waMediaStatusUpdate: "Cập nhật trạng thái đa phương tiện",
+        .waBroadcastNotice: "Danh sách phát sóng chỉ hỗ trợ nhận ở chế độ thiết bị phụ.",
+        .waNoBroadcasts: "Chưa có danh sách phát sóng",
+        .waNoBroadcastsDesc: "Tin nhắn phát sóng gửi đến sẽ hiện tại đây.",
+        .waRecipientsCount: "%d người nhận",
+        .waSearchStarredPlaceholder: "Tìm tin nhắn gắn sao…",
+        .waNoStarred: "Chưa có tin nhắn gắn sao",
+        .waNoStarredDesc: "Gắn sao tin nhắn quan trọng để tìm lại nhanh hơn.",
+        .waJump: "Đi tới",
+        .waUnstar: "Bỏ sao",
+        .waViewOnceVideo: "Video xem một lần",
+        .waViewOnceVoice: "Tin thoại xem một lần",
+        .waViewOncePhoto: "Ảnh xem một lần",
+        .waViewOnceUnavailable: "Không khả dụng trên thiết bị phụ — hãy mở trên điện thoại chính.",
+        .waOpened: "Đã mở",
+        .waReveal: "Xem",
+        .waKeptBadge: "Đã giữ",
+        .waCopyPhone: "Sao chép số điện thoại",
+        .waChat: "Nhắn tin",
+        .waLiveLocation: "Vị trí trực tiếp",
+        .waLocation: "Vị trí",
+        .waOpenInMaps: "Mở trong Bản đồ",
+        .waCreatePoll: "Tạo bình chọn",
+        .waPollQuestion: "Câu hỏi",
+        .waPollOption: "Lựa chọn %d",
+        .waAddOption: "Thêm lựa chọn",
+        .waAllowMultiple: "Cho phép chọn nhiều đáp án",
+        .waSendPoll: "Gửi bình chọn",
+        .waDisappearingMessages: "Tin nhắn tự hủy",
+        .waTimerOff: "Tắt",
+        .waTimer24h: "24 giờ",
+        .waTimer7d: "7 ngày",
+        .waTimer90d: "90 ngày",
+        .waGroupSafetyTitle: "An toàn & quản trị nhóm",
+        .waGroupTopic: "Chủ đề nhóm",
+        .waUpdateTopicPlaceholder: "Cập nhật chủ đề…",
+        .waAnnounceOnly: "Chỉ quản trị viên được gửi tin",
+        .waLockedInfo: "Chỉ quản trị viên được sửa thông tin",
+        .waJoinApproval: "Cần quản trị viên duyệt tham gia",
+        .waWhoCanAddMembers: "Ai được thêm thành viên",
+        .waAllMembers: "Tất cả thành viên",
+        .waAdminsOnly: "Chỉ quản trị viên",
+        .waApplySafety: "Áp dụng cài đặt an toàn",
+        .waInviteLink: "Liên kết mời",
+        .waLoadLink: "Tải liên kết",
+        .waRevokeReset: "Thu hồi & đặt lại",
+        .waJoinViaCodePlaceholder: "Tham gia bằng liên kết hoặc mã mời…",
+        .waJoin: "Tham gia",
+        .waPendingJoinRequests: "Yêu cầu tham gia chờ duyệt (%d)",
+        .waApprove: "Duyệt",
+        .waReject: "Từ chối",
+        .waSettingsAccountSubtitleDefault: "Đã liên kết",
+        .waSettingsActive: "Đang hoạt động",
+        .waSettingsChatsCount: "%d đoạn chat",
+        .waSettingsHistorySync: "Đồng bộ lịch sử đa thiết bị",
+        .waSettingsRefresh: "Làm mới",
+        .waSettingsDefaultTimer: "Thời gian tự hủy mặc định",
+        .waSettingsDefaultTimerSubtitle: "Tự động áp dụng cho cuộc trò chuyện mới",
+        .waSettingsLabels: "Nhãn",
+        .waSettingsLabelsCount: "%d nhãn đã đồng bộ",
+        .waSettingsLinkedSession: "Phiên liên kết",
+        .waSettingsUnlink: "Hủy liên kết WhatsApp",
+        .waSettingsUnlinkTitle: "Hủy liên kết WhatsApp?",
+        .waSettingsUnlinkMessage: "Bạn sẽ cần quét mã QR hoặc nhập mã liên kết lại để xem tin nhắn WhatsApp.",
+        .waSettingsLinkedDevices: "Thiết bị đã liên kết (%d)",
+        .waSettingsNoDevices: "Chưa tải danh sách thiết bị",
+        .waSettingsNoDevicesSubtitle: "Các thiết bị phụ liên kết với tài khoản này",
+        .waSettingsDeviceTitle: "Thiết bị #%d",
+        .waCheckNumberTitle: "Kiểm tra số điện thoại",
+        .waCheck: "Kiểm tra",
+        .waNotOnWhatsApp: "Chưa dùng WhatsApp",
+        .waPrivacyTitle: "Quyền riêng tư",
+        .waPrivacyLastSeen: "Lần truy cập cuối",
+        .waPrivacyOnline: "Trạng thái trực tuyến",
+        .waPrivacyProfile: "Ảnh đại diện",
+        .waPrivacyStatus: "Cập nhật trạng thái",
+        .waPrivacyReadReceipts: "Xác nhận đã đọc",
+        .waPrivacyGroupAdd: "Ai có thể thêm vào nhóm",
+        .waPrivacyCallAdd: "Ai có thể gọi cho tôi",
+        .waPrivacyMessages: "Tin nhắn",
+        .waPrivacyDefense: "Chống spam",
+        .waPrivacyStickers: "Gợi ý nhãn dán",
+        .waPrivacyEveryone: "Mọi người",
+        .waPrivacyContacts: "Danh bạ",
+        .waPrivacyContactsExcept: "Danh bạ trừ…",
+        .waPrivacyNobody: "Không ai",
+        .waPrivacyMatchLastSeen: "Giống lần truy cập cuối",
+        .waPrivacyOn: "Bật",
+        .waPrivacyOff: "Tắt",
+        .waPrivacyKnownContacts: "Liên hệ quen biết",
+        .waPrivacyStandard: "Tiêu chuẩn",
+        .waBlocklistTitle: "Danh sách chặn (%d)",
+        .waBlocklistPlaceholder: "JID hoặc số điện thoại cần chặn…",
+        .waBlock: "Chặn",
+        .waUnblock: "Bỏ chặn",
     ]
 
     // MARK: - English (en)
@@ -1276,5 +1568,151 @@ public enum L10nTable {
         .reactionsTitle: "Message reactions",
         .reactionsAllTab: "All",
         .reactionsClickToRemove: "Click to remove",
+
+        // WhatsApp
+        .waLinkTitle: "Link WhatsApp",
+        .waLinkSubtitle: "Connect as a companion device with QR code or an 8-digit phone number code",
+        .waModeQR: "QR Code",
+        .waModePhone: "Phone number",
+        .waQRLoadFailed: "Unable to load QR code",
+        .waGeneratingQR: "Generating QR code…",
+        .waQRExpiresPrefix: "Code refreshes automatically • expires",
+        .waQRInstructions: "Open WhatsApp on your phone → Settings → Linked Devices → Link a Device",
+        .waRefreshQR: "Refresh QR",
+        .waPhoneLabel: "Phone number (international format)",
+        .waPushNotificationToggle: "Show push notification on phone",
+        .waPairCodeInstructions: "Enter this 8-digit code on your phone",
+        .waCopied: "Copied",
+        .waCopyCode: "Copy Code",
+        .waPairPhoneHelp: "WhatsApp → Linked Devices → Link a Device → Link with phone number instead",
+        .waRequestingCode: "Requesting Code…",
+        .waGetPairingCode: "Get Pairing Code",
+        .waRequestNewCode: "Request New Code",
+        .waSyncConnecting: "Connecting to phone…",
+        .waSyncBootstrap: "Syncing chats & contacts…",
+        .waSyncRecent: "Syncing recent messages…",
+        .waSyncFull: "Syncing full history…",
+        .waSyncComplete: "Sync complete",
+        .waSyncing: "Syncing…",
+        .waSyncChatsCount: "%d chats",
+        .waSyncMessagesCount: "%d messages",
+        .waLoadOlder: "Load Older",
+        .waFilterAll: "All",
+        .waFilterUnread: "Unread",
+        .waFilterCommunities: "Communities",
+        .waFilterNewsletters: "Channels",
+        .waFilterBroadcasts: "Broadcasts",
+        .waFilterStatus: "Status",
+        .waFilterStarred: "Starred",
+        .waNoCommunities: "No Communities",
+        .waNoCommunitiesDesc: "Communities you join appear here with announcement and linked subgroups.",
+        .waCommunityMeta: "%d members • %d groups",
+        .waAnnouncements: "Announcements",
+        .waNoNewsletters: "No Channels",
+        .waNoNewslettersDesc: "Followed WhatsApp channels and updates appear here.",
+        .waFollowersCount: "%d followers",
+        .waFollowing: "Following",
+        .waFollow: "Follow",
+        .waNoRecentUpdates: "No recent updates.",
+        .waViewsCount: "%d views",
+        .waPostStatusTitle: "Post Status Update",
+        .waStatusPlaceholder: "Share a text status…",
+        .waPost: "Post",
+        .waMediaStatus: "Media status",
+        .waMediaStatusUpdate: "Media status update",
+        .waBroadcastNotice: "Broadcast lists are receive-only in companion mode.",
+        .waNoBroadcasts: "No Broadcast Lists",
+        .waNoBroadcastsDesc: "Incoming broadcast messages appear here.",
+        .waRecipientsCount: "%d recipients",
+        .waSearchStarredPlaceholder: "Search starred messages…",
+        .waNoStarred: "No Starred Messages",
+        .waNoStarredDesc: "Star important messages to quickly find them later.",
+        .waJump: "Jump",
+        .waUnstar: "Unstar",
+        .waViewOnceVideo: "View once video",
+        .waViewOnceVoice: "View once voice",
+        .waViewOncePhoto: "View once photo",
+        .waViewOnceUnavailable: "Unavailable on linked companion devices — open on your primary phone.",
+        .waOpened: "Opened",
+        .waReveal: "Reveal",
+        .waKeptBadge: "Kept",
+        .waCopyPhone: "Copy phone number",
+        .waChat: "Chat",
+        .waLiveLocation: "Live Location",
+        .waLocation: "Location",
+        .waOpenInMaps: "Open in Maps",
+        .waCreatePoll: "Create Poll",
+        .waPollQuestion: "Question",
+        .waPollOption: "Option %d",
+        .waAddOption: "Add Option",
+        .waAllowMultiple: "Allow multiple answers",
+        .waSendPoll: "Send Poll",
+        .waDisappearingMessages: "Disappearing messages",
+        .waTimerOff: "Off",
+        .waTimer24h: "24 hours",
+        .waTimer7d: "7 days",
+        .waTimer90d: "90 days",
+        .waGroupSafetyTitle: "Group Safety & Admin",
+        .waGroupTopic: "Group Topic",
+        .waUpdateTopicPlaceholder: "Update topic…",
+        .waAnnounceOnly: "Only admins can send (announce-only)",
+        .waLockedInfo: "Only admins can edit info (locked)",
+        .waJoinApproval: "Require admin approval to join",
+        .waWhoCanAddMembers: "Who can add members",
+        .waAllMembers: "All members",
+        .waAdminsOnly: "Admins only",
+        .waApplySafety: "Apply Safety Controls",
+        .waInviteLink: "Invite Link",
+        .waLoadLink: "Load Link",
+        .waRevokeReset: "Revoke & Reset",
+        .waJoinViaCodePlaceholder: "Join via invite link or code…",
+        .waJoin: "Join",
+        .waPendingJoinRequests: "Pending Join Requests (%d)",
+        .waApprove: "Approve",
+        .waReject: "Reject",
+        .waSettingsAccountSubtitleDefault: "Linked",
+        .waSettingsActive: "Active",
+        .waSettingsChatsCount: "%d chats",
+        .waSettingsHistorySync: "Multi-Device History Sync",
+        .waSettingsRefresh: "Refresh",
+        .waSettingsDefaultTimer: "Default Disappearing Timer",
+        .waSettingsDefaultTimerSubtitle: "Applied automatically to new chats",
+        .waSettingsLabels: "Labels",
+        .waSettingsLabelsCount: "%d synced labels",
+        .waSettingsLinkedSession: "Linked Session",
+        .waSettingsUnlink: "Unlink WhatsApp",
+        .waSettingsUnlinkTitle: "Unlink WhatsApp?",
+        .waSettingsUnlinkMessage: "You will need to scan a QR code or enter a pairing code again to view WhatsApp messages.",
+        .waSettingsLinkedDevices: "Linked Devices (%d)",
+        .waSettingsNoDevices: "No linked devices loaded",
+        .waSettingsNoDevicesSubtitle: "Companion devices associated with this account",
+        .waSettingsDeviceTitle: "Device #%d",
+        .waCheckNumberTitle: "Check Number",
+        .waCheck: "Check",
+        .waNotOnWhatsApp: "Not on WhatsApp",
+        .waPrivacyTitle: "Privacy",
+        .waPrivacyLastSeen: "Last Seen",
+        .waPrivacyOnline: "Online Status",
+        .waPrivacyProfile: "Profile Photo",
+        .waPrivacyStatus: "Status Updates",
+        .waPrivacyReadReceipts: "Read Receipts",
+        .waPrivacyGroupAdd: "Who Can Add to Groups",
+        .waPrivacyCallAdd: "Who Can Call Me",
+        .waPrivacyMessages: "Messages",
+        .waPrivacyDefense: "Spam Defense",
+        .waPrivacyStickers: "Sticker Suggestions",
+        .waPrivacyEveryone: "Everyone",
+        .waPrivacyContacts: "Contacts",
+        .waPrivacyContactsExcept: "Contacts Except…",
+        .waPrivacyNobody: "Nobody",
+        .waPrivacyMatchLastSeen: "Same as Last Seen",
+        .waPrivacyOn: "On",
+        .waPrivacyOff: "Off",
+        .waPrivacyKnownContacts: "Known Contacts",
+        .waPrivacyStandard: "Standard",
+        .waBlocklistTitle: "Blocklist (%d)",
+        .waBlocklistPlaceholder: "JID or phone number to block…",
+        .waBlock: "Block",
+        .waUnblock: "Unblock",
     ]
 }

@@ -1,7 +1,7 @@
 import Foundation
 
 enum MessagingProviderID: String, CaseIterable, Codable, Sendable, Identifiable {
-    case messenger, instagram, zalo
+    case messenger, instagram, zalo, telegram, whatsapp
 
     var id: Self { self }
     var title: String {
@@ -9,6 +9,8 @@ enum MessagingProviderID: String, CaseIterable, Codable, Sendable, Identifiable 
         case .messenger: "Messenger"
         case .instagram: "Instagram"
         case .zalo: "Zalo"
+        case .telegram: "Telegram"
+        case .whatsapp: "WhatsApp"
         }
     }
 }

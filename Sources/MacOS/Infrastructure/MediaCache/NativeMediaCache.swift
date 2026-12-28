@@ -41,8 +41,15 @@ public final class NativeMediaCache {
         return "account:\(accountScope)#generation:\(generation)#\(imageVariant)"
     }
 
+    private func accountScope(for urlString: String) -> String? {
+        if urlString.lowercased().hasPrefix("\(WhatsAppMediaLoader.scheme)://") {
+            return WhatsAppMediaLoader.shared.activeAccountKey
+        }
+        return BackendProcess.shared.activeAccountID
+    }
+
     public func cachedImage(for urlString: String, maxPixelSize: CGFloat? = nil) -> NSImage? {
-        let accountID = BackendProcess.shared.activeAccountID
+        let accountID = accountScope(for: urlString)
         let key = cacheKey(
             for: urlString,
             accountID: accountID,
@@ -88,7 +95,9 @@ public final class NativeMediaCache {
             return existing
         }
         if let task = inFlight[key] {
-            return await task.value
+            let image = await task.value
+            guard generation == cacheGeneration, accountID == BackendProcess.shared.activeAccountID else { return nil }
+            return image
         }
 
         let task = Task<NSImage?, Never> {
@@ -99,11 +108,11 @@ public final class NativeMediaCache {
         }
         inFlight[key] = task
         let image = await task.value
+        inFlight.removeValue(forKey: key)
 
         guard generation == cacheGeneration, accountID == BackendProcess.shared.activeAccountID else {
             return nil
         }
-        inFlight.removeValue(forKey: key)
         if let image {
             cache.setObject(image, forKey: key as NSString, cost: Self.estimatedCost(of: image))
         }
@@ -152,7 +161,7 @@ public final class NativeMediaCache {
     public func seedImage(data: Data, for urlString: String, maxPixelSize: CGFloat? = nil) {
         guard let cgImage = Self.decodeCGImage(from: data, maxPixelSize: maxPixelSize) else { return }
         let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-        let accountID = BackendProcess.shared.activeAccountID
+        let accountID = accountScope(for: urlString)
         let key = cacheKey(
             for: urlString,
             accountID: accountID,
@@ -167,7 +176,7 @@ public final class NativeMediaCache {
     }
 
     public func loadImage(from urlString: String, maxPixelSize: CGFloat? = nil) async -> NSImage? {
-        let accountID = BackendProcess.shared.activeAccountID
+        let accountID = accountScope(for: urlString)
         let socketPath = BackendProcess.shared.socketPath
         let generation = cacheGeneration
         let key = cacheKey(for: urlString, accountID: accountID, generation: generation, maxPixelSize: maxPixelSize)
@@ -175,10 +184,12 @@ public final class NativeMediaCache {
             return existing
         }
         if let task = inFlight[key] {
-            return await task.value
+            let image = await task.value
+            guard generation == cacheGeneration, accountID == accountScope(for: urlString) else { return nil }
+            return image
         }
         guard let url = URL(string: urlString),
-              ["http", "https", "messengernative-media", "messengernative-giphy"].contains(url.scheme?.lowercased() ?? "") ||
+              ["http", "https", "messengernative-media", "messengernative-giphy", WhatsAppMediaLoader.scheme].contains(url.scheme?.lowercased() ?? "") ||
                 ZaloMediaLoader.shared.isImportedFile(url) else { return nil }
         let rawKey = cacheKey(for: urlString, accountID: accountID, generation: generation, maxPixelSize: nil)
         let cachedRaw = rawDataCache.object(forKey: rawKey as NSString) as Data?
@@ -193,8 +204,9 @@ public final class NativeMediaCache {
                 } else {
                     return nil
                 }
+                let currentAccountID = accountScope(for: urlString)
                 if cachedRaw == nil, data.count <= Self.maxCachedRawDataBytes,
-                   generation == cacheGeneration, accountID == BackendProcess.shared.activeAccountID {
+                   generation == cacheGeneration, accountID == currentAccountID {
                     rawDataCache.setObject(data as NSData, forKey: rawKey as NSString, cost: data.count)
                 }
                 let cgImage = await Task.detached(priority: .utility) {
@@ -208,11 +220,12 @@ public final class NativeMediaCache {
         }
         inFlight[key] = task
         let image = await task.value
+        inFlight.removeValue(forKey: key)
 
-        guard generation == cacheGeneration, accountID == BackendProcess.shared.activeAccountID else {
+        let currentAccountID = accountScope(for: urlString)
+        guard generation == cacheGeneration, accountID == currentAccountID else {
             return nil
         }
-        inFlight.removeValue(forKey: key)
         if let image {
             cache.setObject(image, forKey: key as NSString, cost: Self.estimatedCost(of: image))
         }
@@ -220,7 +233,7 @@ public final class NativeMediaCache {
     }
 
     public func loadAnimatedImage(from urlString: String, maxPixelSize: CGFloat? = nil) async -> DecodedAnimatedImage? {
-        let accountID = BackendProcess.shared.activeAccountID
+        let accountID = accountScope(for: urlString)
         let socketPath = BackendProcess.shared.socketPath
         let generation = cacheGeneration
         let key = cacheKey(for: urlString, accountID: accountID, generation: generation, maxPixelSize: maxPixelSize)
@@ -228,10 +241,12 @@ public final class NativeMediaCache {
             return existing.value
         }
         if let task = inFlightAnimated[key] {
-            return await task.value
+            let image = await task.value
+            guard generation == cacheGeneration, accountID == accountScope(for: urlString) else { return nil }
+            return image
         }
         guard let url = URL(string: urlString),
-              ["http", "https", "messengernative-media", "messengernative-giphy"].contains(url.scheme?.lowercased() ?? "") ||
+              ["http", "https", "messengernative-media", "messengernative-giphy", WhatsAppMediaLoader.scheme].contains(url.scheme?.lowercased() ?? "") ||
                 ZaloMediaLoader.shared.isImportedFile(url) else { return nil }
         let rawKey = cacheKey(for: urlString, accountID: accountID, generation: generation, maxPixelSize: nil)
         let cachedRaw = rawDataCache.object(forKey: rawKey as NSString) as Data?
@@ -246,8 +261,9 @@ public final class NativeMediaCache {
                 } else {
                     return nil
                 }
+                let currentAccountID = accountScope(for: urlString)
                 if cachedRaw == nil, data.count <= Self.maxCachedRawDataBytes,
-                   generation == cacheGeneration, accountID == BackendProcess.shared.activeAccountID {
+                   generation == cacheGeneration, accountID == currentAccountID {
                     rawDataCache.setObject(data as NSData, forKey: rawKey as NSString, cost: data.count)
                 }
                 return await Task.detached(priority: .utility) {
@@ -259,11 +275,12 @@ public final class NativeMediaCache {
         }
         inFlightAnimated[key] = task
         let decoded = await task.value
+        inFlightAnimated.removeValue(forKey: key)
 
-        guard generation == cacheGeneration, accountID == BackendProcess.shared.activeAccountID else {
+        let currentAccountID = accountScope(for: urlString)
+        guard generation == cacheGeneration, accountID == currentAccountID else {
             return nil
         }
-        inFlightAnimated.removeValue(forKey: key)
         if let decoded {
             animatedCache.setObject(AnimatedImageBox(decoded), forKey: key as NSString, cost: decoded.estimatedByteCost)
         }
@@ -280,7 +297,9 @@ public final class NativeMediaCache {
             return existing.value
         }
         if let task = inFlightAnimated[key] {
-            return await task.value
+            let image = await task.value
+            guard generation == cacheGeneration, accountID == BackendProcess.shared.activeAccountID else { return nil }
+            return image
         }
         guard let url = URL(string: urlString),
               ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
@@ -309,10 +328,10 @@ public final class NativeMediaCache {
         }
         inFlightAnimated[key] = task
         let decoded = await task.value
+        inFlightAnimated.removeValue(forKey: key)
         guard generation == cacheGeneration, accountID == BackendProcess.shared.activeAccountID else {
             return nil
         }
-        inFlightAnimated.removeValue(forKey: key)
         if let decoded {
             animatedCache.setObject(AnimatedImageBox(decoded), forKey: key as NSString, cost: decoded.estimatedByteCost)
         }
@@ -324,6 +343,8 @@ public final class NativeMediaCache {
             return try ZaloMediaLoader.shared.importedImageData(url)
         } else if ZaloMediaLoader.shared.contains(url) {
             return try await ZaloMediaLoader.shared.data(from: url)
+        } else if WhatsAppMediaLoader.accepts(url) {
+            return try await WhatsAppMediaLoader.shared.data(from: url)
         } else if InstagramCDNLoader.isRegistered(url) {
             return try await InstagramCDNLoader.shared.data(from: url)
         } else if url.scheme?.lowercased() == "messengernative-giphy",

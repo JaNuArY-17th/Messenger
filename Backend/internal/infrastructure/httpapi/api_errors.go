@@ -160,8 +160,12 @@ func apiErrorCode(status int) string {
 		return "not_found"
 	case http.StatusConflict:
 		return "conflict"
+	case http.StatusGone:
+		return "gone"
 	case http.StatusTooManyRequests:
 		return "rate_limited"
+	case http.StatusNotImplemented:
+		return "unsupported"
 	case http.StatusBadGateway:
 		return "upstream_error"
 	case http.StatusServiceUnavailable:

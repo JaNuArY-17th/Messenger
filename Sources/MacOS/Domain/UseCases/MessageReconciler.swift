@@ -21,6 +21,8 @@ enum MessageReconciler {
         case "sending": return 1
         case "sent": return 2
         case "delivered": return 3
+        case "read": return 4
+        case "played": return 5
         default: return 0
         }
     }

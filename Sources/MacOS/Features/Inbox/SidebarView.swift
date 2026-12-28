@@ -184,7 +184,16 @@ struct SidebarView: View {
                 .liquidGlassSingleLineInput(cornerRadius: 14, isFocused: isSearchFocused, accent: accent)
 
                 // All / Unread Liquid Glass pills
-                if !isZaloContactsMode {
+                if store.activeProviderID == .whatsapp, let wa = store.session as? WhatsAppStore {
+                    if let sync = wa.historySync, sync.isActive {
+                        WhatsAppHistorySyncCard(
+                            sync: sync,
+                            compact: true,
+                            onRefresh: { Task { await wa.refreshSyncStatus() } }
+                        )
+                    }
+                    WhatsAppInboxFilterStrip(store: wa)
+                } else if !isZaloContactsMode {
                     HStack(spacing: 7) {
                         filterPill(title: store.l10n.filterAll, isSelected: !store.showUnreadOnly) {
                             store.setUnreadFilter(false)
@@ -214,7 +223,33 @@ struct SidebarView: View {
                 .frame(height: 0.5)
                 .padding(.horizontal, 14)
 
-            if isZaloContactsMode, let zalo = store.zaloSession {
+            if store.activeProviderID == .whatsapp, let wa = store.session as? WhatsAppStore,
+               wa.selectedInboxFilter != .all && wa.selectedInboxFilter != .unread {
+                switch wa.selectedInboxFilter {
+                case .communities:
+                    WhatsAppCommunitiesView(store: wa)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .newsletters:
+                    WhatsAppNewslettersView(store: wa)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .status:
+                    WhatsAppStatusView(store: wa)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .broadcasts:
+                    WhatsAppBroadcastsView(store: wa)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .starred:
+                    WhatsAppStarredMessagesView(store: wa) { msg in
+                        if let thread = wa.rawThreadsByID[msg.threadId] {
+                            wa.selectInboxFilter(.all)
+                            wa.selectThread(thread.conversation)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .all, .unread:
+                    EmptyView()
+                }
+            } else if isZaloContactsMode, let zalo = store.zaloSession {
                 ZaloContactsSidebarList(store: zalo, accent: accent)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if filteredThreads.isEmpty && store.remoteSearchResults.isEmpty {

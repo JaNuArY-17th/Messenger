@@ -293,7 +293,7 @@ impl SettingsView {
                         rows.extend(engine_rows(&session, cx));
                     }
                     ProviderId::Zalo => rows.extend(phone_sync_rows(&session, cx)),
-                    ProviderId::Instagram => {}
+                    ProviderId::Instagram | ProviderId::Telegram | ProviderId::WhatsApp => {}
                 }
                 rows.push(sign_out_row(provider, session.clone(), cx));
                 rows

@@ -78,6 +78,8 @@ final class BackendProcess {
             case .messenger: base
             case .instagram: base + "/Instagram"
             case .zalo: base + "/Zalo"
+            case .telegram: base + "/Telegram"
+            case .whatsapp: base + "/WhatsApp"
             }
             supportDirectory = try FileManager.default.url(
                 for: .applicationSupportDirectory,

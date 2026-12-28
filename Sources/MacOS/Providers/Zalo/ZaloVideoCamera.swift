@@ -1,18 +1,40 @@
 @preconcurrency import AVFoundation
+import CoreImage
 import Foundation
+import QuartzCore
 
 /// Capture runs on its own queue so starting a device never blocks the UI.
 final class ZaloVideoCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+    private static let previewFrameInterval: CFTimeInterval = 1.0 / 20.0
+
     private let queue = DispatchQueue(label: "zalo.call.camera")
     private let lock = NSLock()
     private let session = AVCaptureSession()
     private let codec: ZaloVideoCodec
+    private let onPreview: (@Sendable (ZaloVideoFrame) -> Void)?
+    private let previewContext = CIContext(options: [.cacheIntermediates: false])
+    private var lastPreviewTimestamp: CFTimeInterval = 0
     private var configured = false
     private var wantRunning = false
+    private var encodingEnabled = true
 
-    init(codec: ZaloVideoCodec) { self.codec = codec }
+    init(codec: ZaloVideoCodec, onPreview: (@Sendable (ZaloVideoFrame) -> Void)? = nil) {
+        self.codec = codec
+        self.onPreview = onPreview
+    }
 
     var isDesiredRunning: Bool { lock.withLock { wantRunning } }
+    var isEncodingEnabled: Bool { lock.withLock { encodingEnabled } }
+
+    func setEncodingEnabled(_ enabled: Bool) {
+        lock.withLock { encodingEnabled = enabled }
+    }
+
+    func makePreviewFrame(from pixel: CVPixelBuffer) -> ZaloVideoFrame? {
+        let image = CIImage(cvPixelBuffer: pixel)
+        guard let cg = previewContext.createCGImage(image, from: image.extent) else { return nil }
+        return ZaloVideoFrame(cg)
+    }
 
     @MainActor
     func start() async throws {
@@ -64,6 +86,7 @@ final class ZaloVideoCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDeleg
     func stop() {
         lock.withLock { wantRunning = false }
         queue.async {
+            self.lastPreviewTimestamp = 0
             guard !self.lock.withLock({ self.wantRunning }) else { return }
             if self.session.isRunning { self.session.stopRunning() }
         }
@@ -71,6 +94,18 @@ final class ZaloVideoCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDeleg
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
-        if let pixel = CMSampleBufferGetImageBuffer(sampleBuffer) { codec.encode(pixel) }
+        guard lock.withLock({ wantRunning }),
+              let pixel = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        if lock.withLock({ encodingEnabled }) {
+            codec.encode(pixel)
+        }
+        if let onPreview {
+            let now = CACurrentMediaTime()
+            if now - lastPreviewTimestamp >= Self.previewFrameInterval,
+               let frame = makePreviewFrame(from: pixel) {
+                lastPreviewTimestamp = now
+                onPreview(frame)
+            }
+        }
     }
 }

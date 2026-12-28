@@ -190,27 +190,55 @@ struct MessageBubbleView: View, @MainActor Equatable {
                         }
 
                         CappedWidthLayout(maxWidth: maxBubbleWidth) {
-                            ZStack(alignment: .bottomTrailing) {
-                                messageBodyContent
-                                if !message.reactions.isEmpty && reactionBadgeSize != .zero {
-                                    Capsule()
-                                        .frame(
-                                            width: reactionBadgeSize.width + ReactionBadgeStyle.borderWidth * 2,
-                                            height: reactionBadgeSize.height + ReactionBadgeStyle.borderWidth * 2
+                            VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 4) {
+                                if capabilities.contains(.viewOnce),
+                                   let waMsg = WhatsAppMessageMetaStore.shared.message(for: message.id) {
+                                    if waMsg.isViewOnce == true || waMsg.viewOnceUnavailable == true {
+                                        WhatsAppViewOncePill(
+                                            message: waMsg,
+                                            revealedURL: WhatsAppMessageMetaStore.shared.revealedURL(for: message.id),
+                                            isUnavailable: WhatsAppMessageMetaStore.shared.isUnavailable(for: message.id),
+                                            onReveal: {
+                                                WhatsAppMessageMetaStore.shared.revealViewOnce(
+                                                    threadId: waMsg.threadId,
+                                                    messageId: waMsg.id
+                                                )
+                                            }
                                         )
-                                        .offset(
-                                            x: ReactionBadgeStyle.trailingOffset + ReactionBadgeStyle.borderWidth,
-                                            y: ReactionBadgeStyle.bottomProtrusion + ReactionBadgeStyle.borderWidth
-                                        )
-                                        .blendMode(.destinationOut)
-                                        .allowsHitTesting(false)
+                                    }
+                                    if let location = waMsg.location {
+                                        WhatsAppLocationCardView(location: location)
+                                    }
+                                    if let contacts = waMsg.contacts, !contacts.isEmpty {
+                                        ForEach(contacts) { contact in
+                                            WhatsAppContactCardView(contact: contact) { phone in
+                                                WhatsAppMessageMetaStore.shared.startChat(phone: phone)
+                                            }
+                                        }
+                                    }
                                 }
+                                ZStack(alignment: .bottomTrailing) {
+                                    messageBodyContent
+                                    if !message.reactions.isEmpty && reactionBadgeSize != .zero {
+                                        Capsule()
+                                            .frame(
+                                                width: reactionBadgeSize.width + ReactionBadgeStyle.borderWidth * 2,
+                                                height: reactionBadgeSize.height + ReactionBadgeStyle.borderWidth * 2
+                                            )
+                                            .offset(
+                                                x: ReactionBadgeStyle.trailingOffset + ReactionBadgeStyle.borderWidth,
+                                                y: ReactionBadgeStyle.bottomProtrusion + ReactionBadgeStyle.borderWidth
+                                            )
+                                            .blendMode(.destinationOut)
+                                            .allowsHitTesting(false)
+                                    }
+                                }
+                                .compositingGroup()
+                                .modifier(ReplyHighlightPulseModifier(
+                                    messageID: message.id,
+                                    anchor: message.isOutgoing ? .trailing : .leading
+                                ))
                             }
-                            .compositingGroup()
-                            .modifier(ReplyHighlightPulseModifier(
-                                messageID: message.id,
-                                anchor: message.isOutgoing ? .trailing : .leading
-                            ))
                         }
                         .zIndex(0)
                         .onHover { hovering in
@@ -266,8 +294,12 @@ struct MessageBubbleView: View, @MainActor Equatable {
                             }
                         }
                         .padding(.top, 2)
-                    } else if message.isEdited || (localizedDeliveryStatus?.isEmpty == false) {
+                    } else if message.isEdited || (localizedDeliveryStatus?.isEmpty == false) || (capabilities.contains(.viewOnce) && (message.isOutgoing || WhatsAppMessageMetaStore.shared.message(for: message.id)?.isKept == true)) {
                         HStack(spacing: 4) {
+                            if capabilities.contains(.viewOnce),
+                               WhatsAppMessageMetaStore.shared.message(for: message.id)?.isKept == true {
+                                WhatsAppKeptInChatBadge()
+                            }
                             if message.isEdited {
                                 Text(l10n.editedLabel)
                                     .font(.googleSans(size: 10, weight: .regular))
@@ -277,6 +309,12 @@ struct MessageBubbleView: View, @MainActor Equatable {
                                 Text(status)
                                     .font(.googleSans(size: 10.5, weight: .medium))
                                     .foregroundStyle(.secondary)
+                            }
+                            if capabilities.contains(.viewOnce), message.isOutgoing {
+                                WhatsAppDeliveryTickView(
+                                    status: message.deliveryStatus,
+                                    isVoiceNote: WhatsAppMessageMetaStore.shared.message(for: message.id)?.isVoiceMessage ?? false
+                                )
                             }
                         }
                         .padding(.top, 1)

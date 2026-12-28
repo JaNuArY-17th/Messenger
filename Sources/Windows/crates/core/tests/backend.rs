@@ -5,6 +5,7 @@ use std::path::Path;
 
 use futures_lite::future::block_on;
 use messenger_core::api::messenger::MessengerApi;
+use messenger_core::api::whatsapp::WhatsAppApi;
 use messenger_core::api::zalo::ZaloApi;
 use messenger_core::model::ProviderId;
 use messenger_core::process::{BackendOptions, BackendProcess, database_path};
@@ -33,6 +34,9 @@ fn every_provider_starts_answers_and_stops() {
             // Nobody is signed in: the error envelope must parse.
             if provider == ProviderId::Zalo {
                 assert_eq!(block_on(ZaloApi::new(client).login_status()).unwrap().user_id, "");
+            } else if provider == ProviderId::WhatsApp {
+                let status = block_on(WhatsAppApi::new(client).status()).unwrap();
+                assert!(!status.authenticated);
             } else {
                 assert_eq!(block_on(MessengerApi::new(client).profile(false)).unwrap_err().status(), Some(401));
             }

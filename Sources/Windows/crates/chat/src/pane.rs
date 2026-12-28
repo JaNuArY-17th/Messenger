@@ -365,7 +365,7 @@ fn call_url(provider: ProviderId, href: &str, is_e2ee: bool) -> Option<String> {
     let hosts: &[&str] = match provider {
         ProviderId::Messenger => &["messenger.com", "www.messenger.com"],
         ProviderId::Instagram => &["instagram.com", "www.instagram.com"],
-        ProviderId::Zalo => return None,
+        ProviderId::Zalo | ProviderId::Telegram | ProviderId::WhatsApp => return None,
     };
     let path = match href.strip_prefix("https://") {
         Some(rest) => {

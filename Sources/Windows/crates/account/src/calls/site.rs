@@ -37,7 +37,7 @@ fn accepts_host(provider: ProviderId, host: &str) -> bool {
     match provider {
         ProviderId::Messenger => matches!(host, "messenger.com" | "www.messenger.com"),
         ProviderId::Instagram => matches!(host, "instagram.com" | "www.instagram.com"),
-        ProviderId::Zalo => false,
+        ProviderId::Zalo | ProviderId::Telegram | ProviderId::WhatsApp => false,
     }
 }
 

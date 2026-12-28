@@ -78,7 +78,7 @@ impl RestoreView {
             focus,
             _subscriptions: subscriptions,
         };
-        if this.provider(cx) != ProviderId::Instagram {
+        if !matches!(this.provider(cx), ProviderId::Instagram | ProviderId::Telegram | ProviderId::WhatsApp) {
             this.request(RestoreRequest::Open, cx);
         }
         this.was_busy = this.session.read(cx).restore.busy;
@@ -441,17 +441,20 @@ impl Render for RestoreView {
                 ),
                 self.zalo(&restore, cx),
             ),
-            ProviderId::Instagram => (
-                text("Khôi phục tin nhắn", "Restore messages"),
-                "Instagram",
-                div().child(note(
-                    text(
-                        "Instagram không hỗ trợ khôi phục lịch sử tin nhắn trong ứng dụng này.",
-                        "Restoring message history is not available for Instagram.",
-                    ),
-                    cx,
-                )),
-            ),
+            ProviderId::Instagram | ProviderId::Telegram | ProviderId::WhatsApp => {
+                let name = self.provider(cx).title();
+                (
+                    text("Khôi phục tin nhắn", "Restore messages"),
+                    name,
+                    div().child(note(
+                        text(
+                            format!("{name} không hỗ trợ khôi phục lịch sử tin nhắn trong ứng dụng này."),
+                            format!("Restoring message history is not available for {name}."),
+                        ),
+                        cx,
+                    )),
+                )
+            }
         };
         let header = h_flex()
             .gap_3()

@@ -73,6 +73,8 @@ pub(crate) fn core(s: &Session) -> &Core {
     match &s.driver {
         Driver::Instagram(state) => &state.core,
         Driver::Zalo(state) => &state.core,
+        Driver::Telegram(state) => &state.core,
+        Driver::WhatsApp(state) => &state.core,
         Driver::Messenger(_) => unreachable!("Messenger has its own driver"),
     }
 }
@@ -81,6 +83,8 @@ pub(crate) fn core_mut(s: &mut Session) -> &mut Core {
     match &mut s.driver {
         Driver::Instagram(state) => &mut state.core,
         Driver::Zalo(state) => &mut state.core,
+        Driver::Telegram(state) => &mut state.core,
+        Driver::WhatsApp(state) => &mut state.core,
         Driver::Messenger(_) => unreachable!("Messenger has its own driver"),
     }
 }

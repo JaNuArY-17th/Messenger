@@ -182,7 +182,7 @@ fn profile_url(provider: ProviderId, href: &str) -> Option<String> {
         ProviderId::Messenger => href.starts_with("https://").then(|| href.to_owned()),
         ProviderId::Instagram => (href.starts_with("https://") && url_host(href) == Some("www.instagram.com"))
             .then(|| href.to_owned()),
-        ProviderId::Zalo => None,
+        ProviderId::Zalo | ProviderId::Telegram | ProviderId::WhatsApp => None,
     }
 }
 

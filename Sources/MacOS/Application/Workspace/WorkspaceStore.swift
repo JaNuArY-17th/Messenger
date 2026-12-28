@@ -95,7 +95,7 @@ final class WorkspaceStore {
 
     init(providers suppliedProviders: [any MessagingProvider]? = nil, userDefaults: UserDefaults = .standard) {
         let settings = SettingsService()
-        let providers = suppliedProviders ?? [MessengerAdapter(store: MessengerStore(settingsService: settings)), InstagramAdapter(), ZaloAdapter()]
+        let providers = suppliedProviders ?? [MessengerAdapter(store: MessengerStore(settingsService: settings)), InstagramAdapter(), ZaloAdapter(), TelegramAdapter(), WhatsAppAdapter()]
         self.settingsService = settings
         self.userDefaults = userDefaults
         self.unifiedZaloAccountIDs = Set(userDefaults.stringArray(forKey: Self.unifiedZaloAccountFilterKey)

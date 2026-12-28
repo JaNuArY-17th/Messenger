@@ -344,6 +344,23 @@ struct ThreadInfoView: View {
 
         case .manage:
             VStack(alignment: .leading, spacing: 2) {
+                if store.activeProviderID == .whatsapp,
+                   let wa = store.session as? WhatsAppStore,
+                   let threadID = store.selectedThreadID {
+                    WhatsAppDisappearingTimerPicker(
+                        title: store.l10n.whatsapp.disappearingMessages,
+                        seconds: wa.activeEphemeralSeconds
+                    ) { next in
+                        Task { await wa.updateDisappearingTimer(threadId: threadID, seconds: next) }
+                    }
+                    .padding(.leading, 18)
+                    .padding(.trailing, 10)
+                    .padding(.vertical, 8)
+
+                    if store.activeThreadIsGroup {
+                        WhatsAppGroupSafetyView(store: wa, groupId: threadID)
+                    }
+                }
                 if store.activeProviderID == .zalo, store.selectedThreadID != nil {
                     if store.zaloSession != nil {
                         zaloToolRow(icon: .paintBrush, title: store.l10n.threadInfo.chatWallpaper) {
@@ -598,7 +615,7 @@ struct ThreadInfoView: View {
             return !isE2EE && store.historyConnectionStatus == "connected" &&
                 store.threadParticipants.count > 1 && store.threadParticipants.contains(where: { $0.isSelf })
         case .zalo: return member.canEditNickname == true && !member.isSelf
-        case .instagram: return false
+        case .instagram, .telegram, .whatsapp: return false
         }
     }
 

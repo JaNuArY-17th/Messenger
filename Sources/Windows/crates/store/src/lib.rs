@@ -10,7 +10,9 @@ mod remote;
 mod session;
 mod settings;
 mod startup;
+mod telegram;
 mod types;
+mod whatsapp;
 mod workspace;
 mod zalo;
 

@@ -31,7 +31,7 @@ final class CookieLoginDraft {
         case .instagram:
             guard messenger == nil else { status = .wrongPlatform; return }
             cookies = instagram ?? [:]
-        case .zalo:
+        case .zalo, .telegram, .whatsapp:
             status = .wrongPlatform
             return
         }
@@ -50,9 +50,10 @@ final class CookieLoginDraft {
         case .instagram:
             cookies = fields.filter { InstagramStore.cookieNames.contains($0.key) && !$0.value.isEmpty }
             status = InstagramStore.validatedCookies(cookies) == nil ? .incomplete : .ready
-        case .zalo:
+        case .zalo, .telegram, .whatsapp:
             cookies.removeAll()
             status = .wrongPlatform
+            return
         }
         if cookies.isEmpty { status = .empty }
     }
@@ -73,7 +74,7 @@ final class CookieLoginDraft {
         case .instagram:
             cookies = cleaned.filter { InstagramStore.cookieNames.contains($0.key) }
             status = InstagramStore.validatedCookies(cookies) == nil ? .incomplete : .ready
-        case .zalo:
+        case .zalo, .telegram, .whatsapp:
             cookies.removeAll()
             status = .wrongPlatform
             return

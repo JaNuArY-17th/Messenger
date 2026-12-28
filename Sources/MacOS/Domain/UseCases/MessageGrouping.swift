@@ -14,9 +14,46 @@ public struct MessageGroupInfo: Equatable, Sendable {
     public let isThreadFinal: Bool
 }
 
+enum DeliveryTickStyle: Equatable, Sendable {
+    case none
+    case sending
+    case sent
+    case delivered
+    case read
+    case played
+
+    var isBlue: Bool {
+        self == .read || self == .played
+    }
+
+    var accessibilityLabel: String {
+        switch self {
+        case .none: ""
+        case .sending: "Sending"
+        case .sent: "Sent"
+        case .delivered: "Delivered"
+        case .read: "Read"
+        case .played: "Played"
+        }
+    }
+}
+
 enum DeliveryStatusPresentation {
+    static let readBlueColor = Color(red: 0x53 / 255.0, green: 0xBD / 255.0, blue: 0xEB / 255.0)
+
+    static func tickStyle(for raw: String?, isVoiceNote: Bool = false) -> DeliveryTickStyle {
+        switch raw?.lowercased() {
+        case "sending": .sending
+        case "sent": .sent
+        case "delivered": .delivered
+        case "read": .read
+        case "played": .played
+        default: .none
+        }
+    }
+
     /// Localized delivery status text. "sending" shows on every outgoing message,
-    /// while "sent"/"delivered" only surface on the thread-final outgoing message
+    /// while "sent"/"delivered"/"read"/"played" only surface on the thread-final outgoing message
     /// and are suppressed once read receipts (viewer avatars) exist.
     static func text(
         raw: String?,
@@ -36,6 +73,12 @@ enum DeliveryStatusPresentation {
         case "delivered":
             guard isOutgoing, isThreadFinal, !hasReadReceipts else { return nil }
             return l10n.deliveredStatus
+        case "read":
+            guard isOutgoing, isThreadFinal, !hasReadReceipts else { return nil }
+            return "Read"
+        case "played":
+            guard isOutgoing, isThreadFinal, !hasReadReceipts else { return nil }
+            return "Played"
         default: return raw
         }
     }

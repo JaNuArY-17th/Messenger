@@ -14,7 +14,7 @@ extension WorkspaceStore {
         switch account.provider {
         case .messenger: adapter = MessengerCallAdapter()
         case .instagram: adapter = InstagramCallAdapter()
-        case .zalo: return nil
+        case .zalo, .telegram, .whatsapp: return nil
         }
         guard var url = adapter.destinationURL(href: href) ?? header.flatMap({ adapter.destinationURL(href: $0.href) }) else {
             return nil

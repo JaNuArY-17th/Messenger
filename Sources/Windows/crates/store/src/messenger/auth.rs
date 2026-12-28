@@ -36,8 +36,15 @@ pub(crate) fn sign_in(s: &mut Session, request: LoginRequest, cx: &mut Context<S
         LoginRequest::NativeBack if !s.login.busy => {
             run_login(s, cx, async move |login, cx| login.step_back(cx).await);
         }
-        // QR sign-in is Zalo's.
-        LoginRequest::NativeStep(_) | LoginRequest::NativeBack | LoginRequest::Qr => {}
+        // QR, phone pairing, and Telegram sign-in belong to other providers.
+        LoginRequest::NativeStep(_)
+        | LoginRequest::NativeBack
+        | LoginRequest::Qr
+        | LoginRequest::WhatsAppPairPhone(_)
+        | LoginRequest::TelegramConfig { .. }
+        | LoginRequest::TelegramPhone { .. }
+        | LoginRequest::TelegramCode(_)
+        | LoginRequest::TelegramPassword(_) => {}
     }
 }
 

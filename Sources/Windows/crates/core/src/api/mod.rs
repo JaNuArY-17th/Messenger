@@ -1,11 +1,14 @@
 //! Typed async clients for the backend's local HTTP API.
 //!
 //! Get a [`BackendClient`] from [`crate::process::BackendProcess::client`], then wrap it in the
-//! provider's API: [`messenger::MessengerApi`], [`instagram::InstagramApi`] or [`zalo::ZaloApi`].
+//! provider's API: [`messenger::MessengerApi`], [`instagram::InstagramApi`], [`zalo::ZaloApi`],
+//! [`telegram::TelegramApi`] or [`whatsapp::WhatsAppApi`].
 //! Dropping a future does not cancel a request that is already running.
 
 pub mod instagram;
 pub mod messenger;
+pub mod telegram;
+pub mod whatsapp;
 pub mod zalo;
 
 use std::path::PathBuf;

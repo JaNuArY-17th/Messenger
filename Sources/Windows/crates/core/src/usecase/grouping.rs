@@ -127,8 +127,8 @@ fn can_group(first: &Message, second: &Message) -> bool {
         && !second.is_standalone_big_emoji()
 }
 
-/// Status line under a bubble. "Sending" shows on every message; "Sent" and "Delivered" only on
-/// the last outgoing message of the thread, and not once someone has read it.
+/// Status line under a bubble. "Sending" shows on every message; "Sent", "Delivered", "Read" and
+/// "Played" only on the last outgoing message of the thread, and not once read receipts are shown.
 pub fn delivery_status_text(message: &Message, is_thread_final: bool, language: Language) -> Option<String> {
     let sending = || Some(Key::SendingStatus.text(language).to_owned());
     if message.is_optimistic {
@@ -140,6 +140,8 @@ pub fn delivery_status_text(message: &Message, is_thread_final: bool, language: 
         "sending" => sending(),
         "sent" => visible.then(|| Key::SentStatus.text(language).to_owned()),
         "delivered" => visible.then(|| Key::DeliveredStatus.text(language).to_owned()),
+        "read" => visible.then(|| language.pick("Đã xem", "Read").to_owned()),
+        "played" => visible.then(|| language.pick("Đã phát", "Played").to_owned()),
         _ => Some(raw.to_owned()),
     }
 }
@@ -245,7 +247,9 @@ mod tests {
         assert_eq!(text(Some("sending"), true, false, false).as_deref(), Some("Sending"));
         assert_eq!(text(Some("sent"), true, true, false).as_deref(), Some("Sent"));
         assert_eq!(text(Some("Delivered"), true, true, false).as_deref(), Some("Delivered"));
-        for status in ["sent", "delivered"] {
+        assert_eq!(text(Some("read"), true, true, false).as_deref(), Some("Read"));
+        assert_eq!(text(Some("played"), true, true, false).as_deref(), Some("Played"));
+        for status in ["sent", "delivered", "read", "played"] {
             assert_eq!(text(Some(status), true, false, false), None);
             assert_eq!(text(Some(status), true, true, true), None);
             assert_eq!(text(Some(status), false, true, false), None);

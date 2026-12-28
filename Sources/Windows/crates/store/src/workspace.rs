@@ -35,6 +35,8 @@ pub struct Workspace {
     pub messenger: Entity<Session>,
     pub instagram: Entity<Session>,
     pub zalo: Entity<Session>,
+    pub telegram: Entity<Session>,
+    pub whatsapp: Entity<Session>,
     pub active: ProviderId,
     pub route: Route,
     pub unified_search: String,
@@ -44,7 +46,7 @@ pub struct Workspace {
     pub show_info: bool,
     pub(crate) _subscriptions: Vec<Subscription>,
     /// Signed-in account per provider at the last reconcile, in `ProviderId::ALL` order.
-    accounts: [Option<AccountId>; 3],
+    accounts: [Option<AccountId>; 5],
     /// Until the user picks something, the first connected provider becomes active.
     has_navigated: bool,
 }
@@ -52,8 +54,9 @@ pub struct Workspace {
 impl Workspace {
     /// Observes every session, so observing the workspace is enough to redraw on any change.
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let [messenger, instagram, zalo] = ProviderId::ALL.map(|provider| cx.new(|_| Session::new(provider)));
-        let subscriptions = [&messenger, &instagram, &zalo]
+        let [messenger, instagram, zalo, telegram, whatsapp] =
+            ProviderId::ALL.map(|provider| cx.new(|_| Session::new(provider)));
+        let subscriptions = [&messenger, &instagram, &zalo, &telegram, &whatsapp]
             .map(|session| {
                 cx.observe(session, |this, _, cx| {
                     this.reconcile(cx);
@@ -65,6 +68,8 @@ impl Workspace {
             messenger,
             instagram,
             zalo,
+            telegram,
+            whatsapp,
             active: ProviderId::Messenger,
             route: Route::Unified,
             unified_search: String::new(),
@@ -96,6 +101,8 @@ impl Workspace {
             ProviderId::Messenger => &self.messenger,
             ProviderId::Instagram => &self.instagram,
             ProviderId::Zalo => &self.zalo,
+            ProviderId::Telegram => &self.telegram,
+            ProviderId::WhatsApp => &self.whatsapp,
         }
     }
 

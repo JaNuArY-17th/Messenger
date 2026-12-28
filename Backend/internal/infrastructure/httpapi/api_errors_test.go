@@ -116,3 +116,12 @@ func TestSessionVerificationErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestAPIErrorCodeGoneAndUnsupported(t *testing.T) {
+	if got := apiErrorCode(http.StatusGone); got != "gone" {
+		t.Fatalf("apiErrorCode(410) = %q, want %q", got, "gone")
+	}
+	if got := apiErrorCode(http.StatusNotImplemented); got != "unsupported" {
+		t.Fatalf("apiErrorCode(501) = %q, want %q", got, "unsupported")
+	}
+}

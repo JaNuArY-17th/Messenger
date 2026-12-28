@@ -13,6 +13,10 @@ struct ProviderMark: View {
                 InstagramBrandMark(size: size)
             case .zalo:
                 ZaloBrandMark(size: size)
+            case .telegram:
+                TelegramBrandMark(size: size)
+            case .whatsapp:
+                WhatsAppBrandMark(size: size)
             }
         }
         .accessibilityHidden(true)
@@ -25,6 +29,22 @@ struct ZaloBrandMark: View {
 
     var body: some View {
         PlatformRasterLogo(name: "zalo-logo", size: size)
+    }
+}
+
+struct TelegramBrandMark: View {
+    let size: CGFloat
+
+    var body: some View {
+        PlatformRasterLogo(name: "telegram-logo", size: size)
+    }
+}
+
+struct WhatsAppBrandMark: View {
+    let size: CGFloat
+
+    var body: some View {
+        PlatformRasterLogo(name: "whatsapp-logo", size: size)
     }
 }
 
