@@ -19,15 +19,21 @@ enum ZaloCallAudioError: LocalizedError {
 final class ZaloCallAudioSession {
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
+    private let playbackFormat: AVAudioFormat
     private let worker: ZaloCallAudioWorker
     let transport: ZaloCallUDPTransport
     private var running = false
+    private var stopped = false
     private var groupPlayers: [UInt32: AVAudioPlayerNode] = [:]
+    private var configObserver: NSObjectProtocol?
 
     init?(peers: [ZaloRelayAddress], selected: ZaloRelayAddress, token: UInt32, group: Bool = false, sender: UInt32 = 0,
           onVideo: @escaping @Sendable (Data, UInt16, UInt32) -> Void,
           onControl: @escaping @Sendable (Data, ZaloRelayAddress) -> Void) throws {
-        guard peers.contains(selected), let worker = ZaloCallAudioWorker(player: player, peer: selected, token: token, group: group, sender: sender, onVideo: onVideo, onControl: onControl) else { return nil }
+        guard peers.contains(selected),
+              let format = AVAudioFormat(standardFormatWithSampleRate: ZaloOpusCodec.sampleRate, channels: 1),
+              let worker = ZaloCallAudioWorker(player: player, peer: selected, token: token, group: group, sender: sender, onVideo: onVideo, onControl: onControl) else { return nil }
+        self.playbackFormat = format
         self.worker = worker
         transport = try ZaloCallUDPTransport(peers: peers) { [weak worker] data, peer in
             worker?.receive(data, from: peer)
@@ -41,14 +47,12 @@ final class ZaloCallAudioSession {
     }
 
     func start() async throws {
-        guard !running else { return }
+        guard !running, !stopped else { return }
         let allowed = await AVCaptureDevice.requestAccess(for: .audio)
         guard allowed else { throw ZaloCallAudioError.microphoneDenied }
+        guard !running, !stopped else { return }
         try ZaloCallDevices.configure(engine.inputNode, input: true)
         try ZaloCallDevices.configure(engine.outputNode, input: false)
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: ZaloOpusCodec.sampleRate, channels: 1) else {
-            throw ZaloCallAudioError.unavailable
-        }
         let input = engine.inputNode
         let inputFormat = input.outputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0,
@@ -56,30 +60,86 @@ final class ZaloCallAudioSession {
             throw ZaloCallAudioError.invalidInput
         }
         engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: format)
+        engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
         let worker = self.worker
-        input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { buffer, _ in
-            guard let channels = buffer.floatChannelData else { return }
-            let count = Int(buffer.frameLength)
-            let channelCount = Int(buffer.format.channelCount)
-            guard count > 0, channelCount > 0 else { return }
-            var mono = [Float](repeating: 0, count: count)
-            for channel in 0..<channelCount {
-                for index in 0..<count { mono[index] += channels[channel][index] / Float(channelCount) }
-            }
-            worker.capture(mono, sampleRate: buffer.format.sampleRate)
+        let tapBlock = Self.makeCaptureTap { samples, sampleRate in
+            worker.capture(samples, sampleRate: sampleRate)
         }
+        input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat, block: tapBlock)
         do {
             engine.prepare()
             try engine.start()
             player.play()
             worker.setPlaying(true)
             running = true
+            observeConfigurationChanges()
         } catch {
             input.removeTap(onBus: 0)
             engine.stop()
             engine.detach(player)
             throw error
+        }
+    }
+
+    private func observeConfigurationChanges() {
+        if let existing = configObserver {
+            NotificationCenter.default.removeObserver(existing)
+            configObserver = nil
+        }
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.recoverFromConfigurationChange()
+            }
+        }
+    }
+
+    private func recoverFromConfigurationChange() {
+        guard running, !stopped else { return }
+        let input = engine.inputNode
+        input.removeTap(onBus: 0)
+        let inputFormat = input.outputFormat(forBus: 0)
+        if inputFormat.sampleRate > 0, inputFormat.channelCount > 0,
+           inputFormat.commonFormat == .pcmFormatFloat32, !inputFormat.isInterleaved {
+            let worker = self.worker
+            let tapBlock = Self.makeCaptureTap { samples, sampleRate in
+                worker.capture(samples, sampleRate: sampleRate)
+            }
+            input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat, block: tapBlock)
+        }
+        engine.prepare()
+        do {
+            try engine.start()
+            if !player.isPlaying { player.play() }
+            for node in groupPlayers.values where !node.isPlaying {
+                node.play()
+            }
+        } catch {
+            // Keep session alive so the user can end cleanly rather than crashing on transient route switches.
+        }
+    }
+
+    /// Creates the audio input tap callback outside `@MainActor` isolation so
+    /// Swift 6 does not assert the main queue when AVFAudio invokes the tap on
+    /// `RealtimeMessenger.mServiceQueue`.
+    nonisolated static func makeCaptureTap(
+        capture: @escaping @Sendable ([Float], Double) -> Void
+    ) -> AVAudioNodeTapBlock {
+        { buffer, _ in
+            guard let channels = buffer.floatChannelData else { return }
+            let count = Int(buffer.frameLength)
+            let channelCount = Int(buffer.format.channelCount)
+            guard count > 0, channelCount > 0 else { return }
+            var mono = [Float](repeating: 0, count: count)
+            let scale = 1.0 / Float(channelCount)
+            for channel in 0..<channelCount {
+                let source = channels[channel]
+                for index in 0..<count { mono[index] += source[index] * scale }
+            }
+            capture(mono, buffer.format.sampleRate)
         }
     }
 
@@ -89,8 +149,7 @@ final class ZaloCallAudioSession {
 
     private func playGroup(source: UInt32, samples: [Float]) {
         guard running, !samples.isEmpty,
-              let format = AVAudioFormat(standardFormatWithSampleRate: ZaloOpusCodec.sampleRate, channels: 1),
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
+              let buffer = AVAudioPCMBuffer(pcmFormat: playbackFormat, frameCapacity: AVAudioFrameCount(samples.count)),
               let channel = buffer.floatChannelData?[0] else { return }
         let player: AVAudioPlayerNode
         if let existing = groupPlayers[source] { player = existing }
@@ -98,7 +157,7 @@ final class ZaloCallAudioSession {
             guard groupPlayers.count < 64 else { return }
             player = AVAudioPlayerNode()
             engine.attach(player)
-            engine.connect(player, to: engine.mainMixerNode, format: format)
+            engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
             player.play()
             groupPlayers[source] = player
         }
@@ -108,6 +167,11 @@ final class ZaloCallAudioSession {
     }
 
     func stop() {
+        stopped = true
+        if let observer = configObserver {
+            NotificationCenter.default.removeObserver(observer)
+            configObserver = nil
+        }
         if running {
             worker.stop()
             engine.inputNode.removeTap(onBus: 0)
@@ -181,7 +245,7 @@ private final class ZaloCallAudioWorker: @unchecked Sendable {
 
     func capture(_ samples: [Float], sampleRate: Double) {
         queue.async {
-            guard !self.stopped else { return }
+            guard !self.stopped, !samples.isEmpty else { return }
             if self.inputFormat?.sampleRate != sampleRate {
                 self.inputFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)
                 if let format = self.inputFormat { self.converter = AVAudioConverter(from: format, to: self.outputFormat) }

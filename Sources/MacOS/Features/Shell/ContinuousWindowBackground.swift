@@ -17,7 +17,7 @@ struct ContinuousWindowBackground: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ nsView: NSView, coordinator: ()) {
-        (nsView as? WindowView)?.removeWindowObservers()
+        (nsView as? WindowView)?.detachFromMainWindow()
     }
 
     private final class WindowView: NSView {
@@ -27,6 +27,13 @@ struct ContinuousWindowBackground: NSViewRepresentable {
         private var observerTokens: [NSObjectProtocol] = []
 
         deinit {
+            removeWindowObservers()
+        }
+
+        func detachFromMainWindow() {
+            if let previous = observedWindow {
+                AppDelegate.shared?.unregisterMainWindow(previous)
+            }
             removeWindowObservers()
         }
 
@@ -59,7 +66,7 @@ struct ContinuousWindowBackground: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window else {
-                removeWindowObservers()
+                detachFromMainWindow()
                 return
             }
             window.styleMask.insert(.fullSizeContentView)
@@ -67,12 +74,13 @@ struct ContinuousWindowBackground: NSViewRepresentable {
             window.titleVisibility = .hidden
             window.toolbarStyle = .unifiedCompact
             if window.toolbar == nil {
-                let toolbar = NSToolbar(identifier: "MessengerMainWindowToolbar")
+                let toolbar = NSToolbar(identifier: AppDelegate.mainWindowToolbarIdentifier)
                 toolbar.showsBaselineSeparator = false
                 window.toolbar = toolbar
             } else {
                 window.toolbar?.showsBaselineSeparator = false
             }
+            AppDelegate.shared?.registerMainWindow(window)
             window.contentView?.layer?.cornerRadius = 0
             window.contentView?.layer?.masksToBounds = false
             updateWindowBackground()

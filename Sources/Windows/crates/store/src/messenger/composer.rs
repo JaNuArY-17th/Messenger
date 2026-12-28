@@ -172,6 +172,7 @@ fn send_edit(s: &mut Session, thread_id: ThreadId, message: Message, body: Strin
                     if let Some(message) = list.iter_mut().find(|row| row.id == message.id) {
                         message.text = body;
                         message.is_edited = true;
+                        message.mentions = None;
                     }
                 });
             } else if s.selected_thread_id.as_ref() == Some(&thread_id) && s.editing.is_none() {

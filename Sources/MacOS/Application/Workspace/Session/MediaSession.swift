@@ -17,4 +17,13 @@ protocol MediaSession: AnyObject {
     func sendGiphy(_ item: RemoteGIF)
     func sendPackSticker(_ item: PackSticker)
     func sendSticker(_ item: StickerItem)
+    func sendCustomSticker(fileURL: URL, width: Int, height: Int, sticker: CustomSticker)
+}
+
+extension MediaSession {
+    func sendCustomSticker(fileURL: URL, width: Int, height: Int, sticker: CustomSticker) {
+        if let composer = self as? any ComposerSession {
+            composer.sendFile(at: fileURL)
+        }
+    }
 }

@@ -9,7 +9,7 @@ extension MessengerStore {
             sendPastedDraft()
             return
         }
-        let text = currentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let (text, trimmedMentions) = MentionMatcher.trimmedDraft(currentDraft, mentions: pendingDraftMentions)
         guard !text.isEmpty else { return }
         if let editingID = editingMessageID,
            let tid = selectedThreadID ?? activeHeader?.threadId,
@@ -63,7 +63,7 @@ extension MessengerStore {
             return
         }
         editingMessageID = nil
-        sendTextMessage(text, clearDraft: true)
+        sendTextMessage(text, clearDraft: true, retryMentions: trimmedMentions)
     }
 
     func sendPastedDraft() {
@@ -83,7 +83,7 @@ extension MessengerStore {
             return
         }
         let text = currentDraft
-        let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let (trimmedText, trimmedMentions) = MentionMatcher.trimmedDraft(text, mentions: pendingDraftMentions)
         let reply = replyingToMessage.map {
             ReplyPreview(message: $0)
         }
@@ -95,7 +95,10 @@ extension MessengerStore {
         if !trimmedText.isEmpty {
             draftsByThread[key] = ""
             scheduleDraftSave(accountID: account, threadID: tid, key: key, body: "")
-            if selectedThreadID == tid { replyingToMessage = nil }
+            if selectedThreadID == tid {
+                replyingToMessage = nil
+                pendingDraftMentions = []
+            }
         }
         var currentMessages = messagesByThread[tid] ?? []
         let baselineCount = currentMessages.suffix(10).filter {
@@ -200,7 +203,7 @@ extension MessengerStore {
             }
             guard !Task.isCancelled, BackendProcess.shared.activeAccountID == account else { return }
             if !trimmedText.isEmpty {
-                self.sendTextMessage(trimmedText, clearDraft: false, retryReply: reply, threadID: tid)
+                self.sendTextMessage(trimmedText, clearDraft: false, retryReply: reply, retryMentions: trimmedMentions, threadID: tid)
             }
         }
     }
@@ -235,10 +238,10 @@ extension MessengerStore {
         setMessages(messages, for: threadID)
     }
 
-    func sendTextMessage(_ text: String, clearDraft: Bool, retryReply: ReplyPreview? = nil, threadID: String? = nil) {
+    func sendTextMessage(_ text: String, clearDraft: Bool, retryReply: ReplyPreview? = nil, retryMentions: [MessageMention]? = nil, threadID: String? = nil) {
         let tid = threadID ?? selectedThreadID ?? activeHeader?.threadId ?? "active"
         let existingMessages = messagesByThread[tid] ?? []
-        let mentionsToSend = clearDraft ? pendingDraftMentions : []
+        let mentionsToSend = retryMentions ?? (clearDraft ? pendingDraftMentions : [])
         let replyPreview: ReplyPreview? = clearDraft ? replyingToMessage.map {
             ReplyPreview(message: $0)
         } : retryReply
@@ -335,7 +338,7 @@ extension MessengerStore {
             return
         }
         deleteFailedMessage(message)
-        sendTextMessage(message.text, clearDraft: false, retryReply: message.replyTo)
+        sendTextMessage(message.text, clearDraft: false, retryReply: message.replyTo, retryMentions: message.mentions)
     }
 
     public func deleteFailedMessage(_ message: Message) {

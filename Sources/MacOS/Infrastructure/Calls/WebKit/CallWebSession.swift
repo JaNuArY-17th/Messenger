@@ -8,9 +8,9 @@ import WebKit
 private let callLog = Logger(subsystem: "com.local.messengernative", category: "Calls")
 let callSafariUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
-private final class CallPanelWindow: NSWindow {
+final class CallPanelWindow: NSWindow {
     override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
+    override var canBecomeMain: Bool { false }
 }
 
 @MainActor @Observable
@@ -80,6 +80,8 @@ final class CallWebSession: NSObject, WKNavigationDelegate, WKUIDelegate, NSWind
         window.backgroundColor = .clear
         window.hasShadow = true
         window.isReleasedWhenClosed = false
+        window.isRestorable = false
+        window.isExcludedFromWindowsMenu = true
         window.delegate = self
         window.contentViewController = NSHostingController(rootView: CallWindowView(session: self))
         window.center()

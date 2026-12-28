@@ -16,6 +16,7 @@ func registerRoutes(mux *http.ServeMux, state *messengerRuntime) {
 	registerProfileRoute(mux, state)
 	registerOutboxRoutes(mux, state)
 	registerStickerRoutes(mux, state)
+	registerCustomStickerRoute(mux, state)
 	registerStickerPackRoutes(mux, state)
 	registerGiphyRoutes(mux, state)
 	registerDraftRoutes(mux, state)

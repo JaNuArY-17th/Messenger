@@ -138,6 +138,7 @@ func (s *state) routes(m *http.ServeMux) {
 	m.HandleFunc("GET /v1/zalo/stickers/packs/{id}", s.getStickerPack)
 	m.HandleFunc("GET /v1/zalo/stickers/recent", s.recentStickers)
 	m.HandleFunc("POST /v1/zalo/stickers/send/{id}", s.sendSticker)
+	m.HandleFunc("POST /v1/zalo/stickers/custom/send/{id}", s.sendCustomSticker)
 	m.HandleFunc("POST /v1/zalo/card/send/{id}", s.sendCard)
 	m.HandleFunc("POST /v1/zalo/forward", s.forwardMessage)
 	m.HandleFunc("POST /v1/zalo/upload/{id}", s.uploadAttachment)

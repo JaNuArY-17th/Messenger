@@ -116,7 +116,7 @@ struct MenuBarContentView: View {
             return
         }
         NSApp.activate(ignoringOtherApps: true)
-        if let win = NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible }) {
+        if let win = AppDelegate.resolveMainWindow(from: NSApp.windows) {
             win.makeKeyAndOrderFront(nil)
         } else {
             openWindow(id: "main")

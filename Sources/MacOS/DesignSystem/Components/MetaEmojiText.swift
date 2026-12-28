@@ -130,17 +130,15 @@ enum MetaEmojiText {
                 .paragraphStyle: paragraphStyle
             ]
         )
-        if let mentions, !mentions.isEmpty {
+        let normalizedMentions = MentionMatcher.normalizedRanges(in: text, mentions: mentions)
+        if !normalizedMentions.isEmpty {
             let bold = mentionFont ?? font
-            for mention in mentions {
-                let r = NSRange(location: mention.offset, length: mention.length)
-                if r.location >= 0, r.location + r.length <= base.length, r.length > 0 {
-                    var attrs: [NSAttributedString.Key: Any] = [.font: bold]
-                    if let mentionBackground {
-                        attrs[.backgroundColor] = mentionBackground
-                    }
-                    base.addAttributes(attrs, range: r)
+            for item in normalizedMentions {
+                var attrs: [NSAttributedString.Key: Any] = [.font: bold]
+                if let mentionBackground {
+                    attrs[.backgroundColor] = mentionBackground
                 }
+                base.addAttributes(attrs, range: item.nsRange)
             }
         }
         for range in MessageSearchHighlight.ranges(in: text, query: searchQuery) {
@@ -192,33 +190,31 @@ enum MetaEmojiText {
         mentionLinkScheme: String? = nil,
         searchQuery: String? = nil,
         linkColor: Color? = nil,
+        mentionColor: Color? = nil,
         store: MetaEmojiStore = .shared
     ) -> Text {
         var styled = AttributedString(text)
-        if let mentions, !mentions.isEmpty {
-            let pillColor = isOutgoing ? Color.white.opacity(0.18) : Color.blue.opacity(0.22)
-            for mention in mentions {
-                let nsRange = NSRange(location: mention.offset, length: mention.length)
-                guard let range = Range(nsRange, in: text),
-                      let lower = AttributedString.Index(range.lowerBound, within: styled),
-                      let upper = AttributedString.Index(range.upperBound, within: styled) else { continue }
-                styled[lower..<upper].font = .googleSans(size: pointSize, weight: .semibold)
-                styled[lower..<upper].backgroundColor = pillColor
-                if let scheme = mentionLinkScheme,
-                   mention.type != "everyone",
-                   !mention.userID.isEmpty,
-                   let url = URL(string: "\(scheme)://\(mention.userID)") {
-                    styled[lower..<upper].link = url
-                    if isOutgoing {
-                        styled[lower..<upper].foregroundColor = linkColor ?? .white
-                    }
-                }
+        let normalizedMentions = MentionMatcher.normalizedRanges(in: text, mentions: mentions)
+        for item in normalizedMentions {
+            guard let lower = AttributedString.Index(item.stringRange.lowerBound, within: styled),
+                  let upper = AttributedString.Index(item.stringRange.upperBound, within: styled) else { continue }
+            styled[lower..<upper].font = .googleSans(size: pointSize, weight: .bold)
+            if let scheme = mentionLinkScheme,
+               item.mention.type != "everyone",
+               !item.mention.userID.isEmpty,
+               let url = URL(string: "\(scheme)://\(item.mention.userID)") {
+                styled[lower..<upper].link = url
+                styled[lower..<upper].foregroundColor = mentionColor ?? (isOutgoing ? (linkColor ?? .white) : .primary)
             }
         }
         if includeLinks,
            let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
             for match in detector.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-                guard let url = match.url, ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+                let overlapsMention = normalizedMentions.contains { item in
+                    NSIntersectionRange(item.nsRange, match.range).length > 0
+                }
+                guard !overlapsMention,
+                      let url = match.url, ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
                       let range = Range(match.range, in: text),
                       let lower = AttributedString.Index(range.lowerBound, within: styled),
                       let upper = AttributedString.Index(range.upperBound, within: styled) else { continue }

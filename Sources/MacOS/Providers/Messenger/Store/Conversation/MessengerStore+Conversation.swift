@@ -133,7 +133,8 @@ extension MessengerStore {
             guard !alreadySynced else { return nil }
             return Message(id: serverID, senderName: message.senderName, isOutgoing: true,
                                text: message.text, timestampText: message.timestampText,
-                               replyTo: message.replyTo, deliveryStatus: "sent")
+                               replyTo: message.replyTo, deliveryStatus: "sent",
+                               mentions: message.mentions)
         }
     }
 
@@ -279,7 +280,8 @@ extension MessengerStore {
                         isPinned: row.isPinned ?? false,
                         canForward: row.canForward ?? false,
                         isAdmin: row.isAdmin ?? false,
-                        poll: row.poll
+                        poll: row.poll,
+                        mentions: row.mentions
                     )
                 }
                 // Cursor order is already authoritative. Keep mapping, seam normalization,
@@ -440,7 +442,8 @@ extension MessengerStore {
             replyTo: old.replyTo,
             deliveryStatus: "Failed",
             seenByAvatars: old.seenByAvatars,
-            isOptimistic: false
+            isOptimistic: false,
+            mentions: old.mentions
         )
         setMessages(list, for: threadID)
     }
@@ -462,7 +465,8 @@ extension MessengerStore {
             replyTo: old.replyTo,
             deliveryStatus: "Result unknown — check chat before retrying",
             seenByAvatars: old.seenByAvatars,
-            isOptimistic: false
+            isOptimistic: false,
+            mentions: old.mentions
         )
         setMessages(list, for: threadID)
     }

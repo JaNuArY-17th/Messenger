@@ -21,6 +21,7 @@ struct ZaloFloatingCallView: View {
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
     @State private var showDevices = false
     @State private var isHoveringHandle = false
+    @State private var didPushDragCursor = false
 
     var body: some View {
         Group {
@@ -35,19 +36,54 @@ struct ZaloFloatingCallView: View {
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: mode)
         .onChange(of: isDragging) { _, dragging in
-            if dragging {
-                NSCursor.closedHand.set()
-            } else if isHoveringHandle {
-                NSCursor.openHand.set()
-            } else {
-                NSCursor.arrow.set()
+            if dragging && showDevices {
+                showDevices = false
+            }
+            updateDragCursor(dragging: dragging)
+        }
+        .onChange(of: calls.phase) { _, newPhase in
+            if case .failed = newPhase, mode == .compact {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                    mode = .full
+                }
             }
         }
         .onDisappear {
-            if isDragging || isHoveringHandle {
+            if didPushDragCursor {
+                NSCursor.pop()
+                didPushDragCursor = false
+            }
+            if isHoveringHandle {
+                isHoveringHandle = false
                 NSCursor.arrow.set()
             }
         }
+    }
+
+    private func updateDragCursor(dragging: Bool) {
+        if dragging {
+            if !didPushDragCursor {
+                NSCursor.closedHand.push()
+                didPushDragCursor = true
+            }
+        } else {
+            if didPushDragCursor {
+                NSCursor.pop()
+                didPushDragCursor = false
+            }
+            isHoveringHandle = false
+            NSCursor.arrow.set()
+        }
+    }
+
+    private func dragGesture(minimumDistance: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: minimumDistance, coordinateSpace: .global)
+            .onChanged { value in
+                onDragChanged(value.translation)
+            }
+            .onEnded { value in
+                onDragEnded(value.translation)
+            }
     }
 
     private func dragHandle(width: CGFloat) -> some View {
@@ -57,26 +93,20 @@ struct ZaloFloatingCallView: View {
                 .frame(width: width, height: 4)
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 16)
+        .frame(height: 18)
         .contentShape(Rectangle())
         .onHover { hovering in
-            isHoveringHandle = hovering
             guard !isDragging else { return }
+            if isHoveringHandle != hovering {
+                isHoveringHandle = hovering
+            }
             if hovering {
                 NSCursor.openHand.set()
             } else {
                 NSCursor.arrow.set()
             }
         }
-        .gesture(
-            DragGesture(minimumDistance: 0, coordinateSpace: .named(ZaloFloatingCallLayer.coordinateSpaceName))
-                .onChanged { value in
-                    onDragChanged(value.translation)
-                }
-                .onEnded { value in
-                    onDragEnded(value.translation)
-                }
-        )
+        .gesture(dragGesture(minimumDistance: 0))
         .accessibilityLabel("Kéo để di chuyển")
     }
 
@@ -129,38 +159,42 @@ struct ZaloFloatingCallView: View {
 
     private var headerRow: some View {
         HStack(spacing: 10) {
-            ZStack {
-                ConversationAvatarView(
-                    urlString: avatarURL,
-                    title: calls.title.isEmpty ? "Zalo" : calls.title,
-                    members: members,
-                    size: 40,
-                    memberCount: memberCount
-                )
-                .overlay {
-                    Circle()
-                        .strokeBorder(
-                            statusRingColor.opacity(colorScheme == .dark ? 0.75 : 0.65),
-                            lineWidth: 1.5
-                        )
+            HStack(spacing: 10) {
+                ZStack {
+                    ConversationAvatarView(
+                        urlString: avatarURL,
+                        title: calls.title.isEmpty ? "Zalo" : calls.title,
+                        members: members,
+                        size: 40,
+                        memberCount: memberCount
+                    )
+                    .overlay {
+                        Circle()
+                            .strokeBorder(
+                                statusRingColor.opacity(colorScheme == .dark ? 0.75 : 0.65),
+                                lineWidth: 1.5
+                            )
+                    }
                 }
-            }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(calls.title.isEmpty ? "Cuộc gọi Zalo" : calls.title)
-                    .font(.googleSans(size: 14, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(calls.title.isEmpty ? "Cuộc gọi Zalo" : calls.title)
+                        .font(.googleSans(size: 14, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
 
-                HStack(spacing: 5) {
-                    SolarIcon(name: calls.video ? .videoCamera : .phone, size: 11)
-                        .foregroundStyle(statusTextColor)
+                    HStack(spacing: 5) {
+                        SolarIcon(name: calls.video ? .videoCamera : .phone, size: 11)
+                            .foregroundStyle(statusTextColor)
 
-                    statusSubtitle
+                        statusSubtitle
+                    }
                 }
-            }
 
-            Spacer(minLength: 4)
+                Spacer(minLength: 4)
+            }
+            .contentShape(Rectangle())
+            .gesture(dragGesture(minimumDistance: 3))
 
             ZaloCallCircleButton(
                 systemImage: "arrow.down.right.and.arrow.up.left",
@@ -452,11 +486,16 @@ private struct ZaloFloatingCallSurfaceModifier<S: InsettableShape>: ViewModifier
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var usesGlass: Bool {
+        liquidGlassEnabled && !reduceTransparency
+    }
 
     func body(content: Content) -> some View {
         content
             .background {
-                if liquidGlassEnabled {
+                if usesGlass {
                     Color.clear.nativeGlass(in: shape)
                 } else {
                     shape.fill(
@@ -467,7 +506,6 @@ private struct ZaloFloatingCallSurfaceModifier<S: InsettableShape>: ViewModifier
                 }
             }
             .clipShape(shape)
-            .compositingGroup()
             .shadow(
                 color: .black.opacity(colorScheme == .dark ? 0.44 : 0.16),
                 radius: 18,
@@ -536,13 +574,13 @@ private struct ZaloCallCircleButton: View {
         } else if let tint {
             Circle().fill(tint.opacity(isHovering ? 0.24 : 0.16))
         } else if liquidGlassEnabled {
-            Color.clear
-                .nativeGlass(in: Circle())
-                .overlay {
-                    if isHovering {
-                        Circle().fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08))
-                    }
-                }
+            Circle().fill(
+                Color.primary.opacity(
+                    colorScheme == .dark
+                        ? (isHovering ? 0.18 : 0.11)
+                        : (isHovering ? 0.12 : 0.07)
+                )
+            )
         } else {
             Circle().fill(Color.primary.opacity(isHovering ? 0.15 : 0.09))
         }

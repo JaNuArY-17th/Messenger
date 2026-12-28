@@ -143,4 +143,34 @@ final class MetaEmojiTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(emojiH, 84, "Reply bubble with inline emoji must have enough height to prevent overlap")
         XCTAssertEqual(MetaEmojiText.inlineEmojiSize(for: 14), 16)
     }
+
+    @MainActor
+    func testMentionBoldingWithoutPillBackgroundAcrossEmoji() {
+        let regular = GoogleSansFont.nsFont(size: 14, weight: .regular)
+        let bold = GoogleSansFont.nsFont(size: 14, weight: .bold)
+        let text = "😀 Chào @Nguyễn An nhé"
+        // "😀" is 2 UTF-16 units -> "@Nguyễn An" starts at UTF-16 offset 8, length 10.
+        let mention = MessageMention(userID: "42", offset: 8, length: 10, type: "person")
+        let attr = MetaEmojiText.makeNSAttributedString(
+            text: text,
+            font: regular,
+            textColor: .labelColor,
+            mentions: [mention],
+            mentionFont: bold,
+            mentionBackground: nil
+        )
+
+        // The leading emoji becomes 1 NSTextAttachment char (length 1 instead of 2 UTF-16 units),
+        // so "@Nguyễn An" now starts at index 7 in `attr`.
+        let renderedMentionRange = (attr.string as NSString).range(of: "@Nguyễn An")
+        XCTAssertNotEqual(renderedMentionRange.location, NSNotFound)
+        let mentionFontAttr = attr.attribute(.font, at: renderedMentionRange.location, effectiveRange: nil) as? NSFont
+        let mentionBgAttr = attr.attribute(.backgroundColor, at: renderedMentionRange.location, effectiveRange: nil)
+        XCTAssertEqual(mentionFontAttr, bold)
+        XCTAssertNil(mentionBgAttr, "Mentions in message bubbles should be bold only without a pill background")
+
+        let plainRange = (attr.string as NSString).range(of: "Chào")
+        let plainFontAttr = attr.attribute(.font, at: plainRange.location, effectiveRange: nil) as? NSFont
+        XCTAssertEqual(plainFontAttr, regular)
+    }
 }

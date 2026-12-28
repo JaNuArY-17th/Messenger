@@ -50,7 +50,9 @@ enum MessageSectionSeam {
             isEdited: message.isEdited,
             isPinned: message.isPinned,
             canForward: message.canForward,
+            isAdmin: message.isAdmin,
             poll: message.poll,
+            mentions: message.mentions,
             optimisticCreatedAt: message.optimisticCreatedAt,
             optimisticBaselineCount: message.optimisticBaselineCount
         )

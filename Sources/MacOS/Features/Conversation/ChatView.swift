@@ -132,6 +132,22 @@ struct ChatView: View {
                 onClose: { mentionedProfile = nil }
             )
         }
+        .sheet(item: Binding(
+            get: { CustomStickerStudioPresenter.shared.request },
+            set: { CustomStickerStudioPresenter.shared.request = $0 }
+        )) { req in
+            CustomStickerStudioView(
+                initialImage: req.initialImage,
+                editingSticker: req.editingSticker,
+                onSaved: { saved, sendImmediately in
+                    CustomStickerStudioPresenter.shared.notifyLibraryChanged()
+                    if sendImmediately {
+                        store.sendCustomSticker(saved)
+                    }
+                },
+                onClose: { CustomStickerStudioPresenter.shared.dismiss() }
+            )
+        }
     }
 
     @ViewBuilder

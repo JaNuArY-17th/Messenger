@@ -63,12 +63,13 @@ struct InstagramMessage: Decodable, Sendable {
     let edited: Bool
     let poll: PollContent?
     let canForward: Bool?
+    let mentions: [MessageMention]?
     var message: Message { message(previousTimestamp: nil) }
     func message(previousTimestamp: Int64?) -> Message {
         let dates = InstagramDates.message(timestamp, previous: previousTimestamp)
         return Message(id: id, senderName: outgoing ? "You" : senderName, senderID: senderID, isOutgoing: outgoing,
                 text: body, timestampText: dates.time, timestampMs: timestamp > 0 ? timestamp : nil,
-                sectionTimestamp: dates.section, attachments: attachments, reactions: reactions, replyTo: replyTo, isEdited: edited, canForward: canForward == true, poll: poll)
+                sectionTimestamp: dates.section, attachments: attachments, reactions: reactions, replyTo: replyTo, isEdited: edited, canForward: canForward == true, poll: poll, mentions: mentions)
     }
     static func orderedMessages(_ rows: [InstagramMessage]) -> [Message] {
         var previous: Int64?

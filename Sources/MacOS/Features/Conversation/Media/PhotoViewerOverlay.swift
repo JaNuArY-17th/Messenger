@@ -139,6 +139,16 @@ struct PhotoViewerOverlay: View {
                 VStack {
                     HStack(spacing: 12) {
                         Spacer()
+                        if selectedItem?.isVideo != true, let image {
+                            Button {
+                                CustomStickerStudioPresenter.shared.present(image: image)
+                            } label: {
+                                controlIcon("sparkles", label: "Tạo sticker")
+                            }
+                            .buttonStyle(.plain)
+                            .help("Tạo sticker")
+                        }
+
                         Button(action: saveCurrentMedia) {
                             controlIcon("arrow.down.to.line", label: selectedItem?.isVideo == true ? "Download video" : "Download photo")
                         }

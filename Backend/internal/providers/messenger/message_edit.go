@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	eventstore "messenger-native/backend/internal/providers/messenger/storage/events"
+	syncdata "messenger-native/backend/internal/providers/messenger/syncdata"
 	"net/http"
 	"strings"
 	"time"
@@ -167,6 +168,9 @@ func applyLocalEdit(ctx context.Context, db *sql.DB, notifier *eventstore.Notifi
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE messages SET body=?, is_edited=1 WHERE id=?`, newText, messageID); err != nil {
+		return err
+	}
+	if err := syncdata.ReplaceMessageMentions(ctx, tx, messageID, ""); err != nil {
 		return err
 	}
 	if err := refreshThreadSnippet(ctx, tx, threadID); err != nil {

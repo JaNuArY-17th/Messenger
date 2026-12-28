@@ -187,6 +187,57 @@ private struct CallCardSizeKey: PreferenceKey {
     static func reduce(value: inout CGSize, nextValue: () -> CGSize) { value = nextValue() }
 }
 
+enum ZaloCallCardDragGeometry {
+    static let margin: CGFloat = 16
+    static let topGap: CGFloat = 12
+    static let fallbackTopOffset: CGFloat = 28 + 54
+
+    static func defaultTopInset(chatContentBounds: CGRect) -> CGFloat {
+        if chatContentBounds.height > 0 {
+            return chatContentBounds.minY + topGap
+        }
+        return fallbackTopOffset + topGap
+    }
+
+    static func defaultTrailingInset(in bounds: CGSize, chatContentBounds: CGRect) -> CGFloat {
+        if chatContentBounds.width > 0 {
+            return max(margin, bounds.width - chatContentBounds.maxX + margin)
+        }
+        return margin
+    }
+
+    static func clampedOffset(
+        _ offset: CGSize,
+        in bounds: CGSize,
+        card: CGSize,
+        chatContentBounds: CGRect
+    ) -> CGSize {
+        guard card.width > 0, card.height > 0 else { return offset }
+        let topInset = defaultTopInset(chatContentBounds: chatContentBounds)
+        let trailingInset = defaultTrailingInset(in: bounds, chatContentBounds: chatContentBounds)
+
+        let baseLeft = bounds.width - trailingInset - card.width
+        let minX = min(0, margin - baseLeft)
+        let maxX = max(0, trailingInset - margin)
+
+        let minY = min(0, margin - topInset)
+        let maxY = max(0, bounds.height - margin - topInset - card.height)
+
+        return CGSize(
+            width: min(maxX, max(minX, offset.width)),
+            height: min(maxY, max(minY, offset.height))
+        )
+    }
+
+    static func pixelAligned(_ offset: CGSize, scale: CGFloat) -> CGSize {
+        let factor = scale > 0 ? scale : 1
+        return CGSize(
+            width: (offset.width * factor).rounded() / factor,
+            height: (offset.height * factor).rounded() / factor
+        )
+    }
+}
+
 struct ZaloFloatingCallLayer: View {
     static let coordinateSpaceName = "ZaloFloatingCallSpace"
 
@@ -195,11 +246,6 @@ struct ZaloFloatingCallLayer: View {
     var chatContentBounds: CGRect = .zero
 
     @Environment(\.colorScheme) private var scheme
-    @State private var mode: ZaloCallCardMode = .full
-    @State private var cardSize: CGSize = .zero
-    @State private var committedOffset: CGSize = .zero
-    @State private var dragTranslation: CGSize = .zero
-    @State private var isDragging = false
 
     private var theme: ConversationTheme? {
         let native = store.activeHeader?.threadId == store.selectedThreadID ? store.activeHeader?.theme : nil
@@ -223,40 +269,34 @@ struct ZaloFloatingCallLayer: View {
         return nil
     }
 
-    private func defaultTopInset() -> CGFloat {
-        let topGap: CGFloat = 12
-        if chatContentBounds.height > 0 {
-            return chatContentBounds.minY + topGap
-        }
-        return 28 + 54 + topGap
-    }
-
-    private func defaultTrailingInset(in bounds: CGSize) -> CGFloat {
-        let edgeGap: CGFloat = 16
-        if chatContentBounds.width > 0 {
-            return max(edgeGap, bounds.width - chatContentBounds.maxX + edgeGap)
-        }
-        return edgeGap
-    }
-
-    private func clampedOffset(_ offset: CGSize, in bounds: CGSize, card: CGSize) -> CGSize {
-        guard card.width > 0, card.height > 0 else { return offset }
-        let margin: CGFloat = 16
-        let topInset = defaultTopInset()
-        let trailingInset = defaultTrailingInset(in: bounds)
-
-        let baseLeft = bounds.width - trailingInset - card.width
-        let minX = min(0, margin - baseLeft)
-        let maxX = max(0, trailingInset - margin)
-
-        let minY = min(0, margin - topInset)
-        let maxY = max(0, bounds.height - margin - topInset - card.height)
-
-        return CGSize(
-            width: min(maxX, max(minX, offset.width)),
-            height: min(maxY, max(minY, offset.height))
+    var body: some View {
+        ZaloFloatingCallPositioner(
+            calls: calls,
+            avatarURL: resolvedAvatarURL,
+            members: activeThreadMatch?.avatarMembers,
+            memberCount: activeThreadMatch?.memberCount,
+            accent: accent,
+            chatContentBounds: chatContentBounds
         )
     }
+}
+
+/// Isolates high-frequency drag translation state so 60-120 Hz mouse moves do not
+/// re-evaluate `WorkspaceStore` lookups or theme resolution on every frame.
+private struct ZaloFloatingCallPositioner: View {
+    let calls: ZaloCallController
+    let avatarURL: String?
+    let members: [ConversationAvatarMember]?
+    let memberCount: Int?
+    let accent: Color
+    let chatContentBounds: CGRect
+
+    @Environment(\.displayScale) private var displayScale
+    @State private var mode: ZaloCallCardMode = .full
+    @State private var cardSize: CGSize = .zero
+    @State private var committedOffset: CGSize = .zero
+    @State private var dragTranslation: CGSize = .zero
+    @State private var isDragging = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -265,13 +305,19 @@ struct ZaloFloatingCallLayer: View {
                     width: committedOffset.width + dragTranslation.width,
                     height: committedOffset.height + dragTranslation.height
                 )
-                let activeOffset = clampedOffset(rawOffset, in: geometry.size, card: cardSize)
+                let clamped = ZaloCallCardDragGeometry.clampedOffset(
+                    rawOffset,
+                    in: geometry.size,
+                    card: cardSize,
+                    chatContentBounds: chatContentBounds
+                )
+                let activeOffset = ZaloCallCardDragGeometry.pixelAligned(clamped, scale: displayScale)
 
                 ZaloFloatingCallView(
                     calls: calls,
-                    avatarURL: resolvedAvatarURL,
-                    members: activeThreadMatch?.avatarMembers,
-                    memberCount: activeThreadMatch?.memberCount,
+                    avatarURL: avatarURL,
+                    members: members,
+                    memberCount: memberCount,
                     accent: accent,
                     mode: $mode,
                     isDragging: isDragging,
@@ -284,9 +330,22 @@ struct ZaloFloatingCallLayer: View {
                             width: committedOffset.width + translation.width,
                             height: committedOffset.height + translation.height
                         )
-                        committedOffset = clampedOffset(finalOffset, in: geometry.size, card: cardSize)
-                        dragTranslation = .zero
-                        isDragging = false
+                        let settled = ZaloCallCardDragGeometry.pixelAligned(
+                            ZaloCallCardDragGeometry.clampedOffset(
+                                finalOffset,
+                                in: geometry.size,
+                                card: cardSize,
+                                chatContentBounds: chatContentBounds
+                            ),
+                            scale: displayScale
+                        )
+                        var transaction = Transaction()
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) {
+                            committedOffset = settled
+                            dragTranslation = .zero
+                            isDragging = false
+                        }
                     }
                 )
                 .background {
@@ -301,15 +360,31 @@ struct ZaloFloatingCallLayer: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                .padding(.top, defaultTopInset())
-                .padding(.trailing, defaultTrailingInset(in: geometry.size))
+                .padding(.top, ZaloCallCardDragGeometry.defaultTopInset(chatContentBounds: chatContentBounds))
+                .padding(.trailing, ZaloCallCardDragGeometry.defaultTrailingInset(in: geometry.size, chatContentBounds: chatContentBounds))
                 .onPreferenceChange(CallCardSizeKey.self) { newSize in
-                    guard newSize != .zero else { return }
+                    guard newSize != .zero, newSize != cardSize else { return }
                     cardSize = newSize
-                    committedOffset = clampedOffset(committedOffset, in: geometry.size, card: newSize)
+                    committedOffset = ZaloCallCardDragGeometry.pixelAligned(
+                        ZaloCallCardDragGeometry.clampedOffset(
+                            committedOffset,
+                            in: geometry.size,
+                            card: newSize,
+                            chatContentBounds: chatContentBounds
+                        ),
+                        scale: displayScale
+                    )
                 }
                 .onChange(of: geometry.size) { _, newSize in
-                    committedOffset = clampedOffset(committedOffset, in: newSize, card: cardSize)
+                    committedOffset = ZaloCallCardDragGeometry.pixelAligned(
+                        ZaloCallCardDragGeometry.clampedOffset(
+                            committedOffset,
+                            in: newSize,
+                            card: cardSize,
+                            chatContentBounds: chatContentBounds
+                        ),
+                        scale: displayScale
+                    )
                 }
             }
         }
@@ -331,7 +406,6 @@ private struct ZaloFloatingCallHostModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .coordinateSpace(name: ZaloFloatingCallLayer.coordinateSpaceName)
             .onPreferenceChange(ZaloChatContentBoundsKey.self) { chatContentBounds = $0 }
             .overlay(alignment: .topTrailing) {
                 if let calls = store.zaloSession?.zaloCalls {
@@ -342,6 +416,7 @@ private struct ZaloFloatingCallHostModifier: ViewModifier {
                     )
                 }
             }
+            .coordinateSpace(name: ZaloFloatingCallLayer.coordinateSpaceName)
     }
 }
 

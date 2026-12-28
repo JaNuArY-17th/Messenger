@@ -151,6 +151,10 @@ async fn request(
         }
         MediaPick::RecentGif(item) => api.send_gif(&thread_id, &request_id, &item.attachment_id).await,
         MediaPick::RemoteGif(item) => api.send_gif(&thread_id, &request_id, &format!("giphy:{}", item.id)).await,
+        MediaPick::CustomSticker(item) => {
+            let path = messenger_core::custom_stickers::CustomStickerStore::default_location().asset_path(&item);
+            api.send_file(&thread_id, &request_id, &path).await
+        }
     }
 }
 
@@ -188,6 +192,14 @@ pub(super) fn preview(item: &MediaPick) -> MessageAttachment {
             item.aspect_ratio(),
             item.title.clone(),
             "image/gif",
+        ),
+        MediaPick::CustomSticker(item) => (
+            item.id.to_string(),
+            "sticker",
+            String::new(),
+            if item.height > 0 { Some(item.width as f64 / item.height as f64) } else { Some(1.0) },
+            item.name.clone(),
+            "image/png",
         ),
     };
     MessageAttachment {

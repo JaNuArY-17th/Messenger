@@ -282,6 +282,7 @@ extension MessageBubbleView {
     }
 
     var textBubble: some View {
+        let resolvedTextColor = message.isOutgoing ? (themeOutgoingText ?? .white) : (themeIncomingText ?? .primary)
         let resolvedLinkColor = message.isOutgoing ? (themeOutgoingText ?? .white) : (themeIncomingText ?? accentColor)
         return VStack(alignment: .leading, spacing: 3) {
             MetaEmojiText.makeSwiftUIText(
@@ -293,12 +294,13 @@ extension MessageBubbleView {
                 includeLinks: true,
                 mentionLinkScheme: capabilities.contains(.outboxResolution) ? "zalo-mention" : nil,
                 searchQuery: zaloSearchQuery,
-                linkColor: resolvedLinkColor
+                linkColor: resolvedLinkColor,
+                mentionColor: resolvedTextColor
             )
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
                 .tint(resolvedLinkColor)
-                .foregroundStyle(message.isOutgoing ? (themeOutgoingText ?? .white) : (themeIncomingText ?? .primary))
+                .foregroundStyle(resolvedTextColor)
             if isZaloReactionStyle && (groupPosition == .single || groupPosition == .bottom) {
                 let shortTime = FastTextMessageCellView.shortTimeText(for: message)
                 if !shortTime.isEmpty {

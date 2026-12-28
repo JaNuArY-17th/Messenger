@@ -109,6 +109,29 @@ func TestEmoticonCodesDisplayOnly(t *testing.T) {
 	}
 }
 
+func TestDisplayEmoticonsWithMentionsAdjustsOffsets(t *testing.T) {
+	// "Hello /-strong @An ơi" -> "Hello 👍 @An ơi"
+	// "/-strong" is 8 UTF-16 units; "👍" is 2 UTF-16 units (delta = -6).
+	// "@An" moves from UTF-16 offset 15 to 9.
+	body, mentions := displayEmoticonsWithMentions("Hello /-strong @An ơi", []textMention{
+		{UserID: "99", Offset: 15, Length: 3, Type: "person"},
+	})
+	if body != "Hello 👍 @An ơi" {
+		t.Fatalf("unexpected body %q", body)
+	}
+	if len(mentions) != 1 || mentions[0].Offset != 9 || mentions[0].Length != 3 {
+		t.Fatalf("unexpected adjusted mentions: %+v", mentions)
+	}
+
+	// Standalone emoticon clears mentions.
+	body2, mentions2 := displayEmoticonsWithMentions(":>", []textMention{
+		{UserID: "99", Offset: 0, Length: 2, Type: "person"},
+	})
+	if body2 != "😄" || len(mentions2) != 0 {
+		t.Fatalf("expected standalone emoticon without mentions, got %q %+v", body2, mentions2)
+	}
+}
+
 func TestGroupNoticeDetection(t *testing.T) {
 	if !isGroupNotice("An đã rời khỏi nhóm", "123", "An") {
 		t.Fatal("expected leave notice detected")

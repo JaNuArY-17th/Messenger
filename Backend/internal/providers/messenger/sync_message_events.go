@@ -19,6 +19,9 @@ func persistSyncMessages(ctx context.Context, tx *sql.Tx, batch *table.LSTable, 
 		if _, err = tx.ExecContext(ctx, `UPDATE messages SET body=?, is_edited=1 WHERE id=?`, edit.Text, edit.MessageID); err != nil {
 			return err
 		}
+		if err = syncdata.ReplaceMessageMentions(ctx, tx, edit.MessageID, ""); err != nil {
+			return err
+		}
 		if err := schema.TouchMessageThread(ctx, tx, touchedThreads, edit.MessageID); err != nil {
 			return err
 		}

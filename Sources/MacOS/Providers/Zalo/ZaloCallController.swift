@@ -27,6 +27,7 @@ final class ZaloCallController {
     private var callToken = UUID()
     private var videoCodec: ZaloVideoCodec?
     private var camera: ZaloVideoCamera?
+    private var cameraStarting = false
     private var api: ZaloAPI?
     private var account = ""
     private var callID = ""
@@ -92,6 +93,9 @@ final class ZaloCallController {
         guard phase == .idle || isFailure, threadID.hasPrefix("u-"), let api else { return }
         let target = String(threadID.dropFirst(2))
         guard UInt64(target) != nil, UInt64(account) != nil else { return }
+        operation?.cancel(); operation = nil
+        callToken = UUID()
+        groupID = ""; hostCall = ""; partners = []; activeMembers = []; pendingMembers = []
         self.title = title; self.avatarURL = avatar; self.connectedAt = nil
         partner = target; incoming = false; phase = .dialing
         self.video = video; cameraOn = video
@@ -110,7 +114,9 @@ final class ZaloCallController {
                 ])
                 guard self.generation == generation, self.callToken == token, !Task.isCancelled else {
                     let staleID = response["id"] ?? .integer(requested)
-                    _ = try? await api.callSignal(405, payload: ["toId": .string(target), "callId": staleID, "callType": .integer(video ? 3 : 1)])
+                    Task {
+                        _ = try? await api.callSignal(405, payload: ["toId": .string(target), "callId": staleID, "callType": .integer(video ? 3 : 1)])
+                    }
                     return
                 }
                 guard (response["status"]?.int ?? 0) == 0 else { throw ZaloCallAudioError.unavailable }
@@ -122,7 +128,7 @@ final class ZaloCallController {
                 relays = ZaloCallRelay.extract(response)
                 try prepareRelay()
                 try await Task.sleep(for: .milliseconds(320))
-                guard self.generation == generation, !Task.isCancelled else { return }
+                guard self.generation == generation, self.callToken == token, !Task.isCancelled else { return }
                 guard let relay = relays.first, let ip = ZaloCallRelay.localIPv4(),
                       let port = audio?.transport.localPort,
                       let ext = ZaloCallRelay.extensionData(relays: relays, localPort: port, localIP: ip, video: video, callee: false) else {
@@ -133,7 +139,7 @@ final class ZaloCallController {
                     "rtcpAddress": .string(address(relay.rtcp)), "rtpAddress": .string(address(relay.rtp)),
                     "session": .string(session), "extendData": .string(ext)
                 ])
-                guard self.generation == generation, !Task.isCancelled else { return }
+                guard self.generation == generation, self.callToken == token, !Task.isCancelled else { return }
                 guard (result["status"]?.int ?? 0) == 0 else { throw ZaloCallAudioError.unavailable }
                 zaloCallLogger.info("Zalo call 416 ok callID=\(self.callID, privacy: .public)")
                 phase = .ringing
@@ -149,6 +155,9 @@ final class ZaloCallController {
         guard phase == .idle || isFailure, let api else { return }
         let gid = String(threadID.dropFirst(2))
         guard UInt64(gid) != nil, let selfNumber = UInt64(account) else { return }
+        operation?.cancel(); operation = nil
+        callToken = UUID()
+        partner = ""
         self.title = title; self.avatarURL = avatar; self.connectedAt = nil
         groupID = gid; incoming = false; phase = .dialing
         self.video = video; cameraOn = video
@@ -183,13 +192,15 @@ final class ZaloCallController {
                     response = try await api.callSignal(12433, payload: request)
                     if response["status"]?.int == 2 { throw ZaloCallAudioError.groupSessionRequired }
                 }
-                let nested = ZaloCallValue.parse(response["params"]?.text).object
+                let nested = Self.decodeNestedObject(response["params"])
                 response.merge(nested) { old, new in old == .null || old.text == "" ? new : old }
                 guard self.generation == generation, callToken == token, !Task.isCancelled else {
                     let staleID = response["callId"] ?? response["id"] ?? .integer(requested)
-                    _ = try? await api.callSignal(12437, payload: ["callId": staleID, "groupId": .string(gid),
-                        "callType": .integer(video ? 1 : 0), "hostCall": .unsigned(selfNumber),
-                        "calleeId": .unsigned(selfNumber), "partners": .string(idsJSON)])
+                    Task {
+                        _ = try? await api.callSignal(12437, payload: ["callId": staleID, "groupId": .string(gid),
+                            "callType": .integer(video ? 1 : 0), "hostCall": .unsigned(selfNumber),
+                            "calleeId": .unsigned(selfNumber), "partners": .string(idsJSON)])
+                    }
                     return
                 }
                 guard (response["status"]?.int ?? ((response["callSetting"] != nil || response["callId"] != nil) ? 0 : -1)) == 0 else {
@@ -228,6 +239,12 @@ final class ZaloCallController {
 
     private func numberValue(_ text: String) -> ZaloCallValue {
         UInt64(text).map(ZaloCallValue.unsigned) ?? .string(text)
+    }
+
+    nonisolated static func decodeNestedObject(_ value: ZaloCallValue?) -> [String: ZaloCallValue] {
+        guard let value else { return [:] }
+        if case .object(let obj) = value, !obj.isEmpty { return obj }
+        return ZaloCallValue.parse(value.text).object
     }
 
     private var isFailure: Bool { if case .failed = phase { true } else { false } }
@@ -308,7 +325,7 @@ final class ZaloCallController {
     private func handle(_ event: [String: ZaloCallValue]) {
         guard let act = event["act"]?.text else { return }
         let data = event["data"]?.object ?? [:]
-        let media = ZaloCallValue.parse(data["params"]?.text).object
+        let media = Self.decodeNestedObject(data["params"])
         let eventID = (data["callId"] ?? data["id"] ?? data["call_id"] ?? media["callId"] ?? media["id"])?.text ?? ""
         zaloCallLogger.debug("handle control act=\(act, privacy: .public) eventID=\(eventID, privacy: .public) callID=\(self.callID, privacy: .public)")
         if act == "request" || act == "group_request" {
@@ -320,23 +337,28 @@ final class ZaloCallController {
                 let now = Int64(Date().timeIntervalSince1970 * 1000)
                 guard ms <= now + 30_000, now - ms <= 90_000 else { return }
             }
+            callToken = UUID()
             callID = eventID; partner = caller; incoming = true
             let type = media["zrtc_config"]?.object["callType"]?.int ?? data["callType"]?.int ?? 1
             let group = act == "group_request" || type >= 5
-            video = type == 3 || type == 6 || ZaloCallValue.parse(media["extendData"]?.text).object["callType"]?.int == 1
+            video = type == 3 || type == 6 || Self.decodeNestedObject(media["extendData"])["callType"]?.int == 1
             cameraOn = false
             title = (group ? (data["groupName"] ?? media["groupName"])?.text : nil) ?? media["Dname"]?.text ?? data["Dname"]?.text ?? "Người dùng Zalo"
             avatarURL = (group
                 ? (data["groupAvatar"] ?? media["groupAvatar"] ?? data["avt"] ?? media["avt"])?.text
                 : (data["avt"] ?? media["avt"] ?? data["avatar"] ?? media["avatar"])?.text) ?? ""
             connectedAt = nil
+            sender = UInt32(truncatingIfNeeded: UInt64(data["uidTo"]?.text ?? account) ?? 0)
+            partner32 = UInt32(truncatingIfNeeded: UInt64(data["uidFrom"]?.text ?? caller) ?? 0)
             if group {
                 groupID = (data["groupId"] ?? media["groupId"])?.text ?? ""
                 guard UInt64(groupID) != nil else { callID = ""; partner = ""; incoming = false; return }
                 hostCall = (data["hostCall"] ?? media["hostCall"])?.text ?? caller
+                if let hostNum = UInt64(hostCall) {
+                    let host32 = UInt32(truncatingIfNeeded: hostNum)
+                    if host32 != 0 && host32 != sender { activeMembers.insert(host32) }
+                }
             }
-            sender = UInt32(truncatingIfNeeded: UInt64(data["uidTo"]?.text ?? account) ?? 0)
-            partner32 = UInt32(truncatingIfNeeded: UInt64(data["uidFrom"]?.text ?? caller) ?? 0)
             session = (media["sessId"] ?? media["session"] ?? data["sessId"])?.text ?? ""
             relays = ZaloCallRelay.extract(media.isEmpty ? data : media)
             phase = .ringing
@@ -344,7 +366,22 @@ final class ZaloCallController {
                 NotificationManager.shared.notifyIncomingCall(account: MessagingAccountID(provider: .zalo, value: account))
             }
             let id = idValue
-            Task { _ = try? await api.callSignal(407, payload: ["callerId": .string(caller), "callId": id]) }
+            if group {
+                let host = numberValue(hostCall)
+                let callType = video ? 1 : 0
+                Task {
+                    _ = try? await api.callSignal(12439, payload: [
+                        "calleeId": host,
+                        "callId": id,
+                        "callType": .integer(Int64(callType)),
+                        "hostCall": host,
+                        "data": .string(""),
+                        "partners": .string("[]")
+                    ])
+                }
+            } else {
+                Task { _ = try? await api.callSignal(407, payload: ["callerId": .string(caller), "callId": id]) }
+            }
             scheduleTimeout()
             return
         }
@@ -393,33 +430,70 @@ final class ZaloCallController {
         guard incoming, phase == .ringing, let api else { return }
         timeout?.cancel()
         phase = .connecting
-        let generation = self.generation, id = idValue, caller = partner
+        let generation = self.generation, token = callToken, id = idValue, caller = partner
+        let group = isGroup, gid = groupID, host = numberValue(hostCall), isVideo = video
         operation = Task {
             do {
                 if !accept {
-                    _ = try await api.callSignal(402, payload: ["callerId": .string(caller), "callId": id, "status": .integer(3)])
-                    if self.generation == generation { finish() }
+                    if group {
+                        let rejectData = ZaloCallValue.object(["status": .integer(3)]).jsonString ?? "{\"status\":3}"
+                        _ = try await api.callSignal(12436, payload: [
+                            "calleeId": host,
+                            "hostCall": host,
+                            "callId": id,
+                            "callType": .integer(isVideo ? 1 : 0),
+                            "groupId": .string(gid),
+                            "data": .string(rejectData),
+                            "partners": .string("[]")
+                        ])
+                    } else {
+                        _ = try await api.callSignal(402, payload: ["callerId": .string(caller), "callId": id, "status": .integer(3)])
+                    }
+                    if self.generation == generation, self.callToken == token { finish() }
                     return
                 }
                 guard await AVCaptureDevice.requestAccess(for: .audio) else { throw ZaloCallAudioError.microphoneDenied }
-                guard self.generation == generation, !Task.isCancelled else { return }
+                guard self.generation == generation, self.callToken == token, !Task.isCancelled else { return }
                 try prepareRelay()
                 try await Task.sleep(for: .milliseconds(320))
-                guard self.generation == generation, !Task.isCancelled else { return }
+                guard self.generation == generation, self.callToken == token, !Task.isCancelled else { return }
                 guard let relay = relays.first, let ip = ZaloCallRelay.localIPv4(), let port = audio?.transport.localPort,
                       let ext = ZaloCallRelay.extensionData(relays: [relay], localPort: port, localIP: ip, video: video, callee: true) else {
                     throw ZaloCallAudioError.unavailable
                 }
-                let result = try await api.callSignal(402, payload: [
-                    "callerId": .string(caller), "callId": id, "status": .integer(0),
-                    "codec": .string(ZaloCallRelay.codec), "rtcpAddress": .string(address(relay.rtcp)),
-                    "rtpAddress": .string(address(relay.rtp)), "session_id": .string(session), "extendData": .string(ext)
-                ])
-                guard self.generation == generation, !Task.isCancelled else { return }
+                let result: [String: ZaloCallValue]
+                if group {
+                    let answerData = ZaloCallValue.object([
+                        "status": .integer(0),
+                        "codec": .string(ZaloCallRelay.codec),
+                        "extendData": .string(ext),
+                        "rtcpAddress": .string(address(relay.rtcp)),
+                        "rtpAddress": .string(address(relay.rtp)),
+                        "rtcpAddressIPv6": .string(""),
+                        "rtpAddressIPv6": .string(""),
+                        "session_id": .string(session)
+                    ]).jsonString ?? "{}"
+                    result = try await api.callSignal(12436, payload: [
+                        "calleeId": host,
+                        "hostCall": host,
+                        "callId": id,
+                        "callType": .integer(isVideo ? 1 : 0),
+                        "groupId": .string(gid),
+                        "data": .string(answerData),
+                        "partners": .string("[]")
+                    ])
+                } else {
+                    result = try await api.callSignal(402, payload: [
+                        "callerId": .string(caller), "callId": id, "status": .integer(0),
+                        "codec": .string(ZaloCallRelay.codec), "rtcpAddress": .string(address(relay.rtcp)),
+                        "rtpAddress": .string(address(relay.rtp)), "session_id": .string(session), "extendData": .string(ext)
+                    ])
+                }
+                guard self.generation == generation, self.callToken == token, !Task.isCancelled else { return }
                 guard (result["status"]?.int ?? 0) == 0 else { throw ZaloCallAudioError.unavailable }
                 connectAudio()
             } catch {
-                guard self.generation == generation, !Task.isCancelled else { return }
+                guard self.generation == generation, self.callToken == token, !Task.isCancelled else { return }
                 await fail(error)
             }
         }
@@ -429,36 +503,51 @@ final class ZaloCallController {
         guard let audio, let api else { return }
         phase = .connecting
         timeout?.cancel()
-        let generation = self.generation
+        let generation = self.generation, token = callToken
         operation = Task {
             do {
                 try await audio.start()
-                guard self.generation == generation, !Task.isCancelled else { audio.stop(); return }
+                guard self.generation == generation, self.callToken == token, !Task.isCancelled else {
+                    audio.stop()
+                    return
+                }
                 zaloCallLogger.info("Zalo call audio started callID=\(self.callID, privacy: .public)")
                 connectedAt = Date()
                 phase = .connected
                 if cameraOn {
-                    do { try await camera?.start() }
-                    catch { cameraOn = false }
+                    cameraStarting = true
+                    do {
+                        try await camera?.start()
+                    } catch {
+                        cameraOn = false
+                    }
+                    cameraStarting = false
+                    guard self.generation == generation, self.callToken == token, !Task.isCancelled, phase == .connected else {
+                        camera?.stop()
+                        return
+                    }
                 }
                 if !incoming && !isGroup {
                     zaloCallLogger.info("Sending Zalo 408 answerack callID=\(self.callID, privacy: .public)")
                     _ = try? await api.callSignal(408, payload: ["calleeId": .string(partner), "callId": idValue])
                 }
-                keepalive = Task {
+                guard self.generation == generation, self.callToken == token, !Task.isCancelled, phase == .connected else { return }
+                keepalive?.cancel()
+                keepalive = Task { [weak self = self] in
                     while !Task.isCancelled {
-                        if let peer = selected, let token = tokens[address(peer)],
-                           let ping = isGroup
-                            ? ZaloCallPackets.groupPing(sender: sender, token: token, call: UInt32(truncatingIfNeeded: UInt64(callID) ?? 0),
-                                group: UInt32(truncatingIfNeeded: UInt64(groupID) ?? 0), session: session)
-                            : ZaloCallPackets.ping(sender: sender, call: token, session: session) {
+                        guard let self, self.generation == generation, self.callToken == token else { return }
+                        if let peer = self.selected, let peerToken = self.tokens[self.address(peer)],
+                           let ping = self.isGroup
+                            ? ZaloCallPackets.groupPing(sender: self.sender, token: peerToken, call: UInt32(truncatingIfNeeded: UInt64(self.callID) ?? 0),
+                                group: UInt32(truncatingIfNeeded: UInt64(self.groupID) ?? 0), session: self.session)
+                            : ZaloCallPackets.ping(sender: self.sender, call: peerToken, session: self.session) {
                             try? audio.transport.send(ping, to: peer)
                         }
                         try? await Task.sleep(for: .seconds(5))
                     }
                 }
             } catch {
-                guard self.generation == generation else { return }
+                guard self.generation == generation, self.callToken == token else { return }
                 zaloCallLogger.error("connectAudio failed: \(error.localizedDescription, privacy: .public)")
                 await fail(error)
             }
@@ -477,18 +566,31 @@ final class ZaloCallController {
 
     func toggleCamera() {
         guard phase == .connected, let camera, let api else { return }
-        if cameraOn {
+        if cameraOn || cameraStarting {
+            let wasOn = cameraOn
+            cameraStarting = false
             camera.stop(); cameraOn = false
-            sendMediaState(api)
+            if wasOn { sendMediaState(api) }
         } else {
-            let generation = self.generation
+            cameraStarting = true
+            let generation = self.generation, token = callToken
             Task {
                 do {
                     try await camera.start()
-                    guard self.generation == generation, phase == .connected else { camera.stop(); return }
+                    guard self.generation == generation, self.callToken == token,
+                          phase == .connected, cameraStarting else {
+                        camera.stop()
+                        return
+                    }
+                    cameraStarting = false
                     cameraOn = true; video = true
                     sendMediaState(api)
-                } catch { cameraOn = false }
+                } catch {
+                    if self.generation == generation, self.callToken == token {
+                        cameraStarting = false
+                        cameraOn = false
+                    }
+                }
             }
         }
     }
@@ -514,12 +616,11 @@ final class ZaloCallController {
             "callId": idValue, "callType": .integer(video ? 3 : 1), "status": .integer(3)]
         if isGroup {
             let host = numberValue(hostCall)
+            let isIncomingReject = incoming && phase != .connected
+            let rejectData = ZaloCallValue.object(["status": .integer(3)]).jsonString ?? "{\"status\":3}"
             payload = ["calleeId": host, "hostCall": host, "callId": idValue, "callType": .integer(video ? 1 : 0),
-                "groupId": .string(groupID), "data": .string(""),
+                "groupId": .string(groupID), "data": .string(isIncomingReject ? rejectData : ""),
                 "partners": .string(ZaloCallValue.array(partners.map(numberValue)).jsonString ?? "[]")]
-            if incoming && phase != .connected {
-                payload = ["callerId": .string(partner), "callId": idValue, "status": .integer(3)]
-            }
         }
         if let audio, let peer = selected, let call = UInt64(callID) {
             let packet = isGroup
@@ -527,8 +628,8 @@ final class ZaloCallController {
                 : ZaloCallPackets.end(sender: sender, call: UInt32(truncatingIfNeeded: call), session: session)
             if let packet { try? audio.transport.send(packet, to: peer) }
         }
+        let command = isGroup && incoming && cmd == 12437 ? 12436 : cmd
         finish()
-        let command = incoming && cmd == 12437 ? 402 : cmd
         let body = payload
         Task { _ = try? await api.callSignal(command, payload: body) }
     }
@@ -544,8 +645,16 @@ final class ZaloCallController {
 
     private func fail(_ error: Error) async {
         let token = callToken
+        let preservedTitle = title
+        let preservedAvatar = avatarURL
         if let api, !callID.isEmpty {
-            if isGroup || incoming { end(); phase = .failed(callFailureMessage(error)); return }
+            if isGroup || incoming {
+                end()
+                title = preservedTitle
+                avatarURL = preservedAvatar
+                phase = .failed(callFailureMessage(error))
+                return
+            }
             _ = try? await api.callSignal(405, payload: ["toId": .string(partner), "callId": idValue, "callType": .integer(video ? 3 : 1)])
         }
         guard callToken == token else { return }
@@ -554,6 +663,8 @@ final class ZaloCallController {
         connectedAt = nil
         callID = ""; partner = ""; session = ""; incoming = false
         groupID = ""; hostCall = ""; partners = []; activeMembers = []; pendingMembers = []
+        title = preservedTitle
+        avatarURL = preservedAvatar
         phase = .failed(callFailureMessage(error))
     }
 
@@ -573,6 +684,7 @@ final class ZaloCallController {
         timeout?.cancel(); timeout = nil
         keepalive?.cancel(); keepalive = nil
         camera?.stop(); camera = nil
+        cameraStarting = false
         videoCodec?.stop(); videoCodec = nil
         videoReceiver?.stop(); videoReceiver = nil
         audio?.stop(); audio = nil

@@ -351,6 +351,11 @@ struct ZaloAPI: Sendable {
         return try await client.request("POST", path: "/v1/zalo/stickers/send/" + client.encodedPathSegment(thread),
             body: JSONEncoder().encode(Request(id: id, cateID: cateID, type: type, url: url, spriteURL: spriteURL, totalFrames: totalFrames, frameDurationMs: frameDurationMs, replyTo: replyTo)))
     }
+    func sendCustomSticker(thread: String, filePath: String, width: Int, height: Int) async throws -> ZaloSend {
+        struct Request: Encodable { let filePath: String; let width: Int; let height: Int }
+        return try await client.request("POST", path: "/v1/zalo/stickers/custom/send/" + client.encodedPathSegment(thread),
+            body: JSONEncoder().encode(Request(filePath: filePath, width: width, height: height)))
+    }
     func sendPhoto(thread: String, filePath: String, caption: String) async throws -> ZaloSend {
         struct Request: Encodable { let filePath: String; let caption: String }
         return try await client.request("POST", path: "/v1/zalo/threads/" + client.encodedPathSegment(thread) + "/photos",

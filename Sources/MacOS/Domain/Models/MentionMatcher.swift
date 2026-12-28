@@ -188,4 +188,72 @@ enum MentionMatcher {
         }
         return updated
     }
+
+    /// Trims leading/trailing whitespace and newlines from `draft` while shifting
+    /// UTF-16 mention offsets to stay aligned with the trimmed string.
+    static func trimmedDraft(_ draft: String, mentions: [MessageMention]) -> (text: String, mentions: [MessageMention]) {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !mentions.isEmpty else {
+            return (trimmed, [])
+        }
+        let leadingPrefix = draft.prefix { char in
+            char.unicodeScalars.allSatisfy { CharacterSet.whitespacesAndNewlines.contains($0) }
+        }
+        let leadingUTF16 = leadingPrefix.utf16.count
+        let trimmedUTF16 = trimmed.utf16.count
+        let adjusted = mentions.compactMap { mention -> MessageMention? in
+            let offset = mention.offset - leadingUTF16
+            guard offset >= 0, mention.length > 0, offset + mention.length <= trimmedUTF16 else {
+                return nil
+            }
+            return MessageMention(
+                userID: mention.userID,
+                offset: offset,
+                length: mention.length,
+                type: mention.type
+            )
+        }
+        return (trimmed, adjusted)
+    }
+
+    /// Returns sorted, non-overlapping mention ranges whose UTF-16 bounds align cleanly
+    /// with valid Swift `String` indices inside `text`.
+    static func normalizedRanges(
+        in text: String,
+        mentions: [MessageMention]?
+    ) -> [(mention: MessageMention, nsRange: NSRange, stringRange: Range<String.Index>)] {
+        guard let mentions, !mentions.isEmpty, !text.isEmpty else { return [] }
+        let utf16 = text.utf16
+        let totalUTF16 = utf16.count
+        let valid: [(mention: MessageMention, nsRange: NSRange, stringRange: Range<String.Index>)] = mentions.compactMap { mention in
+            guard mention.offset >= 0,
+                  mention.length > 0,
+                  mention.offset + mention.length <= totalUTF16,
+                  let startU16 = utf16.index(utf16.startIndex, offsetBy: mention.offset, limitedBy: utf16.endIndex),
+                  let endU16 = utf16.index(startU16, offsetBy: mention.length, limitedBy: utf16.endIndex),
+                  let start = String.Index(startU16, within: text),
+                  let end = String.Index(endU16, within: text),
+                  start < end else {
+                return nil
+            }
+            let nsRange = NSRange(location: mention.offset, length: mention.length)
+            return (mention, nsRange, start..<end)
+        }
+        .sorted { lhs, rhs in
+            if lhs.nsRange.location != rhs.nsRange.location {
+                return lhs.nsRange.location < rhs.nsRange.location
+            }
+            return lhs.nsRange.length > rhs.nsRange.length
+        }
+
+        var result: [(mention: MessageMention, nsRange: NSRange, stringRange: Range<String.Index>)] = []
+        var lastEnd = 0
+        for item in valid {
+            if item.nsRange.location >= lastEnd {
+                result.append(item)
+                lastEnd = NSMaxRange(item.nsRange)
+            }
+        }
+        return result
+    }
 }

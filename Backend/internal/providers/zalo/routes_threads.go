@@ -135,9 +135,6 @@ func (s *state) messages(w http.ResponseWriter, r *http.Request) {
 			if scanErr := rows.Scan(&v.ID, &v.SenderID, &v.SenderName, &v.SenderAvatarURL, &v.Body, &v.Timestamp, &v.Outgoing, &v.Recalled, &media, &replyRaw, &metaRaw); scanErr != nil {
 				return nil, false, scanErr
 			}
-			if !v.Recalled {
-				v.Body = displayEmoticons(v.Body)
-			}
 			_ = json.Unmarshal([]byte(media), &v.Attachments)
 			_ = json.Unmarshal([]byte(replyRaw), &v.ReplyTo)
 			var tmsg model.TGroupMessage
@@ -164,6 +161,9 @@ func (s *state) messages(w http.ResponseWriter, r *http.Request) {
 						v.Mentions = append(v.Mentions, textMention{UserID: tm.UID, Offset: tm.Pos, Length: tm.Len, Type: kind})
 					}
 				}
+			}
+			if !v.Recalled {
+				v.Body, v.Mentions = displayEmoticonsWithMentions(v.Body, v.Mentions)
 			}
 			if !v.Recalled && len(v.Attachments) == 0 {
 				var rawContent string

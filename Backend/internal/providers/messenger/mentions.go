@@ -2,7 +2,11 @@ package messenger
 
 import (
 	"encoding/json"
+	"sort"
 	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf16"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/whatsmeow/proto/waCommon"
@@ -139,4 +143,80 @@ func applyEncryptedMentions(msg *waCommon.MessageText, mentions []textMention) {
 			msg.MentionedJID = append(msg.MentionedJID, jid)
 		}
 	}
+}
+
+func utf16Len(s string) int {
+	return len(utf16.Encode([]rune(s)))
+}
+
+func extractEncryptedMentions(msg *waCommon.MessageText, rawText, trimmedText string) []textMention {
+	if msg == nil || trimmedText == "" {
+		return nil
+	}
+	if len(msg.GetMentions()) == 0 && len(msg.GetCommands()) == 0 {
+		return nil
+	}
+	leadUTF16 := 0
+	if rawText != "" && rawText != trimmedText && strings.TrimSpace(rawText) == trimmedText {
+		trimmedLeft := strings.TrimLeftFunc(rawText, unicode.IsSpace)
+		leadBytes := len(rawText) - len(trimmedLeft)
+		if leadBytes > 0 {
+			leadUTF16 = utf16Len(rawText[:leadBytes])
+		}
+	}
+	maxUTF16 := utf16Len(trimmedText)
+	out := make([]textMention, 0, len(msg.GetMentions())+len(msg.GetCommands()))
+	for _, m := range msg.GetMentions() {
+		if m == nil {
+			continue
+		}
+		off := int(m.GetOffset()) - leadUTF16
+		length := int(m.GetLength())
+		if off < 0 || length <= 0 || off+length > maxUTF16 {
+			continue
+		}
+		uid := strings.TrimSpace(m.GetMentionedJID())
+		if parsed, err := types.ParseJID(uid); err == nil && parsed.User != "" {
+			uid = parsed.User
+		}
+		if uid == "" {
+			continue
+		}
+		out = append(out, textMention{
+			UserID: uid,
+			Offset: off,
+			Length: length,
+			Type:   "person",
+		})
+	}
+	for _, cmd := range msg.GetCommands() {
+		if cmd == nil || cmd.GetCommandType() != waCommon.Command_EVERYONE {
+			continue
+		}
+		off := int(cmd.GetOffset()) - leadUTF16
+		length := int(cmd.GetLength())
+		if off < 0 || length <= 0 || off+length > maxUTF16 {
+			continue
+		}
+		out = append(out, textMention{
+			UserID: "-1",
+			Offset: off,
+			Length: length,
+			Type:   "everyone",
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Offset != out[j].Offset {
+			return out[i].Offset < out[j].Offset
+		}
+		return out[i].Length < out[j].Length
+	})
+	return out
+}
+
+func serializeEncryptedMentions(msg *waCommon.MessageText, rawText, trimmedText string) string {
+	return serializeMentions(extractEncryptedMentions(msg, rawText, trimmedText))
 }

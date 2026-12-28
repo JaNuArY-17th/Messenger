@@ -1,4 +1,6 @@
 //! Sticker and GIF pickers shown above the composer.
+pub(crate) mod custom_render;
+mod custom_studio;
 mod gif;
 mod sticker;
 

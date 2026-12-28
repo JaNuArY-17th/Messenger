@@ -496,7 +496,9 @@ extension MessengerStore {
                             dataSource: list[idx].dataSource, isOptimistic: list[idx].isOptimistic,
                             isEdited: list[idx].isEdited,
                             isPinned: list[idx].isPinned, canForward: list[idx].canForward,
-                            poll: PollContent(pollID: existing.pollID, question: existing.question, options: updatedOptions))
+                            isAdmin: list[idx].isAdmin,
+                            poll: PollContent(pollID: existing.pollID, question: existing.question, options: updatedOptions),
+                            mentions: list[idx].mentions)
                         self?.setMessages(list, for: tid)
                     }
                 }

@@ -22,7 +22,7 @@ use messenger_store::{MessageGroupInfo, Overlay};
 use messenger_ui::{Avatar, EmojiText, Glyph, emoji_image, glyph};
 
 use super::policy::{self, Command};
-use super::style::{ChatStyle, bubble_corners, rounded_by};
+use super::style::{bubble_corners, rounded_by};
 use super::{MessageList, RowContext};
 use crate::details::link_ranges;
 
@@ -344,7 +344,7 @@ fn text_bubble(message: &Message, position: BubbleGroupPosition, context: &RowCo
     let clickable: Vec<_> = links.iter().map(|(range, _)| range.clone()).collect();
     let urls: Vec<String> = links.into_iter().map(|(_, url)| url).collect();
     let text = EmojiText::new(message.text.clone())
-        .highlights(highlights(&clickable, &mentions, message.is_outgoing, style))
+        .highlights(highlights(&clickable, &mentions, message.is_outgoing, style.accent))
         .selectable(row_id("text", &message.id))
         .on_click(clickable, move |index, _, cx| cx.open_url(&urls[index]));
     let bubble = div()
@@ -389,17 +389,15 @@ fn highlights(
     links: &[Range<usize>],
     mentions: &[Range<usize>],
     outgoing: bool,
-    style: &ChatStyle,
+    accent: Hsla,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
     let link = HighlightStyle {
-        color: (!outgoing).then_some(style.accent),
+        color: (!outgoing).then_some(accent),
         underline: Some(UnderlineStyle { thickness: px(1.), ..Default::default() }),
         ..Default::default()
     };
-    let pill = if outgoing { style.outgoing_text.opacity(0.18) } else { style.accent.opacity(0.22) };
     let mention = HighlightStyle {
-        font_weight: Some(FontWeight::SEMIBOLD),
-        background_color: Some(pill),
+        font_weight: Some(FontWeight::BOLD),
         ..Default::default()
     };
     let overlaps = |link: &Range<usize>| mentions.iter().any(|m| m.start < link.end && link.start < m.end);
@@ -471,10 +469,24 @@ fn render_receipts(message_id: &str, receipts: &[MessageReadReceipt], context: &
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{FontWeight, Hsla, rgb};
     use messenger_core::l10n::Language;
     use messenger_core::model::{Message, MessageMention, MessageReadReceipt};
 
-    use super::{mention_ranges, quote_text, read_receipts};
+    use super::{highlights, mention_ranges, quote_text, read_receipts};
+
+    #[test]
+    fn mentions_are_bold_without_pill_and_win_over_links() {
+        let accent = Hsla::from(rgb(0x0085ff));
+        let styled = highlights(&[0..10, 15..25], &[0..10], false, accent);
+        assert_eq!(styled.len(), 2);
+        assert_eq!(styled[0].0, 0..10);
+        assert_eq!(styled[0].1.font_weight, Some(FontWeight::BOLD));
+        assert_eq!(styled[0].1.background_color, None);
+        assert_eq!(styled[0].1.color, None);
+        assert_eq!(styled[1].0, 15..25);
+        assert_eq!(styled[1].1.color, Some(accent));
+    }
 
     #[test]
     fn mentions_use_utf16_offsets_and_never_overlap() {

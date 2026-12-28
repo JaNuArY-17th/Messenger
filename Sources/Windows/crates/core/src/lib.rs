@@ -14,6 +14,7 @@
 compile_error!("messenger-core runs on Windows only");
 
 pub mod api;
+pub mod custom_stickers;
 pub mod dates;
 pub mod feedback;
 pub mod l10n;

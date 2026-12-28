@@ -17,6 +17,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/securehistory"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waArmadilloBackupMessage"
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waMsgApplication"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
@@ -66,7 +67,7 @@ func persistEncryptedHistoryPage(ctx context.Context, db *sql.DB, userID int64, 
 		if decoded == nil {
 			continue
 		}
-		body, protoAttachments := extractFBMessageContent(decoded.GetConsumerApplication(), decoded.Message)
+		body, mentionsJSON, protoAttachments := extractFBMessageContentWithMentions(decoded.GetConsumerApplication(), decoded.Message)
 		if body == "" && len(decrypted.Attachments) == 0 && len(protoAttachments) == 0 {
 			if len(decrypted.Supplementals) == 0 {
 				continue
@@ -81,6 +82,7 @@ func persistEncryptedHistoryPage(ctx context.Context, db *sql.DB, userID int64, 
 		outgoing := senderID == selfID
 		latestEditTimestamp := int64(0)
 		var latestEditBody string
+		var latestEditMsg *waCommon.MessageText
 		var reactions []archivedReaction
 		revoked := false
 		for _, supplemental := range decrypted.Supplementals {
@@ -114,6 +116,7 @@ func persistEncryptedHistoryPage(ctx context.Context, db *sql.DB, userID int64, 
 			if edit := content.GetEditMessage(); edit != nil && (edit.GetKey().GetID() == "" || edit.GetKey().GetID() == messageID) && supplementMetadata.GetSenderID() == senderID && edit.GetMessage() != nil && supplementMetadata.GetTimestampMS() > latestEditTimestamp {
 				latestEditTimestamp = supplementMetadata.GetTimestampMS()
 				latestEditBody = edit.GetMessage().GetText()
+				latestEditMsg = edit.GetMessage()
 			}
 		}
 		if revoked {
@@ -121,9 +124,17 @@ func persistEncryptedHistoryPage(ctx context.Context, db *sql.DB, userID int64, 
 		}
 		if latestEditTimestamp > 0 {
 			body = latestEditBody
+			mentionsJSON = serializeEncryptedMentions(latestEditMsg, latestEditBody, latestEditBody)
 		}
 		replyID, replySender, replySnippet := encryptedReplyMetadata(decoded)
 		if _, err := tx.ExecContext(ctx, `INSERT INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, reply_to_id, reply_to_sender_id, reply_to_snippet) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET sender_id=excluded.sender_id, body=CASE WHEN excluded.body='' THEN messages.body ELSE excluded.body END, timestamp=excluded.timestamp, outgoing=excluded.outgoing, reply_to_id=COALESCE(NULLIF(excluded.reply_to_id,''),messages.reply_to_id), reply_to_sender_id=COALESCE(NULLIF(excluded.reply_to_sender_id,''),messages.reply_to_sender_id), reply_to_snippet=COALESCE(NULLIF(excluded.reply_to_snippet,''),messages.reply_to_snippet)`, messageID, threadID, senderID, body, timestamp, outgoing, replyID, replySender, replySnippet); err != nil {
+			return err
+		}
+		if latestEditTimestamp > 0 {
+			if err := syncdata.ReplaceMessageMentions(ctx, tx, messageID, mentionsJSON); err != nil {
+				return err
+			}
+		} else if err := syncdata.PersistMessageMentions(ctx, tx, messageID, mentionsJSON); err != nil {
 			return err
 		}
 		if hasParticipantsTable && senderID != "" && senderID != selfID {

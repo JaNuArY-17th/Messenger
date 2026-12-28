@@ -6,10 +6,12 @@ import (
 	"log"
 	"messenger-native/backend/internal/domain"
 	"messenger-native/backend/internal/providers/messenger/storage/schema"
+	syncdata "messenger-native/backend/internal/providers/messenger/syncdata"
 	"strconv"
 	"strings"
 	"time"
 
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	waTypes "go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
@@ -71,13 +73,13 @@ func handleRealtimeE2EEMessage(state *messengerRuntime, userID int64, evt *event
 		if edit := content.GetEditMessage(); edit != nil && edit.GetMessage() != nil {
 			targetID := edit.GetKey().GetID()
 			if targetID != "" {
-				applyRealtimeE2EEEdit(state, userID, threadID, targetID, edit.GetMessage().GetText())
+				applyRealtimeE2EEEditWithMentions(state, userID, threadID, targetID, edit.GetMessage())
 			}
 			return
 		}
 	}
 
-	body, attachments := extractFBMessageContent(consumer, evt.Message)
+	body, mentionsJSON, attachments := extractFBMessageContentWithMentions(consumer, evt.Message)
 	if body == "" && len(attachments) == 0 {
 		return
 	}
@@ -111,6 +113,9 @@ func handleRealtimeE2EEMessage(state *messengerRuntime, userID int64, evt *event
 		return
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, reply_to_id, reply_to_sender_id, reply_to_snippet) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET sender_id=excluded.sender_id, body=CASE WHEN excluded.body='' THEN messages.body ELSE excluded.body END, timestamp=excluded.timestamp, outgoing=excluded.outgoing, reply_to_id=CASE WHEN excluded.reply_to_id!='' THEN excluded.reply_to_id ELSE messages.reply_to_id END, reply_to_sender_id=CASE WHEN excluded.reply_to_sender_id!='' THEN excluded.reply_to_sender_id ELSE messages.reply_to_sender_id END, reply_to_snippet=CASE WHEN excluded.reply_to_snippet!='' THEN excluded.reply_to_snippet ELSE messages.reply_to_snippet END`, evt.Info.ID, threadID, senderID, body, timestamp, outgoing, replyToID, replyToSenderID, replySnippet); err != nil {
+		return
+	}
+	if err := syncdata.PersistMessageMentions(ctx, tx, evt.Info.ID, mentionsJSON); err != nil {
 		return
 	}
 	if !outgoing && senderID != "" && senderID != strconv.FormatInt(userID, 10) && timestamp > 0 && schema.TxTableExists(ctx, tx, "thread_read_receipts") {
@@ -190,10 +195,24 @@ func applyRealtimeE2EEReaction(state *messengerRuntime, userID int64, threadID, 
 }
 
 func applyRealtimeE2EEEdit(state *messengerRuntime, userID int64, threadID, targetID, newText string) {
+	text := newText
+	applyRealtimeE2EEEditWithMentions(state, userID, threadID, targetID, &waCommon.MessageText{Text: &text})
+}
+
+func applyRealtimeE2EEEditWithMentions(state *messengerRuntime, userID int64, threadID, targetID string, msg *waCommon.MessageText) {
+	if msg == nil {
+		return
+	}
+	rawText := msg.GetText()
+	trimmed := strings.TrimSpace(rawText)
+	mentionsJSON := serializeEncryptedMentions(msg, rawText, trimmed)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = persistLocalThreadMutation(ctx, state.db, state.events, threadID, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE messages SET body=? WHERE id=? AND thread_id=?`, strings.TrimSpace(newText), targetID, threadID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE messages SET body=? WHERE id=? AND thread_id=?`, trimmed, targetID, threadID); err != nil {
+			return err
+		}
+		if err := syncdata.ReplaceMessageMentions(ctx, tx, targetID, mentionsJSON); err != nil {
 			return err
 		}
 		return refreshThreadSnippet(ctx, tx, threadID)

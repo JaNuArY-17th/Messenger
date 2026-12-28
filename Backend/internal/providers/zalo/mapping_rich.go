@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/amrakk/zcago/model"
 )
@@ -12,19 +13,26 @@ import (
 // emoji for display DTOs and sidebar snippets without altering stored text
 // (zalolite re-notes/74).
 func displayEmoticons(text string) string {
+	out, _ := displayEmoticonsWithMentions(text, nil)
+	return out
+}
+
+// displayEmoticonsWithMentions converts Zalo text emoticon codes into Unicode
+// emoji while keeping UTF-16 mention offsets aligned with the transformed text.
+func displayEmoticonsWithMentions(text string, mentions []textMention) (string, []textMention) {
 	trimmed := strings.TrimSpace(text)
 	switch trimmed {
 	case ":>":
-		return "😄"
+		return "😄", nil
 	case ":o", ":O":
-		return "😮"
+		return "😮", nil
 	case ":-((":
-		return "😢"
+		return "😢", nil
 	case ":-h":
-		return "😡"
+		return "😡", nil
 	}
 	if !strings.Contains(text, "/-") && !strings.Contains(text, "_()_") {
-		return text
+		return text, mentions
 	}
 	replacements := []struct {
 		code  string
@@ -47,12 +55,70 @@ func displayEmoticons(text string) string {
 		{"_()_", "🙏"},
 	}
 	out := text
+	var adjusted []textMention
+	if len(mentions) > 0 {
+		adjusted = make([]textMention, len(mentions))
+		copy(adjusted, mentions)
+	}
+	u16Len := func(s string) int {
+		return len(utf16.Encode([]rune(s)))
+	}
 	for _, r := range replacements {
-		if strings.Contains(out, r.code) {
+		if !strings.Contains(out, r.code) {
+			continue
+		}
+		if len(adjusted) == 0 {
 			out = strings.ReplaceAll(out, r.code, r.emoji)
+			continue
+		}
+		codeU16 := u16Len(r.code)
+		emojiU16 := u16Len(r.emoji)
+		delta := emojiU16 - codeU16
+		searchFrom := 0
+		for {
+			rel := strings.Index(out[searchFrom:], r.code)
+			if rel < 0 {
+				break
+			}
+			idx := searchFrom + rel
+			matchU16 := u16Len(out[:idx])
+			matchEndU16 := matchU16 + codeU16
+			out = out[:idx] + r.emoji + out[idx+len(r.code):]
+			if delta != 0 {
+				for i := range adjusted {
+					mStart := adjusted[i].Offset
+					mEnd := mStart + adjusted[i].Length
+					if mStart >= matchEndU16 {
+						adjusted[i].Offset += delta
+					} else if mStart <= matchU16 && mEnd >= matchEndU16 {
+						adjusted[i].Length += delta
+					} else if mStart < matchEndU16 && mEnd > matchU16 {
+						if mStart > matchU16 {
+							adjusted[i].Offset = matchU16 + emojiU16
+						}
+						newEnd := mEnd + delta
+						if newEnd < adjusted[i].Offset {
+							adjusted[i].Length = 0
+						} else {
+							adjusted[i].Length = newEnd - adjusted[i].Offset
+						}
+					}
+				}
+			}
+			searchFrom = idx + len(r.emoji)
 		}
 	}
-	return out
+	if len(adjusted) > 0 {
+		maxU16 := u16Len(out)
+		filtered := adjusted[:0]
+		for _, m := range adjusted {
+			if m.Offset >= 0 && m.Length > 0 && m.Offset+m.Length <= maxU16 {
+				filtered = append(filtered, m)
+			}
+		}
+		adjusted = filtered
+	}
+	return out, adjusted
 }
 
 // isGroupNotice detects system/group notices delivered as plain text (sometimes

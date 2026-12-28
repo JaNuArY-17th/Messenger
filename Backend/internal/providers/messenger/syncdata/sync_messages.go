@@ -74,7 +74,25 @@ func PersistMessageMentions(ctx context.Context, tx *sql.Tx, messageID, mentions
 	if messageID == "" || mentionsJSON == "" {
 		return nil
 	}
+	var hasCol int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name='mentions'`).Scan(&hasCol); err != nil || hasCol == 0 {
+		return nil
+	}
 	_, err := tx.ExecContext(ctx, `UPDATE messages SET mentions=? WHERE id=? AND mentions=''`, mentionsJSON, messageID)
+	return err
+}
+
+// ReplaceMessageMentions overwrites the stored mention ranges on a persisted message
+// (for example, when an edit replaces the message body).
+func ReplaceMessageMentions(ctx context.Context, tx *sql.Tx, messageID, mentionsJSON string) error {
+	if messageID == "" {
+		return nil
+	}
+	var hasCol int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name='mentions'`).Scan(&hasCol); err != nil || hasCol == 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE messages SET mentions=? WHERE id=?`, mentionsJSON, messageID)
 	return err
 }
 

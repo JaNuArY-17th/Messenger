@@ -120,6 +120,32 @@ extension BackendAPIClient {
         return try await request("POST", path: "/v1/threads/\(encodedPathSegment(threadID))/stickers", body: payload)
     }
 
+    func sendCustomSticker(threadID: String, clientRequestID: String, fileURL: URL, width: Int, height: Int, stagingDirectory: URL, replyTo: String? = nil) async throws -> BackendSendResult {
+        let ext = fileURL.pathExtension.isEmpty ? "png" : fileURL.pathExtension
+        let stagedURL = stagingDirectory.appendingPathComponent("\(UUID().uuidString).\(ext)")
+        defer { try? FileManager.default.removeItem(at: stagedURL) }
+        try await Task.detached(priority: .userInitiated) {
+            try FileManager.default.copyItem(at: fileURL, to: stagedURL)
+        }.value
+        struct CustomStickerRequest: Encodable, Sendable {
+            let clientRequestID: String
+            let stagingPath: String
+            let filename: String
+            let replyToMessageID: String?
+            let width: Int
+            let height: Int
+        }
+        let payload = try JSONEncoder().encode(CustomStickerRequest(
+            clientRequestID: clientRequestID,
+            stagingPath: stagedURL.path,
+            filename: fileURL.lastPathComponent,
+            replyToMessageID: replyTo,
+            width: width,
+            height: height
+        ))
+        return try await request("POST", path: "/v1/threads/\(encodedPathSegment(threadID))/custom-sticker", body: payload)
+    }
+
     func sendGif(threadID: String, clientRequestID: String, attachmentID: String) async throws -> BackendSendResult {
         struct GifRequest: Encodable, Sendable {
             let clientRequestID: String

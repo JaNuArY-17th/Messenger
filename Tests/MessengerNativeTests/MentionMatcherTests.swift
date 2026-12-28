@@ -79,4 +79,126 @@ struct MentionMatcherTests {
         #expect(invalidated[0].userID == "2")
         #expect(invalidated[0].utf16Range == NSRange(location: 12, length: 3))
     }
+
+    @Test("Trims draft whitespace and shifts UTF-16 mention offsets accurately")
+    func trimsDraftAndShiftsMentions() {
+        let draft = "  😀 @Hùng Nguyễn ơi  "
+        // Leading 2 spaces + "😀" (2 UTF-16) + 1 space => offset 5, length 12
+        let input = [MessageMention(userID: "1", offset: 5, length: 12, type: "person")]
+        let (trimmed, shifted) = MentionMatcher.trimmedDraft(draft, mentions: input)
+        #expect(trimmed == "😀 @Hùng Nguyễn ơi")
+        #expect(shifted == [MessageMention(userID: "1", offset: 3, length: 12, type: "person")])
+        let nsRange = NSRange(location: shifted[0].offset, length: shifted[0].length)
+        #expect((trimmed as NSString).substring(with: nsRange) == "@Hùng Nguyễn")
+    }
+
+    @Test("Normalizes mention ranges by sorting, dropping overlaps, and validating UTF-16 bounds")
+    func normalizesMentionRanges() {
+        let text = "😀 @An và @Bình"
+        let ranges = MentionMatcher.normalizedRanges(in: text, mentions: [
+            MessageMention(userID: "2", offset: 10, length: 5, type: "person"),
+            MessageMention(userID: "1", offset: 3, length: 3, type: "person"),
+            MessageMention(userID: "overlap", offset: 4, length: 2, type: "person"),
+            MessageMention(userID: "surrogate", offset: 1, length: 2, type: "person"),
+            MessageMention(userID: "oob", offset: 99, length: 3, type: "person")
+        ])
+        #expect(ranges.count == 2)
+        #expect(String(text[ranges[0].stringRange]) == "@An")
+        #expect(String(text[ranges[1].stringRange]) == "@Bình")
+    }
+
+    @Test("Decodes mentions in Messenger BackendMessage and Instagram InstagramMessage")
+    func decodesMentionsInMessengerAndInstagram() throws {
+        let messengerJSON = Data("""
+        {
+          "id": "m1",
+          "threadID": "t1",
+          "senderID": "u1",
+          "senderName": "An",
+          "body": "Chào @Bình",
+          "timestamp": 1700000000000,
+          "outgoing": false,
+          "reactions": [],
+          "attachments": [],
+          "mentions": [{"userID": "u2", "offset": 5, "length": 5, "type": "person"}]
+        }
+        """.utf8)
+        let decodedMessenger = try JSONDecoder().decode(BackendMessage.self, from: messengerJSON)
+        #expect(decodedMessenger.mentions == [MessageMention(userID: "u2", offset: 5, length: 5, type: "person")])
+
+        let igJSON = Data("""
+        {
+          "id": "ig1",
+          "threadID": "igt1",
+          "senderID": "u1",
+          "senderName": "An",
+          "body": "Hi @everyone",
+          "timestamp": 1700000000000,
+          "outgoing": true,
+          "attachments": [],
+          "reactions": [],
+          "edited": false,
+          "mentions": [{"userID": "-1", "offset": 3, "length": 9, "type": "everyone"}]
+        }
+        """.utf8)
+        let decodedIG = try JSONDecoder().decode(InstagramMessage.self, from: igJSON)
+        #expect(decodedIG.message.mentions == [MessageMention(userID: "-1", offset: 3, length: 9, type: "everyone")])
+    }
+
+    @Test("Preserves mentions through confirmText, MessageReconciler, and MessageSectionSeam")
+    func preservesMentionsAcrossMessageTransforms() {
+        let mention = MessageMention(userID: "2", offset: 0, length: 4, type: "person")
+        let pending = Message(
+            id: "opt_text_1",
+            senderName: "You",
+            isOutgoing: true,
+            text: "@Tồ ơi",
+            timestampMs: 1_700_000_000_000,
+            isOptimistic: true,
+            mentions: [mention]
+        )
+        let confirmed = MessengerStore.confirmText([pending], optimisticID: "opt_text_1", serverID: "mid_1")
+        #expect(confirmed.first?.mentions == [mention])
+
+        let older = Message(
+            id: "m0",
+            senderName: "An",
+            isOutgoing: false,
+            text: "trước đó",
+            timestampMs: 1_700_000_000_000
+        )
+        let newer = Message(
+            id: "m1",
+            senderName: "An",
+            isOutgoing: false,
+            text: "@Tồ ơi",
+            timestampMs: 1_700_000_060_000,
+            sectionTimestamp: "Today",
+            mentions: [mention]
+        )
+        let stitched = MessageSectionSeam.prepend([older], to: [newer])
+        #expect(stitched.count == 2)
+        #expect(stitched[1].sectionTimestamp == nil)
+        #expect(stitched[1].mentions == [mention])
+
+        let optimisticEcho = Message(
+            id: "opt_legacy_1",
+            senderName: "You",
+            isOutgoing: true,
+            text: "@Tồ ơi",
+            isOptimistic: true,
+            mentions: [mention],
+            optimisticCreatedAt: Date(),
+            optimisticBaselineCount: 0
+        )
+        let serverEcho = Message(
+            id: "srv_1",
+            senderName: "You",
+            isOutgoing: true,
+            text: "@Tồ ơi",
+            mentions: [mention]
+        )
+        let reconciled = MessageReconciler.reconcileMessages(existing: [optimisticEcho], incoming: [serverEcho])
+        #expect(reconciled.first?.mentions == [mention])
+    }
 }

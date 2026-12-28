@@ -23,6 +23,7 @@ final class CallAuthenticationWindow: NSObject, WKNavigationDelegate, NSWindowDe
         webView.customUserAgent = callSafariUserAgent
         window.title = "\(adapter.provider.title) Sign In"
         window.isReleasedWhenClosed = false
+        window.isRestorable = false
         window.delegate = self
         webView.navigationDelegate = self
         window.contentView = webView

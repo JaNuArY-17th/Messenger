@@ -94,6 +94,7 @@ enum MessageReconciler {
             canForward: message.canForward,
             isAdmin: message.isAdmin,
             poll: message.poll,
+            mentions: message.mentions,
             optimisticCreatedAt: createdAt,
             optimisticBaselineCount: baselineCount
         )

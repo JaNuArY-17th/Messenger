@@ -138,6 +138,14 @@ extension MessageBubbleView {
 
     var basicActions: [AppMenuAction] {
         var actions: [AppMenuAction] = []
+        if let image = message.attachments.first(where: { $0.kind == "image" }) {
+            actions.append(AppMenuAction(title: "Tạo sticker", icon: .sticker) {
+                Task { @MainActor in
+                    guard let bitmap = await NativeMediaCache.shared.loadImage(from: image.url) else { return }
+                    CustomStickerStudioPresenter.shared.present(image: bitmap)
+                }
+            })
+        }
         if isZaloReactionStyle, let image = message.attachments.first(where: { $0.kind == "image" }) {
             actions.append(AppMenuAction(title: "Sao chép ảnh", icon: .clipboardCopy) {
                 Task { @MainActor in

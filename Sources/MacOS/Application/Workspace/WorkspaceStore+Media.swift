@@ -50,4 +50,26 @@ extension WorkspaceStore {
     func sendSticker(_ item: StickerItem) {
         session.sendSticker(item)
     }
+
+    // MARK: - Workspace-wide custom stickers
+
+    func customStickers(matching query: String = "") -> [CustomSticker] {
+        let all = CustomStickerStore.shared.loadAll()
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return all }
+        return all.filter { sticker in
+            sticker.name.localizedCaseInsensitiveContains(trimmed) ||
+                sticker.tags.contains { $0.localizedCaseInsensitiveContains(trimmed) }
+        }
+    }
+
+    func sendCustomSticker(_ sticker: CustomSticker) {
+        let url = CustomStickerStore.shared.assetURL(for: sticker)
+        CustomStickerStore.shared.markUsed(id: sticker.id)
+        session.sendCustomSticker(fileURL: url, width: sticker.width, height: sticker.height, sticker: sticker)
+    }
+
+    func deleteCustomSticker(_ sticker: CustomSticker) {
+        CustomStickerStore.shared.delete(id: sticker.id)
+    }
 }

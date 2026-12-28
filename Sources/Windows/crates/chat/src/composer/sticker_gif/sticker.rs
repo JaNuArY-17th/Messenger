@@ -9,10 +9,13 @@ use messenger_ui::{Glyph, glyph};
 
 use super::*;
 use crate::composer::widgets::search_field;
+use super::custom_studio::CustomStickerStudio;
+use messenger_core::custom_stickers::CustomStickerStore;
 
 enum Row {
     Header(&'static str),
     Note(&'static str),
+    CreateCustom,
     Pack(StickerPack),
     Tiles(Vec<Tile>),
 }
@@ -21,6 +24,7 @@ impl Row {
     fn height(&self) -> Pixels {
         match self {
             Self::Header(_) | Self::Note(_) => px(26.),
+            Self::CreateCustom => px(40.),
             Self::Pack(_) => px(48.),
             Self::Tiles(_) => TILE + GAP,
         }
@@ -33,6 +37,7 @@ pub(crate) struct StickerPicker {
     search: Entity<InputState>,
     query: Query,
     pack: Option<StickerPack>,
+    studio: Option<Entity<CustomStickerStudio>>,
     hovered: Option<SharedString>,
     scroll: VirtualListScrollHandle,
     /// Pending search; loading shows until it has run.
@@ -66,6 +71,7 @@ impl StickerPicker {
             search,
             query: Query::Blank,
             pack: None,
+            studio: None,
             hovered: None,
             scroll: VirtualListScrollHandle::new(),
             debounce: None,
@@ -126,6 +132,20 @@ impl StickerPicker {
             rows.extend(tile_rows(tiles.collect()).into_iter().map(Row::Tiles));
             return rows;
         }
+        rows.push(Row::Header("Nhãn dán của tôi"));
+        rows.push(Row::CreateCustom);
+        let custom_tiles: Vec<Tile> = CustomStickerStore::default_location()
+            .load_all()
+            .into_iter()
+            .map(|sticker| Tile {
+                id: format!("custom/{}", sticker.id).into(),
+                url: SharedString::default(),
+                label: sticker.name.clone().into(),
+                fit: Fit::Contain,
+                pick: MediaPick::CustomSticker(sticker),
+            })
+            .collect();
+        rows.extend(tile_rows(custom_tiles).into_iter().map(Row::Tiles));
         if !session.sticker_packs.is_empty() {
             rows.push(Row::Header(tr(Key::StickerPacksTitle)));
             rows.extend(session.sticker_packs.iter().cloned().map(Row::Pack));
@@ -182,6 +202,35 @@ impl StickerPicker {
                 note(*text, false, cx).h(row.height()).font_weight(FontWeight::SEMIBOLD).into_any_element()
             }
             Row::Note(text) => note(*text, false, cx).h(row.height()).into_any_element(),
+            Row::CreateCustom => Button::new("open-custom-sticker-studio")
+                .ghost()
+                .rounded(px(8.))
+                .w_full()
+                .h(px(36.))
+                .label("+ Tạo sticker mới")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let picker = cx.entity().downgrade();
+                    let session = this.session.clone();
+                    let studio = cx.new(|cx| {
+                        CustomStickerStudio::new(
+                            session,
+                            None,
+                            move |_, cx| {
+                                picker
+                                    .update(cx, |this, cx| {
+                                        this.studio = None;
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            },
+                            window,
+                            cx,
+                        )
+                    });
+                    this.studio = Some(studio);
+                    cx.notify();
+                }))
+                .into_any_element(),
             Row::Tiles(tiles) => tile_row(self, tiles, fetcher, true, cx).into_any_element(),
             Row::Pack(pack) => {
                 let target = pack.clone();
@@ -239,6 +288,9 @@ impl Focusable for StickerPicker {
 
 impl Render for StickerPicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(studio) = &self.studio {
+            return studio.clone().into_any_element();
+        }
         let heading = match &self.pack {
             Some(pack) if self.query == Query::Blank => Button::new("sticker-back")
                 .ghost()
@@ -251,6 +303,6 @@ impl Render for StickerPicker {
         };
         let search = search_field("sticker-search", &self.search, cx).into_any_element();
         let content = self.content(cx);
-        panel("sticker-picker", heading, vec![search], content, &self.on_close, cx)
+        panel("sticker-picker", heading, vec![search], content, &self.on_close, cx).into_any_element()
     }
 }

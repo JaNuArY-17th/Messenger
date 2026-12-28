@@ -84,6 +84,11 @@ pub(crate) fn send_media(s: &mut Session, item: MediaPick, cx: &mut Context<Sess
     let sticker = match item {
         MediaPick::Sticker(item) => item.sticker_id,
         MediaPick::PackSticker(item) => item.sticker_id,
+        MediaPick::CustomSticker(item) => {
+            let path = messenger_core::custom_stickers::CustomStickerStore::default_location().asset_path(&item);
+            super::composer::send_file(s, path, cx);
+            return;
+        }
         MediaPick::RecentGif(_) | MediaPick::RemoteGif(_) => return,
     };
     cx.notify();

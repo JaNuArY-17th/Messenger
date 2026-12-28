@@ -26,6 +26,7 @@ final class ChatRowHeightCache {
         let hasPoll: Bool
         let isSystemMessage: Bool
         let hasDeliveryOrReceipts: Bool
+        let mentions: [MessageMention]?
     }
 
     private var cache: [Key: CGFloat] = [:]
@@ -68,7 +69,8 @@ final class ChatRowHeightCache {
                 reply: msg.replyTo,
                 hasPoll: msg.poll != nil,
                 isSystemMessage: msg.isSystemMessage,
-                hasDeliveryOrReceipts: hasDeliveryOrReceipts
+                hasDeliveryOrReceipts: hasDeliveryOrReceipts,
+                mentions: msg.mentions
             )
             if let cached = cache[key] {
                 return cached
@@ -242,7 +244,7 @@ final class ChatRowHeightCache {
         font: NSFont,
         maxTextWidth: CGFloat
     ) -> CGFloat {
-        let boldFont = GoogleSansFont.nsFont(size: config.fontSize, weight: .semibold)
+        let boldFont = GoogleSansFont.nsFont(size: config.fontSize, weight: .bold)
         let attr = MetaEmojiText.makeNSAttributedString(
             text: message.text,
             font: font,

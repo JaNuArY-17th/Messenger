@@ -261,17 +261,14 @@ final class FastTextMessageCellView: NSTableCellView {
             timeLabel.stringValue = ""
         }
 
-        let boldFont = GoogleSansFont.nsFont(size: config.fontSize, weight: .semibold)
-        let pillColor = message.isOutgoing
-            ? NSColor.white.withAlphaComponent(0.18)
-            : NSColor.systemBlue.withAlphaComponent(isDark ? 0.28 : 0.16)
+        let boldFont = GoogleSansFont.nsFont(size: config.fontSize, weight: .bold)
         messageLabel.attributedStringValue = MetaEmojiText.makeNSAttributedString(
             text: message.text,
             font: font,
             textColor: textColor,
             mentions: message.mentions,
             mentionFont: boldFont,
-            mentionBackground: pillColor,
+            mentionBackground: nil,
             searchQuery: config.zaloSearchQuery
         )
         bubbleContainer.alphaValue = message.isOptimistic ? 0.7 : 1.0

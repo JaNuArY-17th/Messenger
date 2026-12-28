@@ -21,6 +21,7 @@ struct StickerPickerView: View {
     @State private var error: String?
     @State private var partial = false
     @State private var reload = 0
+    @State private var customStickers: [CustomSticker] = []
 
     private var search: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var matchingPacks: [StickerPack] {
@@ -115,6 +116,7 @@ struct StickerPickerView: View {
                 } else {
                     CustomScrollView {
                         LazyVStack(alignment: .leading, spacing: 8) {
+                            customStickerSection
                             if !packs.isEmpty {
                                 Text(store.l10n.stickerPacksTitle)
                                     .font(.googleSans(size: 12, weight: .semibold)).foregroundStyle(.secondary)
@@ -157,6 +159,12 @@ struct StickerPickerView: View {
             .frame(height: pickerContentHeight, alignment: loading ? .center : .top)
         }
         .frame(width: 332)
+        .onAppear {
+            customStickers = store.customStickers()
+        }
+        .onChange(of: CustomStickerStudioPresenter.shared.libraryRevision) { _, _ in
+            customStickers = store.customStickers()
+        }
         .task(id: requestKey) {
             loading = true
             error = nil
@@ -199,6 +207,97 @@ struct StickerPickerView: View {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }
             if !Task.isCancelled { loading = false }
+        }
+    }
+
+    private var customStickerSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Nhãn dán của tôi")
+                    .font(.googleSans(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    openStudio(editing: nil)
+                } label: {
+                    Label("Tạo mới", systemImage: "plus")
+                        .font(.googleSans(size: 11, weight: .semibold))
+                }
+                .buttonStyle(.plain)
+            }
+            LazyVGrid(columns: pickerColumns, spacing: 8) {
+                Button {
+                    openStudio(editing: nil)
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 20, weight: .medium))
+                        Text("Tạo")
+                            .font(.googleSans(size: 10, weight: .medium))
+                    }
+                    .frame(width: pickerThumbnailSize, height: pickerThumbnailSize)
+                    .liquidGlassInputContainer(cornerRadius: 12, isFocused: false)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Tạo sticker")
+
+                ForEach(customStickers) { item in
+                    CustomStickerTile(
+                        sticker: item,
+                        onSend: {
+                            store.sendCustomSticker(item)
+                            onClose()
+                        },
+                        onEdit: {
+                            openStudio(editing: item)
+                        },
+                        onDelete: {
+                            store.deleteCustomSticker(item)
+                            customStickers = store.customStickers()
+                            CustomStickerStudioPresenter.shared.notifyLibraryChanged()
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private func openStudio(editing: CustomSticker?) {
+        onClose()
+        Task { @MainActor in
+            CustomStickerStudioPresenter.shared.present(editing: editing)
+        }
+    }
+}
+
+private struct CustomStickerTile: View {
+    let sticker: CustomSticker
+    let onSend: () -> Void
+    let onEdit: () -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        Button(action: onSend) {
+            Group {
+                if let img = NSImage(contentsOf: CustomStickerStore.shared.thumbURL(for: sticker)) {
+                    Image(nsImage: img)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(4)
+                } else {
+                    SolarIcon(name: .sticker, size: 22).foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: pickerThumbnailSize, height: pickerThumbnailSize)
+            .liquidGlassInputContainer(cornerRadius: 12, isFocused: false)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(sticker.name)
+        .contextMenu {
+            Button("Gửi sticker", action: onSend)
+            Button("Sửa kiểu dáng…", action: onEdit)
+            Divider()
+            Button("Xóa", role: .destructive, action: onDelete)
         }
     }
 }

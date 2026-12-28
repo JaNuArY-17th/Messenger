@@ -73,6 +73,7 @@ pub enum MediaPick {
     PackSticker(PackSticker),
     RecentGif(RecentGif),
     RemoteGif(RemoteGif),
+    CustomSticker(messenger_core::custom_stickers::CustomSticker),
 }
 
 /// Holds secrets: deliberately not `Debug`.

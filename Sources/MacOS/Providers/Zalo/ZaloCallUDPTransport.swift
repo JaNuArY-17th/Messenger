@@ -61,16 +61,18 @@ final class ZaloCallUDPTransport: @unchecked Sendable {
         descriptor = fd
         self.peers = Set(peers.map { "\($0.host):\($0.port)" })
         let allowed = self.peers
+        let receiveBuffer = UDPReceiveBuffer()
         let readSource = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         source = readSource
         readSource.setEventHandler {
-            var bytes = [UInt8](repeating: 0, count: 65535)
             while true {
                 var remote = sockaddr_in()
                 var size = socklen_t(MemoryLayout<sockaddr_in>.size)
                 let count = withUnsafeMutablePointer(to: &remote) {
-                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                        recvfrom(fd, &bytes, bytes.count, 0, $0, &size)
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { addressPtr in
+                        receiveBuffer.bytes.withUnsafeMutableBytes { bufPtr in
+                            recvfrom(fd, bufPtr.baseAddress, bufPtr.count, 0, addressPtr, &size)
+                        }
                     }
                 }
                 guard count > 0 else { break }
@@ -81,7 +83,7 @@ final class ZaloCallUDPTransport: @unchecked Sendable {
                 let port = UInt16(bigEndian: remote.sin_port)
                 let key = "\(host):\(port)"
                 guard allowed.contains(key), let peer = ZaloRelayAddress(key) else { continue }
-                receive(Data(bytes.prefix(count)), peer)
+                receive(Data(receiveBuffer.bytes.prefix(count)), peer)
             }
         }
         readSource.setCancelHandler { Darwin.close(fd) }
@@ -113,4 +115,9 @@ final class ZaloCallUDPTransport: @unchecked Sendable {
     }
 
     deinit { close() }
+}
+
+/// Reusable 64 KB packet buffer confined to `ZaloCallUDPTransport`'s serial read queue.
+private final class UDPReceiveBuffer: @unchecked Sendable {
+    var bytes = [UInt8](repeating: 0, count: 65535)
 }

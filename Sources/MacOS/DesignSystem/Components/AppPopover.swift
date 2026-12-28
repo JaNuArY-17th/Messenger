@@ -196,6 +196,85 @@ private final class SolidPopoverAnchorView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+/// Pure placement helper for `SolidPopoverController`, exposed internally for unit testing.
+enum SolidPopoverLayout {
+    struct Placement: Equatable {
+        let origin: NSPoint
+        let tipEdge: PopoverTipEdge
+        let arrowOffset: CGFloat
+    }
+
+    static func resolve(
+        panelSize: NSSize,
+        anchor: NSRect,
+        bounds: NSRect,
+        screen: NSRect,
+        preferredTipEdge: PopoverTipEdge,
+        shadowPad: CGFloat,
+        gap: CGFloat,
+        margin: CGFloat
+    ) -> Placement {
+        let bubbleWidth = panelSize.width - shadowPad * 2
+        let bubbleHeight = panelSize.height - shadowPad * 2
+
+        let spaceBelow = anchor.minY - gap - (bounds.minY + margin)
+        let spaceAbove = (bounds.maxY - margin) - (anchor.maxY + gap)
+
+        let resolvedTipEdge: PopoverTipEdge
+        switch preferredTipEdge {
+        case .top:
+            resolvedTipEdge = (bubbleHeight > spaceBelow && spaceAbove > spaceBelow) ? .bottom : .top
+        case .bottom:
+            resolvedTipEdge = (bubbleHeight > spaceAbove && spaceBelow > spaceAbove) ? .top : .bottom
+        case .leading, .trailing:
+            resolvedTipEdge = preferredTipEdge
+        }
+
+        var bubbleX: CGFloat
+        var bubbleY: CGFloat
+        var arrowOffset: CGFloat = 0
+
+        switch resolvedTipEdge {
+        case .top:
+            bubbleX = anchor.midX - bubbleWidth / 2
+            bubbleY = anchor.minY - gap - bubbleHeight
+            let clampedX = max(screen.minX + margin, min(screen.maxX - margin - bubbleWidth, bubbleX))
+            let minY = screen.minY + margin
+            let maxY = max(minY, screen.maxY - margin - bubbleHeight)
+            bubbleY = min(max(bubbleY, minY), maxY)
+            arrowOffset = anchor.midX - (clampedX + bubbleWidth / 2)
+            bubbleX = clampedX
+        case .bottom:
+            bubbleX = anchor.midX - bubbleWidth / 2
+            bubbleY = anchor.maxY + gap
+            let clampedX = max(screen.minX + margin, min(screen.maxX - margin - bubbleWidth, bubbleX))
+            let minY = screen.minY + margin
+            let maxY = max(minY, screen.maxY - margin - bubbleHeight)
+            bubbleY = min(max(bubbleY, minY), maxY)
+            arrowOffset = anchor.midX - (clampedX + bubbleWidth / 2)
+            bubbleX = clampedX
+        case .leading:
+            bubbleX = anchor.maxX + gap
+            bubbleY = anchor.midY - bubbleHeight / 2
+            let clampedY = max(screen.minY + margin, min(screen.maxY - margin - bubbleHeight, bubbleY))
+            arrowOffset = (clampedY + bubbleHeight / 2) - anchor.midY
+            bubbleY = clampedY
+        case .trailing:
+            bubbleX = anchor.minX - gap - bubbleWidth
+            bubbleY = anchor.midY - bubbleHeight / 2
+            let clampedY = max(screen.minY + margin, min(screen.maxY - margin - bubbleHeight, bubbleY))
+            arrowOffset = (clampedY + bubbleHeight / 2) - anchor.midY
+            bubbleY = clampedY
+        }
+
+        return Placement(
+            origin: NSPoint(x: bubbleX - shadowPad, y: bubbleY - shadowPad),
+            tipEdge: resolvedTipEdge,
+            arrowOffset: arrowOffset
+        )
+    }
+}
+
 @MainActor
 private final class SolidPopoverController {
     private var panel: SolidPopoverPanel?
@@ -203,6 +282,7 @@ private final class SolidPopoverController {
     private var eventMonitor: Any?
     private var keyMonitor: Any?
     private var onDismiss: (() -> Void)?
+    private var resolvedTipEdge: PopoverTipEdge?
 
     private let tipHeight: CGFloat = 9
     private let shadowPad: CGFloat = 22
@@ -222,10 +302,10 @@ private final class SolidPopoverController {
         self.onDismiss = onDismiss
         self.parentWindow = window
 
-        let tipEdge = Self.visualTipEdge(for: arrowEdge)
+        let preferredTipEdge = Self.visualTipEdge(for: arrowEdge)
         let arrowOffsetBox = ArrowOffsetBox()
         let wrapped = SolidPopoverContentContainer(
-            tipEdge: tipEdge,
+            tipEdge: preferredTipEdge,
             tipHeight: tipHeight,
             shadowPad: shadowPad,
             arrowOffsetBox: arrowOffsetBox,
@@ -242,20 +322,24 @@ private final class SolidPopoverController {
         let anchorRectInWindow = anchorView.convert(anchorView.bounds, to: nil)
         let anchorRectOnScreen = window.convertToScreen(anchorRectInWindow)
         let screenFrame = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let windowIntersection = window.frame.intersection(screenFrame)
+        let placementBounds = (!windowIntersection.isNull && !windowIntersection.isEmpty) ? windowIntersection : screenFrame
 
-        let (origin, arrowOffset) = Self.computeFrame(
+        let placement = SolidPopoverLayout.resolve(
             panelSize: panelSize,
             anchor: anchorRectOnScreen,
+            bounds: placementBounds,
             screen: screenFrame,
-            tipEdge: tipEdge,
+            preferredTipEdge: preferredTipEdge,
             shadowPad: shadowPad,
             gap: gapFromAnchor,
             margin: screenMargin
         )
-        arrowOffsetBox.value = arrowOffset
+        arrowOffsetBox.value = placement.arrowOffset
+        self.resolvedTipEdge = placement.tipEdge
 
         let updated = SolidPopoverContentContainer(
-            tipEdge: tipEdge,
+            tipEdge: placement.tipEdge,
             tipHeight: tipHeight,
             shadowPad: shadowPad,
             arrowOffsetBox: arrowOffsetBox,
@@ -265,7 +349,7 @@ private final class SolidPopoverController {
         hosting.rootView = updated
 
         let panel = SolidPopoverPanel(
-            contentRect: NSRect(origin: origin, size: panelSize),
+            contentRect: NSRect(origin: placement.origin, size: panelSize),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -308,7 +392,7 @@ private final class SolidPopoverController {
 
     func updateContent<Content: View>(colorScheme: ColorScheme, arrowEdge: Edge, content: Content) {
         guard let panel, let hosting = panel.contentView as? NSHostingView<SolidPopoverContentContainer<Content>> else { return }
-        let tipEdge = Self.visualTipEdge(for: arrowEdge)
+        let tipEdge = resolvedTipEdge ?? Self.visualTipEdge(for: arrowEdge)
         hosting.rootView = SolidPopoverContentContainer(
             tipEdge: tipEdge,
             tipHeight: tipHeight,
@@ -335,6 +419,7 @@ private final class SolidPopoverController {
             self.panel = nil
         }
         parentWindow = nil
+        resolvedTipEdge = nil
         let callback = onDismiss
         onDismiss = nil
         if notify {
@@ -352,52 +437,6 @@ private final class SolidPopoverController {
         case .trailing: return .leading
         case .leading: return .trailing
         }
-    }
-
-    private static func computeFrame(
-        panelSize: NSSize,
-        anchor: NSRect,
-        screen: NSRect,
-        tipEdge: PopoverTipEdge,
-        shadowPad: CGFloat,
-        gap: CGFloat,
-        margin: CGFloat
-    ) -> (NSPoint, CGFloat) {
-        let bubbleWidth = panelSize.width - shadowPad * 2
-        let bubbleHeight = panelSize.height - shadowPad * 2
-
-        var bubbleX: CGFloat
-        var bubbleY: CGFloat
-        var arrowOffset: CGFloat = 0
-
-        switch tipEdge {
-        case .top:
-            bubbleX = anchor.midX - bubbleWidth / 2
-            bubbleY = anchor.minY - gap - bubbleHeight
-            let clampedX = max(screen.minX + margin, min(screen.maxX - margin - bubbleWidth, bubbleX))
-            arrowOffset = (anchor.midX) - (clampedX + bubbleWidth / 2)
-            bubbleX = clampedX
-        case .bottom:
-            bubbleX = anchor.midX - bubbleWidth / 2
-            bubbleY = anchor.maxY + gap
-            let clampedX = max(screen.minX + margin, min(screen.maxX - margin - bubbleWidth, bubbleX))
-            arrowOffset = (anchor.midX) - (clampedX + bubbleWidth / 2)
-            bubbleX = clampedX
-        case .leading:
-            bubbleX = anchor.maxX + gap
-            bubbleY = anchor.midY - bubbleHeight / 2
-            let clampedY = max(screen.minY + margin, min(screen.maxY - margin - bubbleHeight, bubbleY))
-            arrowOffset = (clampedY + bubbleHeight / 2) - anchor.midY
-            bubbleY = clampedY
-        case .trailing:
-            bubbleX = anchor.minX - gap - bubbleWidth
-            bubbleY = anchor.midY - bubbleHeight / 2
-            let clampedY = max(screen.minY + margin, min(screen.maxY - margin - bubbleHeight, bubbleY))
-            arrowOffset = (clampedY + bubbleHeight / 2) - anchor.midY
-            bubbleY = clampedY
-        }
-
-        return (NSPoint(x: bubbleX - shadowPad, y: bubbleY - shadowPad), arrowOffset)
     }
 }
 

@@ -12,6 +12,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/armadilloutil"
 	"go.mau.fi/whatsmeow/proto/waArmadilloApplication"
 	"go.mau.fi/whatsmeow/proto/waArmadilloXMA"
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waConsumerApplication"
 	"go.mau.fi/whatsmeow/proto/waMediaTransport"
 	"go.mau.fi/whatsmeow/proto/waMsgApplication"
@@ -79,11 +80,31 @@ func replyMediaLabel(kind string) string {
 }
 
 func extractFBMessageContent(consumer *waConsumerApplication.ConsumerApplication, rawMessage any) (string, []e2eeAttachmentRecord) {
+	body, _, attachments := extractFBMessageContentWithMentions(consumer, rawMessage)
+	return body, attachments
+}
+
+func extractFBMessageContentWithMentions(consumer *waConsumerApplication.ConsumerApplication, rawMessage any) (string, string, []e2eeAttachmentRecord) {
 	var body string
+	var rawBody string
+	var mentionSource *waCommon.MessageText
 	var attachments []e2eeAttachmentRecord
 	if content := consumer.GetPayload().GetContent(); content != nil {
-		if text := strings.TrimSpace(firstNonEmpty(content.GetMessageText().GetText(), content.GetExtendedTextMessage().GetText().GetText())); text != "" {
-			body = text
+		if msgText := content.GetMessageText(); msgText != nil {
+			if raw := msgText.GetText(); strings.TrimSpace(raw) != "" {
+				rawBody = raw
+				body = strings.TrimSpace(raw)
+				mentionSource = msgText
+			}
+		}
+		if body == "" {
+			if extText := content.GetExtendedTextMessage().GetText(); extText != nil {
+				if raw := extText.GetText(); strings.TrimSpace(raw) != "" {
+					rawBody = raw
+					body = strings.TrimSpace(raw)
+					mentionSource = extText
+				}
+			}
 		}
 		if link := content.GetExtendedTextMessage(); link != nil {
 			target := firstNonEmpty(link.GetCanonicalURL(), link.GetMatchedText())
@@ -100,7 +121,13 @@ func extractFBMessageContent(consumer *waConsumerApplication.ConsumerApplication
 		}
 		if img := content.GetImageMessage(); img != nil {
 			if body == "" {
-				body = strings.TrimSpace(img.GetCaption().GetText())
+				if caption := img.GetCaption(); caption != nil {
+					if raw := caption.GetText(); strings.TrimSpace(raw) != "" {
+						rawBody = raw
+						body = strings.TrimSpace(raw)
+						mentionSource = caption
+					}
+				}
 			}
 			rec := e2eeAttachmentRecord{Kind: "image", MediaType: "image", ServerMediaType: "image", MimeType: "image/jpeg"}
 			if dec, err := img.Decode(); err == nil && dec != nil {
@@ -114,7 +141,13 @@ func extractFBMessageContent(consumer *waConsumerApplication.ConsumerApplication
 		}
 		if vid := content.GetVideoMessage(); vid != nil {
 			if body == "" {
-				body = strings.TrimSpace(vid.GetCaption().GetText())
+				if caption := vid.GetCaption(); caption != nil {
+					if raw := caption.GetText(); strings.TrimSpace(raw) != "" {
+						rawBody = raw
+						body = strings.TrimSpace(raw)
+						mentionSource = caption
+					}
+				}
 			}
 			rec := e2eeAttachmentRecord{Kind: "video", MediaType: "video", ServerMediaType: "video", MimeType: "video/mp4"}
 			if dec, err := vid.Decode(); err == nil && dec != nil {
@@ -200,7 +233,7 @@ func extractFBMessageContent(consumer *waConsumerApplication.ConsumerApplication
 			}
 		}
 	}
-	return body, attachments
+	return body, serializeEncryptedMentions(mentionSource, rawBody, body), attachments
 }
 
 func fillMediaTransport(rec *e2eeAttachmentRecord, transport *waMediaTransport.WAMediaTransport) {

@@ -356,7 +356,7 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
                         appDelegate.exitBackgroundMode(openWindowIfNeeded: true)
                     } else {
                         NSApp.activate(ignoringOtherApps: true)
-                        NSApp.windows.first(where: { $0.canBecomeMain })?.makeKeyAndOrderFront(nil)
+                        AppDelegate.resolveMainWindow(from: NSApp.windows)?.makeKeyAndOrderFront(nil)
                     }
                 } else {
                     self.onOpenCall?(MessagingAccountID(provider: id, value: account))
@@ -373,7 +373,7 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
                 appDelegate.exitBackgroundMode(openWindowIfNeeded: true)
             } else {
                 NSApp.activate(ignoringOtherApps: true)
-                if let win = NSApp.windows.first(where: { $0.canBecomeMain }) {
+                if let win = AppDelegate.resolveMainWindow(from: NSApp.windows) {
                     win.makeKeyAndOrderFront(nil)
                 }
             }
