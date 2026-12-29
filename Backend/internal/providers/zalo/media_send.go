@@ -3,11 +3,8 @@ package zalo
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -220,90 +217,76 @@ func (s *state) forwardMessage(w http.ResponseWriter, r *http.Request) {
 		if s.db.QueryRowContext(r.Context(), "SELECT attachments FROM zalo_message_media WHERE account=? AND thread=? AND message=?", account, in.FromThread, in.MessageID).Scan(&rawMedia) == nil {
 			var atts []attachment
 			if json.Unmarshal([]byte(rawMedia), &atts) == nil && len(atts) > 0 && atts[0].Kind == "image" && atts[0].URL != "" {
-				if parsed, err := url.Parse(atts[0].URL); err == nil && trustedCDN(parsed) {
-					if sc, ctxErr := c.GetContext(); ctxErr == nil {
-						req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, atts[0].URL, nil)
-						if err == nil {
-							client := &http.Client{
-								Timeout:       30 * time.Second,
-								CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+				if sc, ctxErr := c.GetContext(); ctxErr == nil {
+					if tmpPath, stageErr := downloadStagedPhoto(r.Context(), atts[0].URL); stageErr == nil {
+						defer os.Remove(tmpPath)
+						meta, err := zaloImageMetadata(tmpPath)
+						if err != nil {
+							http.Error(w, "Cannot read staged image", 500)
+							return
+						}
+						wPx, hPx := meta.Width, meta.Height
+						succeeded, failed := 0, 0
+						for _, t := range in.ToThreads {
+							tid, typ, ok := parseThread(t)
+							if !ok {
+								failed++
+								continue
 							}
-							if resp, err := client.Do(req); err == nil {
-								var data []byte
-								var readErr error
-								if resp.StatusCode == 200 {
-									data, readErr = io.ReadAll(io.LimitReader(resp.Body, maxZaloPhotoBytes+1))
+							if requiresFileUpload(tmpPath) {
+								recorder := &quickPhotoResponse{header: make(http.Header)}
+								s.sendUploadedAsyncFile(recorder, r, c, account, t, tid, typ, tmpPath)
+								if recorder.status == http.StatusOK {
+									succeeded++
+								} else {
+									failed++
 								}
-								_ = resp.Body.Close()
-								if resp.StatusCode == 200 && readErr == nil && len(data) > 0 && len(data) <= maxZaloPhotoBytes {
-									ext := filepath.Ext(parsed.Path)
-									if !isSupportedZaloImageExt(ext) {
-										ext = ".jpg"
-									}
-									tmp, tmpErr := os.CreateTemp("", "zalo-fwd-*"+strings.ToLower(ext))
-									if tmpErr == nil {
-										tmpPath := tmp.Name()
-										_, _ = tmp.Write(data)
-										_ = tmp.Close()
-										defer os.Remove(tmpPath)
-										wPx, hPx := decodeImageDimensions(data)
-										succeeded, failed := 0, 0
-										for _, t := range in.ToThreads {
-											tid, typ, ok := parseThread(t)
-											if !ok {
-												failed++
-												continue
-											}
-											up, err := c.UploadAttachment(r.Context(), tid, typ, model.NewStringAttachment(tmpPath))
-											if err != nil || len(up) == 0 || up[0].Image == nil || up[0].Image.PhotoID == "" {
-												failed++
-												continue
-											}
-											img := up[0].Image
-											cid := time.Now().UnixMilli()
-											var pid any = img.PhotoID
-											if n, e := strconv.ParseInt(img.PhotoID, 10, 64); e == nil {
-												pid = n
-											}
-											p := map[string]any{
-												"photoId":   pid,
-												"clientId":  cid,
-												"desc":      "",
-												"width":     wPx,
-												"height":    hPx,
-												"rawUrl":    img.NormalURL,
-												"hdUrl":     img.HDURL,
-												"thumbUrl":  img.ThumbURL,
-												"oriUrl":    img.NormalURL,
-												"normalUrl": img.NormalURL,
-												"hdSize":    int64(len(data)),
-												"zsource":   -1,
-												"jcp":       `{"convertible":true}`,
-												"imei":      sc.IMEI(),
-											}
-											sendPath := "/api/message/photo_original/send"
-											if typ == model.ThreadTypeGroup {
-												sendPath = "/api/group/photo_original/send"
-												p["grid"] = tid
-												p["visibility"] = 0
-											} else {
-												p["toid"] = tid
-											}
-											if _, err := servicePostRequest(r.Context(), sc, "file", sendPath, p); err == nil {
-												succeeded++
-											} else {
-												failed++
-											}
-										}
-										s.revision.Add(1)
-										httpapi.WriteJSON(w, map[string]any{"state": "ok", "succeeded": succeeded, "failed": failed})
-										return
-									}
-								}
-							} else if resp != nil {
-								_ = resp.Body.Close()
+								continue
+							}
+							up, err := c.UploadAttachment(r.Context(), tid, typ, model.NewStringAttachment(tmpPath))
+							if err != nil || len(up) == 0 || up[0].Image == nil || up[0].Image.PhotoID == "" {
+								failed++
+								continue
+							}
+							img := up[0].Image
+							cid := time.Now().UnixMilli()
+							var pid any = img.PhotoID
+							if n, e := strconv.ParseInt(img.PhotoID, 10, 64); e == nil {
+								pid = n
+							}
+							p := map[string]any{
+								"photoId":   pid,
+								"clientId":  cid,
+								"desc":      "",
+								"width":     wPx,
+								"height":    hPx,
+								"rawUrl":    img.NormalURL,
+								"hdUrl":     img.HDURL,
+								"thumbUrl":  img.ThumbURL,
+								"oriUrl":    img.NormalURL,
+								"normalUrl": img.NormalURL,
+								"hdSize":    meta.Size,
+								"zsource":   -1,
+								"jcp":       `{"convertible":true}`,
+								"imei":      sc.IMEI(),
+							}
+							sendPath := "/api/message/photo_original/send"
+							if typ == model.ThreadTypeGroup {
+								sendPath = "/api/group/photo_original/send"
+								p["grid"] = tid
+								p["visibility"] = 0
+							} else {
+								p["toid"] = tid
+							}
+							if _, err := servicePostRequest(r.Context(), sc, "file", sendPath, p); err == nil {
+								succeeded++
+							} else {
+								failed++
 							}
 						}
+						s.revision.Add(1)
+						httpapi.WriteJSON(w, map[string]any{"state": "ok", "succeeded": succeeded, "failed": failed})
+						return
 					}
 				}
 			}

@@ -180,9 +180,6 @@ struct ZaloConnectView: View {
             defer { loginTask = nil }
             do {
                 try await store.signInQR()
-                if store.account != nil {
-                    store.needsPostLoginImportPrompt = true
-                }
             }
             catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
@@ -197,9 +194,6 @@ struct ZaloConnectView: View {
             defer { loginTask = nil }
             do {
                 try await store.signInPassword(phone: submittedPhone, password: submittedPassword, iso: submittedCountry)
-                if store.account != nil {
-                    store.needsPostLoginImportPrompt = true
-                }
             }
             catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }

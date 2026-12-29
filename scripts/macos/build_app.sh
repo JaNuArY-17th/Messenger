@@ -39,8 +39,9 @@ else
         swift build -c release --arch arm64 --arch x86_64
         BIN_PATH="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
     else
-        swift build -c release
-        BIN_PATH="$(swift build -c release --show-bin-path)"
+        # Match the universal build's Contents/Resources bundle layout and lookup.
+        swift build -c release --build-system xcode --arch "$(uname -m)"
+        BIN_PATH="$(swift build -c release --build-system xcode --arch "$(uname -m)" --show-bin-path)"
     fi
 fi
 EXECUTABLE="$BIN_PATH/$APP_NAME"
@@ -82,13 +83,14 @@ fi
 
 echo "==> Building bundled local backend..."
 export GOEXPERIMENT="${GOEXPERIMENT:-jsonv2}"
+backend_ldflags="-s -w -extldflags=-Wl,-dead_strip"
 if [[ "${MESSENGER_UNIVERSAL_BUILD:-0}" == 1 && "${1:-}" != "--injection" ]]; then
-    (cd "$ROOT_DIR/Backend" && CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 CC="clang -arch arm64" go build -tags sqlite_fts5 -trimpath -ldflags="-s -w" -o "$HELPERS_DIR/backend-arm64" .)
-    (cd "$ROOT_DIR/Backend" && CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 CC="clang -arch x86_64" go build -tags sqlite_fts5 -trimpath -ldflags="-s -w" -o "$HELPERS_DIR/backend-x86_64" .)
+    (cd "$ROOT_DIR/Backend" && CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 CC="clang -arch arm64" go build -tags sqlite_fts5 -trimpath -ldflags="$backend_ldflags" -o "$HELPERS_DIR/backend-arm64" .)
+    (cd "$ROOT_DIR/Backend" && CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 CC="clang -arch x86_64" go build -tags sqlite_fts5 -trimpath -ldflags="$backend_ldflags" -o "$HELPERS_DIR/backend-x86_64" .)
     lipo -create "$HELPERS_DIR/backend-arm64" "$HELPERS_DIR/backend-x86_64" -output "$HELPERS_DIR/MessengerBackend"
     rm "$HELPERS_DIR/backend-arm64" "$HELPERS_DIR/backend-x86_64"
 else
-    (cd "$ROOT_DIR/Backend" && go build -tags sqlite_fts5 -trimpath -ldflags="-s -w" -o "$HELPERS_DIR/MessengerBackend" .)
+    (cd "$ROOT_DIR/Backend" && go build -tags sqlite_fts5 -trimpath -ldflags="$backend_ldflags" -o "$HELPERS_DIR/MessengerBackend" .)
 fi
 chmod +x "$HELPERS_DIR/MessengerBackend"
 "$ROOT_DIR/scripts/licensing/copy-go-licenses.sh" "$RESOURCES_DIR/ThirdPartyLicenses"

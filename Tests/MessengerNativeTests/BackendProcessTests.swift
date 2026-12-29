@@ -121,6 +121,35 @@ final class BackendProcessTests: XCTestCase {
         XCTAssertFalse(process.isRunning)
     }
 
+    func testStopAndWaitEscalatesUnresponsiveHelper() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MessengerBackendStop-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let helper = root.appendingPathComponent("fake-helper")
+        let ready = root.appendingPathComponent("launches")
+        let script = """
+        #!/bin/sh
+        trap '' TERM
+        printf x > "$(dirname "$0")/launches"
+        dd bs=1 count=32 of=/dev/null 2>/dev/null
+        # Self-exit is a watchdog for the regression test on unfixed code.
+        end=$((SECONDS + 7))
+        while [ "$SECONDS" -lt "$end" ]; do sleep 0.1; done
+        """
+        try Data(script.utf8).write(to: helper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let process = BackendProcess(helperURL: helper, supportDirectory: root.appendingPathComponent("support"),
+                                     databaseKeyProvider: { Data(repeating: 1, count: 32) })
+        defer { process.stop() }
+        try await process.start()
+        try await waitForLaunchCount(1, at: ready)
+        let start = ContinuousClock.now
+        await process.stopAndWait()
+        XCTAssertFalse(process.isRunning)
+        XCTAssertLessThan(start.duration(to: .now), .seconds(6))
+    }
+
     private func waitForLaunchCount(_ expected: Int, at url: URL) async throws {
         let deadline = Date().addingTimeInterval(3)
         while Date() < deadline {

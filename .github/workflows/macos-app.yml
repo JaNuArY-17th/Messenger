@@ -13,7 +13,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     outputs:
       version: ${{ steps.version.outputs.version }}
       build: ${{ steps.version.outputs.build }}
@@ -43,8 +43,16 @@ jobs:
         run: |
           go test -tags sqlite_fts5 -race -count=1 ./...
           go vet -tags sqlite_fts5 ./...
+      - name: Check vendored Zalo SDK
+        working-directory: Backend/third_party/zcago
+        run: |
+          go test -race -count=1 ./...
+          go vet ./...
       - name: Check Swift app
-        run: swift test
+        run: |
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          swift test
 
       - name: Build ad hoc signed DMG
         env:

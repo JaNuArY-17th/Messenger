@@ -21,7 +21,9 @@ final class ZaloStore: MessagingSession {
     @ObservationIgnored var accountMonitorTask: Task<Void, Never>?
     @ObservationIgnored var accountMonitorProcess: BackendProcess?
     @ObservationIgnored var switchingAccount = false
-    var isStartingBackend = false
+    @ObservationIgnored var backendStartWaiters: Set<UUID> = []
+    var backendStartTask: Task<Void, Never>?
+    var isStartingBackend: Bool { backendStartTask != nil }
     var hiddenThreadsUnlocked = false
     @ObservationIgnored var hiddenZaloThreads: [Conversation] = []
     var visibleZaloThreads: [Conversation] = []

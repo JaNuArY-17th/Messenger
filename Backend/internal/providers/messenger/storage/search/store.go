@@ -7,11 +7,23 @@ import (
 	"strings"
 )
 
-type Store struct{ DB *sql.DB }
+type Store struct {
+	DB            *sql.DB
+	currentSchema bool
+}
+
+// NewStore runs after migrations. Older databases and failed version reads
+// retain the per-query checks for optional tables and columns.
+func NewStore(db *sql.DB) Store {
+	var version int
+	err := db.QueryRow("PRAGMA user_version").Scan(&version)
+	return Store{DB: db, currentSchema: err == nil && version == schema.CurrentDatabaseSchemaVersion}
+}
+
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 func escapeLikePattern(query string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return "%" + r.Replace(query) + "%"
+	return "%" + likeEscaper.Replace(query) + "%"
 }
 
 func (s Store) SearchThreads(ctx context.Context, query string) ([]map[string]any, error) {
@@ -34,32 +46,53 @@ func (s Store) SearchThreads(ctx context.Context, query string) ([]map[string]an
 		return rows.Err()
 	}
 	indexedSearch := len([]rune(query)) >= 3 && !strings.ContainsRune(query, '\x00')
-	hasHybrid, _ := schema.TableExists(ctx, db, "hybrid_thread_mappings")
-	titleExpr := `COALESCE(NULLIF(t.title, ''), NULLIF(c.name, ''), '')`
-	avatarExpr := `COALESCE(NULLIF(t.avatar_url, ''), NULLIF(c.avatar_url, ''), '')`
-	hybridJoin := ""
-	hybridWhere := ""
-	args := []any{pattern, pattern, pattern}
-	if hasHybrid {
-		titleExpr = `COALESCE(NULLIF(t.title, ''), NULLIF(c.name, ''), NULLIF(hc.name, ''), '')`
-		avatarExpr = `COALESCE(NULLIF(t.avatar_url, ''), NULLIF(c.avatar_url, ''), NULLIF(hc.avatar_url, ''), '')`
-		hybridJoin = ` LEFT JOIN hybrid_thread_mappings hm ON hm.wa_thread_jid = t.id LEFT JOIN contacts hc ON hc.id = hm.fb_thread_key`
-		hybridWhere = ` OR hc.name LIKE ? ESCAPE '\' COLLATE NOCASE`
-		args = append(args, pattern)
+	hasHybrid := s.currentSchema
+	if !hasHybrid {
+		hasHybrid, _ = schema.TableExists(ctx, db, "hybrid_thread_mappings")
 	}
-	var rows *sql.Rows
-	var err error
+	const filter = ` FROM threads t LEFT JOIN contacts c ON c.id = t.id
+        WHERE t.title LIKE ?1 ESCAPE '\' COLLATE NOCASE
+        OR c.name LIKE ?1 ESCAPE '\' COLLATE NOCASE
+        OR t.snippet LIKE ?1 ESCAPE '\' COLLATE NOCASE`
+	const order = ` ORDER BY t.updated_at DESC, t.id DESC LIMIT 30`
+	const plain = `SELECT t.id, COALESCE(NULLIF(t.title, ''), c.name, ''), t.snippet,
+        COALESCE(NULLIF(t.avatar_url, ''), c.avatar_url, '')` + filter
+	// Search all aliases, but limit by unique thread before looking up a
+	// display contact. Prefer matching names, then the newest mapping.
+	const hybrid = `SELECT hit.id, COALESCE(NULLIF(hit.title, ''), hc.name, ''), hit.snippet,
+        COALESCE(NULLIF(hit.avatar, ''), hc.avatar_url, '') FROM (
+            SELECT t.id, COALESCE(NULLIF(t.title, ''), c.name, '') AS title, t.snippet,
+            COALESCE(NULLIF(t.avatar_url, ''), c.avatar_url, '') AS avatar, t.updated_at` +
+		filter + ` OR t.id IN (
+            SELECT hm.wa_thread_jid FROM hybrid_thread_mappings hm
+            JOIN contacts alias ON alias.id = hm.fb_thread_key
+            WHERE alias.name LIKE ?1 ESCAPE '\' COLLATE NOCASE
+        )`
+	const displayContact = `) hit LEFT JOIN contacts hc ON hc.id = (
+        SELECT hm.fb_thread_key FROM hybrid_thread_mappings hm
+        JOIN contacts alias ON alias.id = hm.fb_thread_key
+        WHERE hm.wa_thread_jid = hit.id
+        ORDER BY (alias.name LIKE ?1 ESCAPE '\' COLLATE NOCASE) DESC,
+            hm.updated_at DESC, hm.fb_thread_key LIMIT 1
+    ) ORDER BY hit.updated_at DESC, hit.id DESC`
+	args := []any{pattern}
+	messageFilter := ""
 	if indexedSearch {
 		unsentFilter := ""
-		if schema.TableColumnExists(ctx, db, "messages", "unsent") {
+		if s.currentSchema || schema.TableColumnExists(ctx, db, "messages", "unsent") {
 			unsentFilter = "m.unsent=0 AND "
 		}
 		match := `"` + strings.ReplaceAll(query, `"`, `""`) + `"*`
 		args = append(args, match)
-		rows, err = db.QueryContext(ctx, `SELECT DISTINCT t.id, `+titleExpr+`, t.snippet, `+avatarExpr+` FROM threads t LEFT JOIN contacts c ON c.id = t.id`+hybridJoin+` WHERE t.title LIKE ? ESCAPE '\' COLLATE NOCASE OR c.name LIKE ? ESCAPE '\' COLLATE NOCASE OR t.snippet LIKE ? ESCAPE '\' COLLATE NOCASE`+hybridWhere+` OR t.id IN (SELECT m.thread_id FROM message_search JOIN messages m ON m.rowid=message_search.rowid WHERE `+unsentFilter+`message_search MATCH ?) ORDER BY t.updated_at DESC LIMIT 30`, args...)
-	} else {
-		rows, err = db.QueryContext(ctx, `SELECT DISTINCT t.id, `+titleExpr+`, t.snippet, `+avatarExpr+` FROM threads t LEFT JOIN contacts c ON c.id = t.id`+hybridJoin+` WHERE t.title LIKE ? ESCAPE '\' COLLATE NOCASE OR c.name LIKE ? ESCAPE '\' COLLATE NOCASE OR t.snippet LIKE ? ESCAPE '\' COLLATE NOCASE`+hybridWhere+` ORDER BY t.updated_at DESC LIMIT 30`, args...)
+		messageFilter = ` OR t.id IN (SELECT m.thread_id FROM message_search JOIN messages m ON m.rowid=message_search.rowid WHERE ` + unsentFilter + `message_search MATCH ?2)`
 	}
+	var statement string
+	if hasHybrid {
+		statement = hybrid + messageFilter + order + displayContact
+	} else {
+		statement = plain + messageFilter + order
+	}
+	rows, err := db.QueryContext(ctx, statement, args...)
 	if err == nil {
 		err = collect(rows)
 	}

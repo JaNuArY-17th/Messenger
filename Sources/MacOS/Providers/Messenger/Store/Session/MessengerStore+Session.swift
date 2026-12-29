@@ -6,9 +6,7 @@ import SwiftUI
 extension MessengerStore {
     public func startSession() async {
         await runStartup {
-            try await BackendProcess.shared.start()
-            guard let path = BackendProcess.shared.socketPath else { throw BackendError.helperMissing }
-            await self.restoreNativeSession(socketPath: path)
+            await self.restoreNativeSession()
         }
     }
 
@@ -33,8 +31,20 @@ extension MessengerStore {
         }
     }
 
-    public func restoreNativeSession(socketPath: String) async {
+    func restoreNativeSession(
+        socketPath existingPath: String? = nil,
+        loadSession: @escaping @Sendable () throws -> StoredSessionCredentials? = { try SessionCredentialStore.loadChecked() }
+    ) async {
         do {
+            let storedSession = try await Task.detached(priority: .userInitiated) {
+                try loadSession()
+            }.value
+            guard let session = storedSession, !session.cookies.isEmpty else {
+                authState = .needsAuth(AuthPromptInfo(stage: "nativeLogin", title: "Sign in to Messenger", message: ""))
+                return
+            }
+            if existingPath == nil { try await BackendProcess.shared.start() }
+            guard let socketPath = existingPath ?? BackendProcess.shared.socketPath else { throw BackendError.helperMissing }
             let api = BackendAPIClient(socketPath: socketPath)
             var ready = await waitForBackendReady(api)
             if !ready {
@@ -42,13 +52,6 @@ extension MessengerStore {
                 ready = await waitForBackendReady(api)
             }
             guard ready else { throw BackendAPIError.notReady }
-            let storedSession = try await Task.detached(priority: .userInitiated) {
-                try SessionCredentialStore.loadChecked()
-            }.value
-            guard let session = storedSession, !session.cookies.isEmpty else {
-                authState = .needsAuth(AuthPromptInfo(stage: "nativeLogin", title: "Sign in to Messenger", message: ""))
-                return
-            }
             let login: BackendLoginResult
             do {
                 login = try await api.login(cookies: session.cookies, platform: session.platform, nativeSession: session.nativeSession)

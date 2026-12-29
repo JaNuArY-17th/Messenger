@@ -3,6 +3,34 @@ import XCTest
 
 @MainActor
 final class StartupAuthTests: XCTestCase {
+    func testInstagramReadsCredentialsOffMainThread() async {
+        let store = InstagramStore()
+        await store.start(loadSession: {
+            XCTAssertFalse(Thread.isMainThread)
+            return nil
+        })
+        XCTAssertFalse(store.process.isRunning)
+    }
+
+    func testEmptySessionsDoNotLaunchHelpers() async {
+        let messenger = MessengerStore()
+        let instagram = InstagramStore()
+        let zalo = ZaloStore()
+        let empty = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        zalo.process = BackendProcess(provider: .zalo, supportDirectory: empty)
+        await messenger.restoreNativeSession(loadSession: { nil })
+        await instagram.start(loadSession: { nil })
+        await zalo.restoreAtLaunch()
+        for (state, expected) in [(messenger.authState, "nativeLogin"), (instagram.authState, "instagram"), (zalo.authState, "zalo")] {
+            guard case .needsAuth(let prompt) = state else { return XCTFail("Expected sign-in for \(expected)") }
+            XCTAssertEqual(prompt.stage, expected)
+        }
+        XCTAssertFalse(BackendProcess.shared.isRunning)
+        XCTAssertFalse(instagram.process.isRunning)
+        XCTAssertFalse(zalo.process.isRunning)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: empty.path))
+    }
+
     func testStartupShowsLoadingUntilSessionIsResolved() async {
         let store = MessengerStore()
         XCTAssertEqual(store.authState, .loading)

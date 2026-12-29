@@ -1,14 +1,14 @@
 package zalo
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
-	"time"
 
 	"messenger-native/backend/internal/infrastructure/httpapi"
 )
@@ -67,39 +67,10 @@ func (s *state) sendQuickMedia(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unsupported quick media", 400)
 		return
 	}
-	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	sent := 0
 	for _, raw := range urls {
-		u, err := url.Parse(raw)
-		if err != nil || !trustedCDN(u) {
-			continue
-		}
-		req, err := http.NewRequestWithContext(r.Context(), "GET", raw, nil)
+		path, err := downloadStagedPhoto(r.Context(), raw)
 		if err != nil {
-			continue
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			continue
-		}
-		data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxZaloPhotoBytes+1))
-		_ = resp.Body.Close()
-		if resp.StatusCode != 200 || readErr != nil || len(data) == 0 || len(data) > maxZaloPhotoBytes {
-			continue
-		}
-		ext := map[string]string{"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp", "image/bmp": ".bmp"}[strings.Split(http.DetectContentType(data), ";")[0]]
-		if ext == "" {
-			continue
-		}
-		file, err := os.CreateTemp("", "zalo-quick-*"+ext)
-		if err != nil {
-			continue
-		}
-		path := file.Name()
-		_, writeErr := file.Write(data)
-		_ = file.Close()
-		if writeErr != nil {
-			_ = os.Remove(path)
 			continue
 		}
 		body, _ := json.Marshal(map[string]string{"filePath": path, "caption": ""})
@@ -133,4 +104,35 @@ func (w *quickPhotoResponse) Write(b []byte) (int, error) {
 		w.status = 200
 	}
 	return len(b), nil
+}
+
+// Peek without consuming the signature. The extra byte distinguishes a
+// complete file at the limit from a truncated oversized response.
+func stageQuickImage(src io.Reader, limit int64) (string, error) {
+	r := bufio.NewReader(io.LimitReader(src, limit+1))
+	data, err := r.Peek(512)
+	if err != nil && err != io.EOF {
+		return "", err
+	}
+	ext := map[string]string{"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp", "image/bmp": ".bmp"}[strings.Split(http.DetectContentType(data), ";")[0]]
+
+	if ext == "" {
+		return "", errors.New("unsupported quick image")
+	}
+	file, err := os.CreateTemp("", "zalo-quick-*"+ext)
+	if err != nil {
+		return "", err
+	}
+	n, err := io.Copy(file, r)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil && n > limit {
+		err = errors.New("quick image too large")
+	}
+	if err != nil {
+		os.Remove(file.Name())
+		return "", err
+	}
+	return file.Name(), nil
 }

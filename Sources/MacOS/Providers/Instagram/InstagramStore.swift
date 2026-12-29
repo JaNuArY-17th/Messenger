@@ -14,6 +14,8 @@ final class InstagramStore: MessagingSession {
     var groupIDs: Set<String> = []
     var account: String?
     @ObservationIgnored var generation = UUID()
+    @ObservationIgnored var restoringSession = false
+    @ObservationIgnored var connectingSession = false
     @ObservationIgnored var searchTask: Task<Void, Never>?
     @ObservationIgnored var draftThreadIDs: Set<String> = []
     @ObservationIgnored var drafts: [String: String] = [:]

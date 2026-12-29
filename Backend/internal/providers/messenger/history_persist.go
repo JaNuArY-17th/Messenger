@@ -49,6 +49,10 @@ func persistEncryptedHistoryPage(ctx context.Context, db *sql.DB, userID int64, 
 	var newestTimestamp int64
 	var newestSnippet string
 	hasParticipantsTable := schema.TxTableExists(ctx, tx, "thread_participants")
+	// Prepare once per page, only after the first usable message. Keep writes
+	// ordered with replies, reactions and attachments in the same transaction.
+	var upsert *sql.Stmt
+	participants := make(map[string]struct{})
 	for _, decrypted := range messages {
 		if decrypted == nil || decrypted.Message == nil || decrypted.Message.Message == nil {
 			continue
@@ -127,7 +131,32 @@ func persistEncryptedHistoryPage(ctx context.Context, db *sql.DB, userID int64, 
 			mentionsJSON = serializeEncryptedMentions(latestEditMsg, latestEditBody, latestEditBody)
 		}
 		replyID, replySender, replySnippet := encryptedReplyMetadata(decoded)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, reply_to_id, reply_to_sender_id, reply_to_snippet) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET sender_id=excluded.sender_id, body=CASE WHEN excluded.body='' THEN messages.body ELSE excluded.body END, timestamp=excluded.timestamp, outgoing=excluded.outgoing, reply_to_id=COALESCE(NULLIF(excluded.reply_to_id,''),messages.reply_to_id), reply_to_sender_id=COALESCE(NULLIF(excluded.reply_to_sender_id,''),messages.reply_to_sender_id), reply_to_snippet=COALESCE(NULLIF(excluded.reply_to_snippet,''),messages.reply_to_snippet)`, messageID, threadID, senderID, body, timestamp, outgoing, replyID, replySender, replySnippet); err != nil {
+		if upsert == nil {
+			// Avoid firing the FTS update trigger for an unchanged replay.
+			upsert, err = tx.PrepareContext(ctx, `
+                INSERT INTO messages (id, thread_id, sender_id, body, timestamp, outgoing, reply_to_id, reply_to_sender_id, reply_to_snippet)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    sender_id=excluded.sender_id,
+                    body=CASE WHEN excluded.body='' THEN messages.body ELSE excluded.body END,
+                    timestamp=excluded.timestamp,
+                    outgoing=excluded.outgoing,
+                    reply_to_id=COALESCE(NULLIF(excluded.reply_to_id,''),messages.reply_to_id),
+                    reply_to_sender_id=COALESCE(NULLIF(excluded.reply_to_sender_id,''),messages.reply_to_sender_id),
+                    reply_to_snippet=COALESCE(NULLIF(excluded.reply_to_snippet,''),messages.reply_to_snippet)
+                WHERE messages.sender_id IS NOT excluded.sender_id
+                   OR messages.timestamp IS NOT excluded.timestamp
+                   OR messages.outgoing IS NOT excluded.outgoing
+                   OR (excluded.body<>'' AND messages.body IS NOT excluded.body)
+                   OR (excluded.reply_to_id<>'' AND messages.reply_to_id IS NOT excluded.reply_to_id)
+                   OR (excluded.reply_to_sender_id<>'' AND messages.reply_to_sender_id IS NOT excluded.reply_to_sender_id)
+                   OR (excluded.reply_to_snippet<>'' AND messages.reply_to_snippet IS NOT excluded.reply_to_snippet)`)
+			if err != nil {
+				return err
+			}
+			defer upsert.Close()
+		}
+		if _, err := upsert.ExecContext(ctx, messageID, threadID, senderID, body, timestamp, outgoing, replyID, replySender, replySnippet); err != nil {
 			return err
 		}
 		if latestEditTimestamp > 0 {
@@ -137,7 +166,8 @@ func persistEncryptedHistoryPage(ctx context.Context, db *sql.DB, userID int64, 
 		} else if err := syncdata.PersistMessageMentions(ctx, tx, messageID, mentionsJSON); err != nil {
 			return err
 		}
-		if hasParticipantsTable && senderID != "" && senderID != selfID {
+		if _, seen := participants[senderID]; hasParticipantsTable && senderID != "" && senderID != selfID && !seen {
+			participants[senderID] = struct{}{}
 			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO thread_participants (thread_id, contact_id, nickname) VALUES (?, ?, '')`, threadID, senderID); err != nil {
 				return err
 			}

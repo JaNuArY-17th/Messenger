@@ -52,14 +52,7 @@ final class BackendProcess {
         self.databaseKeyTimeout = databaseKeyTimeout
     }
 
-    func start() async throws {
-        guard process?.isRunning != true else { return }
-        let helperURL = helperURLOverride ?? Bundle.main.bundleURL
-            .appendingPathComponent("Contents/Helpers/MessengerBackend", isDirectory: false)
-        guard FileManager.default.isExecutableFile(atPath: helperURL.path) else {
-            throw BackendError.helperMissing
-        }
-
+    func resolvedSupportDirectory() throws -> URL {
         let supportDirectory: URL
         if let override = supportDirectoryOverride {
             supportDirectory = override
@@ -88,6 +81,18 @@ final class BackendProcess {
                 create: true
             ).appendingPathComponent(directory, isDirectory: true)
         }
+        return supportDirectory
+    }
+
+    func start() async throws {
+        guard process?.isRunning != true else { return }
+        let helperURL = helperURLOverride ?? Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Helpers/MessengerBackend", isDirectory: false)
+        guard FileManager.default.isExecutableFile(atPath: helperURL.path) else {
+            throw BackendError.helperMissing
+        }
+
+        let supportDirectory = try resolvedSupportDirectory()
         try FileManager.default.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
         let stagingURL = supportDirectory.appendingPathComponent("Staging", isDirectory: true)
         try FileManager.default.createDirectory(at: stagingURL, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -162,14 +167,32 @@ final class BackendProcess {
     }
 
     func stopAndWait() async {
-        let child = process
-        stop()
-        guard let child, child.isRunning else { return }
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                child.waitUntilExit()
-                continuation.resume()
+        closeInputPipe()
+        guard let child = process else { return }
+        // Retain the process until it really exits so another start cannot
+        // overlap this helper's database access. Ignore caller cancellation
+        // while shutting down: closing the account must finish cleanup.
+        if child.isRunning { child.terminate() }
+        let exited = await Task.detached(priority: .utility) {
+            for _ in 0..<60 {
+                if !child.isRunning { return true }
+                try? await Task.sleep(for: .milliseconds(50))
             }
+            if child.isRunning { _ = Darwin.kill(child.processIdentifier, SIGKILL) }
+            for _ in 0..<40 {
+                if !child.isRunning { return true }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            return !child.isRunning
+        }.value
+        if exited {
+            if process === child {
+                process = nil
+                logFileHandle?.closeFile()
+                logFileHandle = nil
+            }
+        } else {
+            Self.logger.error("Backend helper did not exit after SIGKILL")
         }
     }
 

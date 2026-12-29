@@ -46,5 +46,10 @@ else
     # Windows: the bsdtar that ships with the system writes zip archives.
     (cd "$STAGE_DIR" && "$(cygpath -S)/tar.exe" -a -cf "$(cygpath -w "$ARCHIVE_PATH")" MessengerNative)
 fi
-unzip -t "$ARCHIVE_PATH" >/dev/null
+if command -v unzip >/dev/null; then
+    unzip -t "$ARCHIVE_PATH" >/dev/null
+else
+    # Git for Windows does not always include unzip. Verify every entry's CRC.
+    python -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); bad = z.testzip(); sys.exit("Invalid ZIP entry: " + bad if bad else 0)' "$(cygpath -w "$ARCHIVE_PATH")"
+fi
 echo "Corresponding source archive created: $ARCHIVE_PATH"

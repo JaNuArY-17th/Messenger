@@ -11,8 +11,9 @@ import (
 )
 
 type historyRequest struct {
-	done chan struct{}
-	err  error
+	done        chan struct{}
+	triggerOnce sync.Once
+	err         error
 }
 type historyPage struct {
 	cursor    string
@@ -47,9 +48,17 @@ func (h *historySync) isExhausted(typ model.ThreadType) bool {
 	return p != nil && p.exhausted
 }
 
+// Only a live session can report the end of the history queue.
+func (h *historySync) requestError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return h.ctx.Err()
+}
+
 // Requests are shared across views because the SDK pages the whole account.
 func (h *historySync) request(ctx context.Context, typ model.ThreadType) (*historyRequest, bool) {
-	if ctx.Err() != nil {
+	if h.requestError(ctx) != nil {
 		return nil, false
 	}
 	h.mu.Lock()
@@ -69,27 +78,30 @@ func (h *historySync) request(ctx context.Context, typ model.ThreadType) (*histo
 		cursor = &value
 	}
 	go func() {
-		timer := time.NewTimer(20 * time.Second)
-		defer timer.Stop()
+		// The key, socket write and response share one deadline. A single
+		// view leaving must not cancel the page for other waiters.
+		pageCtx, cancel := context.WithTimeout(h.ctx, 20*time.Second)
+		defer cancel()
 		select {
-		case <-h.keyReady:
-		case <-h.ctx.Done():
-			h.fail(typ, req, h.ctx.Err())
+		case <-req.done:
 			return
-		case <-timer.C:
-			h.fail(typ, req, errors.New("history key timed out"))
+		case <-h.keyReady:
+		case <-pageCtx.Done():
+			h.fail(typ, req, pageCtx.Err())
 			return
 		}
-		if err := h.ln.RequestOldMessages(h.ctx, typ, cursor); err != nil {
-			h.fail(typ, req, errors.New("history request failed"))
+		if err := h.ln.RequestOldMessages(pageCtx, typ, cursor); err != nil {
+			if cause := pageCtx.Err(); cause != nil {
+				h.fail(typ, req, cause)
+			} else {
+				h.fail(typ, req, errors.New("history request failed"))
+			}
 			return
 		}
 		select {
 		case <-req.done:
-		case <-h.ctx.Done():
-			h.fail(typ, req, h.ctx.Err())
-		case <-timer.C:
-			h.fail(typ, req, errors.New("history request timed out"))
+		case <-pageCtx.Done():
+			h.fail(typ, req, pageCtx.Err())
 		}
 	}()
 	return req, true
@@ -141,7 +153,7 @@ func (h *historySync) received(typ model.ThreadType, oldest string, more *bool) 
 func (h *historySync) waitNext(ctx context.Context, typ model.ThreadType) (bool, error) {
 	req, ok := h.request(ctx, typ)
 	if !ok {
-		return false, nil
+		return false, h.requestError(ctx)
 	}
 	select {
 	case <-ctx.Done():
@@ -190,14 +202,37 @@ func (s *state) triggerSync() {
 	s.mu.RUnlock()
 	if h != nil {
 		for _, typ := range []model.ThreadType{model.ThreadTypeUser, model.ThreadTypeGroup} {
-			threadType := typ
-			go func() {
-				if _, err := h.waitNext(h.ctx, threadType); err != nil {
-					s.recordHistoryError(err)
-				}
-			}()
+			req, ok := h.request(h.ctx, typ)
+			if !ok {
+				continue
+			}
+			// Repeated sync triggers share one error observer per pending page.
+			req.triggerOnce.Do(func() {
+				go func() {
+					select {
+					case <-h.ctx.Done():
+					case <-req.done:
+						if req.err != nil && h.ctx.Err() == nil {
+							s.recordHistoryError(req.err)
+						}
+					}
+				}()
+			})
 		}
 	}
+}
+
+// Keep the cursor comparison contiguous so SQLite can seek directly
+// into zalo_message_time_desc, including when timestamps tie.
+func (s *state) hasHistoryBefore(ctx context.Context, account, key string, before int64, beforeID string) (bool, error) {
+	var found bool
+	var err error
+	if before == 0 {
+		err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM zalo_messages WHERE account=? AND thread=?)`, account, key).Scan(&found)
+	} else {
+		err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM zalo_messages WHERE account=? AND thread=? AND (ts,id)<(?,?))`, account, key, before, beforeID).Scan(&found)
+	}
+	return found, err
 }
 
 // Fetch account pages until this thread has an older message. The service can
@@ -210,16 +245,18 @@ func (s *state) fetchHistory(ctx context.Context, account, key string, typ model
 		return "unavailable", errors.New("Zalo listener is not connected")
 	}
 	for i := 0; i < 20; i++ {
-		var found int
-		err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM zalo_messages WHERE account=? AND thread=? AND (?=0 OR ts<? OR (ts=? AND id<?)))`, account, key, before, before, before, beforeID).Scan(&found)
+		found, err := s.hasHistoryBefore(ctx, account, key, before, beforeID)
 		if err != nil {
 			return "unavailable", err
 		}
-		if found > 0 {
+		if found {
 			return "loaded", nil
 		}
 		req, more := h.request(ctx, typ)
 		if !more {
+			if err := h.requestError(ctx); err != nil {
+				return "unavailable", err
+			}
 			return "exhausted", nil
 		}
 		// Preload may supply this thread while the account history request is pending.
@@ -233,12 +270,12 @@ func (s *state) fetchHistory(ctx context.Context, account, key string, typ model
 			case <-req.done:
 				waiting = false
 			case <-ticker.C:
-				err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM zalo_messages WHERE account=? AND thread=? AND (?=0 OR ts<? OR (ts=? AND id<?)))`, account, key, before, before, before, beforeID).Scan(&found)
+				found, err := s.hasHistoryBefore(ctx, account, key, before, beforeID)
 				if err != nil {
 					ticker.Stop()
 					return "unavailable", err
 				}
-				if found != 0 {
+				if found {
 					ticker.Stop()
 					return "loaded", nil
 				}
@@ -247,8 +284,8 @@ func (s *state) fetchHistory(ctx context.Context, account, key string, typ model
 		ticker.Stop()
 		if req.err != nil {
 			// Check once more in case preload completed as the request timed out.
-			err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM zalo_messages WHERE account=? AND thread=? AND (?=0 OR ts<? OR (ts=? AND id<?)))`, account, key, before, before, before, beforeID).Scan(&found)
-			if err == nil && found != 0 {
+			found, err := s.hasHistoryBefore(ctx, account, key, before, beforeID)
+			if err == nil && found {
 				return "loaded", nil
 			}
 			return "unavailable", req.err

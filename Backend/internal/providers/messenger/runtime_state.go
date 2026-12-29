@@ -108,8 +108,7 @@ type threadBackfillState struct {
 }
 
 type mediaState struct {
-	mediaRefreshMu    sync.Mutex
-	mediaRefreshLocks map[string]*sync.Mutex
+	mediaRefreshLocks [256]mediaRefreshLock
 	giphy             giphyCatalog
 	stickerPacks      stickerPackCache
 }

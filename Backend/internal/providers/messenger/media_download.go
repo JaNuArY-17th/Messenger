@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	msgstore "messenger-native/backend/internal/providers/messenger/storage/messages"
 	"net/http"
@@ -189,18 +190,54 @@ func fetchMetaMedia(ctx context.Context, state *messengerRuntime, rawURL, mimeHi
 	return nil, "", err
 }
 
-func (s *messengerRuntime) mediaLockForKey(key string) *sync.Mutex {
-	s.mediaRefreshMu.Lock()
-	defer s.mediaRefreshMu.Unlock()
-	if s.mediaRefreshLocks == nil {
-		s.mediaRefreshLocks = make(map[string]*sync.Mutex)
+// Allocate a wake-up channel only when a second request has to wait.
+// Network I/O runs outside mu, so canceled waiters can leave immediately.
+type mediaRefreshLock struct {
+	mu   sync.Mutex
+	held bool
+	wake chan struct{}
+}
+
+func (l *mediaRefreshLock) acquire(ctx context.Context) error {
+	for {
+		l.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			l.mu.Unlock()
+			return err
+		}
+		if !l.held {
+			l.held = true
+			l.mu.Unlock()
+			return nil
+		}
+		if l.wake == nil {
+			l.wake = make(chan struct{})
+		}
+		wake := l.wake
+		l.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-wake:
+		}
 	}
-	mu := s.mediaRefreshLocks[key]
-	if mu == nil {
-		mu = &sync.Mutex{}
-		s.mediaRefreshLocks[key] = mu
+}
+
+func (l *mediaRefreshLock) release() {
+	l.mu.Lock()
+	l.held = false
+	if l.wake != nil {
+		close(l.wake)
+		l.wake = nil
 	}
-	return mu
+	l.mu.Unlock()
+}
+
+var mediaLockSeed = maphash.MakeSeed()
+
+// Bound memory across long sessions. Collisions only serialize unrelated refreshes.
+func (s *messengerRuntime) mediaLockForKey(key string) *mediaRefreshLock {
+	return &s.mediaRefreshLocks[maphash.String(mediaLockSeed, key)%uint64(len(s.mediaRefreshLocks))]
 }
 
 func isAttachmentURLExpired(expiresAtMS int64, now time.Time) bool {
@@ -231,8 +268,10 @@ func refreshLightspeedAttachmentURL(ctx context.Context, state *messengerRuntime
 	}
 
 	lock := state.mediaLockForKey("ls:" + threadID)
-	lock.Lock()
-	defer lock.Unlock()
+	if err := lock.acquire(ctx); err != nil {
+		return "", "", err
+	}
+	defer lock.release()
 
 	// Another concurrent image request in the same thread may have already refreshed this attachment.
 	var curPlayable, curPreview string
@@ -291,8 +330,10 @@ func refreshE2EEAttachmentDirectPath(ctx context.Context, state *messengerRuntim
 	}
 
 	lock := state.mediaLockForKey("e2ee:" + threadID)
-	lock.Lock()
-	defer lock.Unlock()
+	if err := lock.acquire(ctx); err != nil {
+		return "", err
+	}
+	defer lock.release()
 
 	var currentPath string
 	if err := state.db.QueryRowContext(ctx, `SELECT direct_path FROM message_attachments WHERE attachment_id=?`, attachmentID).Scan(&currentPath); err == nil {

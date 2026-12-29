@@ -56,14 +56,12 @@ struct ProviderConnectCarousel: View {
     private var selectedForm: some View {
         if modal, selected == .zalo, let adapter = store.zaloAdapter,
            let slot = adapter.pendingLoginSlotID, let accountStore = adapter.storesBySlot[slot] {
-            if accountStore.isStartingBackend {
-                ProgressView().frame(maxWidth: .infinity, minHeight: 280)
-            } else {
-                ZaloConnectView(store: accountStore, onConnected: {
-                    adapter.closePendingLogin()
-                    onConnected?()
-                })
-            }
+            ZaloConnectView(store: accountStore, onConnected: {
+                adapter.closePendingLogin()
+                onConnected?()
+            })
+            .disabled(accountStore.isStartingBackend)
+            .overlay { if accountStore.isStartingBackend { ProgressView() } }
         } else if modal, selected == .zalo, let adapter = store.zaloAdapter {
             ZaloConnectView(store: adapter.store, onConnected: { onConnected?() })
         } else if let form = store.authenticationView(for: selected) {

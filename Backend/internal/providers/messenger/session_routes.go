@@ -63,9 +63,6 @@ func registerLogoutRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.DB
 		cancelThreadBackfill(state)
 		resetHydrationCooldowns(state)
 		resetHeadGapState(state)
-		state.mediaRefreshMu.Lock()
-		state.mediaRefreshLocks = nil
-		state.mediaRefreshMu.Unlock()
 		if state.db != nil {
 			_ = clearHistoryAndBackfillState(context.Background(), state.db)
 		}

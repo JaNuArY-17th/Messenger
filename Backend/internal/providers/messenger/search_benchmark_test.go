@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	_ "github.com/mutecomm/go-sqlcipher/v4"
 	"messenger-native/backend/internal/providers/messenger/storage/schema"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +22,7 @@ func BenchmarkThreadSearchCachedMessages(b *testing.B) {
 			}
 			defer db.Close()
 			db.SetMaxOpenConns(1)
-			if _, err := db.Exec(`CREATE TABLE backend_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, snippet TEXT, updated_at INTEGER); CREATE TABLE messages (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, sender_id TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', timestamp INTEGER NOT NULL, outgoing INTEGER NOT NULL DEFAULT 0)`); err != nil {
+			if err := schema.EnsureBaseSchema(db); err != nil {
 				b.Fatal(err)
 			}
 			tx, err := db.Begin()
@@ -47,7 +48,7 @@ func BenchmarkThreadSearchCachedMessages(b *testing.B) {
 			if err := tx.Commit(); err != nil {
 				b.Fatal(err)
 			}
-			if err := schema.EnsureMessageSearch(context.Background(), db); err != nil {
+			if err := schema.MigrateDatabaseSchema(context.Background(), db); err != nil {
 				b.Fatal(err)
 			}
 			mux := http.NewServeMux()
