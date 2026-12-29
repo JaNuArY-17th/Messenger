@@ -102,6 +102,7 @@ type UploadWatch struct {
 	owner   *CallbacksMap
 	changed chan struct{}
 	events  map[string]model.UploadAttachment
+	order   []string
 	id      string
 }
 
@@ -115,15 +116,29 @@ func (w *UploadWatch) Close() {
 	}
 }
 
+// Bind narrows the watch as soon as the final HTTP response identifies the file.
+func (w *UploadWatch) Bind(id string) {
+	c := w.owner
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	w.id = id
+	for key := range w.events {
+		if key != id {
+			delete(w.events, key)
+		}
+	}
+	w.order = nil
+}
+
 func (w *UploadWatch) Wait(ctx context.Context, id string) (model.UploadAttachment, error) {
 	defer w.Close()
+	w.Bind(id)
 	c := w.owner
 	for {
 		if err := ctx.Err(); err != nil {
 			return model.UploadAttachment{}, err
 		}
 		c.mu.Lock()
-		w.id = id
 		event, ok := w.events[id]
 		c.mu.Unlock()
 		if ok {
@@ -161,11 +176,14 @@ func (c *CallbacksMap) Deliver(event model.UploadAttachment) {
 		if _, ok := w.events[id]; ok {
 			continue
 		}
-		if w.id == "" && len(w.events) >= 64 {
-			// Do not silently drop a potentially matching event.
-			delete(c.watches, w)
-			close(w.changed)
-			continue
+		if w.id == "" {
+			// Keep a bounded window of recent early events, but unrelated
+			// uploads must not cancel a watch before it knows its file ID.
+			if len(w.order) >= 64 {
+				delete(w.events, w.order[0])
+				w.order = w.order[1:]
+			}
+			w.order = append(w.order, id)
 		}
 		w.events[id] = event
 		select {

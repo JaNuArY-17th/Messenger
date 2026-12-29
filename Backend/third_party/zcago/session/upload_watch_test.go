@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"github.com/amrakk/zcago/model"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -52,5 +53,36 @@ func TestUploadWatch(t *testing.T) {
 		if len(c.watches) != 0 {
 			t.Fatal("leaked upload watch")
 		}
+	}
+}
+
+func TestUploadWatchUnrelatedBurst(t *testing.T) {
+	c := NewCallbacksMap()
+	w := c.WatchUploads()
+	defer w.Close()
+	for i := range 128 {
+		c.Deliver(model.NewUploadAttachment(strconv.Itoa(i), "unrelated"))
+	}
+	c.Deliver(model.NewUploadAttachment("target", "correct"))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	got, err := w.Wait(ctx, "target")
+	if err != nil || got.FileURL != "correct" {
+		t.Fatalf("unrelated burst prevented confirmation: %v %v", got, err)
+	}
+}
+
+func TestUploadWatchBoundKeepsMatchingEvent(t *testing.T) {
+	c := NewCallbacksMap()
+	w := c.WatchUploads()
+	defer w.Close()
+	c.Deliver(model.NewUploadAttachment("target", "correct"))
+	w.Bind("target")
+	for i := range 128 {
+		c.Deliver(model.NewUploadAttachment(strconv.Itoa(i), "unrelated"))
+	}
+	got, err := w.Wait(t.Context(), "target")
+	if err != nil || got.FileURL != "correct" {
+		t.Fatalf("bound confirmation lost: %v %v", got, err)
 	}
 }

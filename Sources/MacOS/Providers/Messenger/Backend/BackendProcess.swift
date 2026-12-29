@@ -167,14 +167,32 @@ final class BackendProcess {
     }
 
     func stopAndWait() async {
-        let child = process
-        stop()
-        guard let child, child.isRunning else { return }
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                child.waitUntilExit()
-                continuation.resume()
+        closeInputPipe()
+        guard let child = process else { return }
+        // Retain the process until it really exits so another start cannot
+        // overlap this helper's database access. Ignore caller cancellation
+        // while shutting down: closing the account must finish cleanup.
+        if child.isRunning { child.terminate() }
+        let exited = await Task.detached(priority: .utility) {
+            for _ in 0..<60 {
+                if !child.isRunning { return true }
+                try? await Task.sleep(for: .milliseconds(50))
             }
+            if child.isRunning { _ = Darwin.kill(child.processIdentifier, SIGKILL) }
+            for _ in 0..<40 {
+                if !child.isRunning { return true }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            return !child.isRunning
+        }.value
+        if exited {
+            if process === child {
+                process = nil
+                logFileHandle?.closeFile()
+                logFileHandle = nil
+            }
+        } else {
+            Self.logger.error("Backend helper did not exit after SIGKILL")
         }
     }
 

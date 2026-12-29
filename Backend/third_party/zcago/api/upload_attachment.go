@@ -271,7 +271,13 @@ func uploadOne(ctx context.Context, sc session.Context, a fileAttachmentData, ch
 		defer watch.Close()
 		src = io.TeeReader(src, hash)
 	}
-	data, err := streamChunks(ctx, src, a.Params, chunkSize, send)
+	data, err := streamChunks(ctx, src, a.Params, chunkSize, func(ctx context.Context, params attachmentParams, form *httpx.FormData) (rawResponse, error) {
+		data, err := send(ctx, params, form)
+		if err == nil && watch != nil && data.Finished && validUploadID(data.FileID) {
+			watch.Bind(*data.FileID)
+		}
+		return data, err
+	})
 	if err != nil {
 		return zero, err
 	}
@@ -331,6 +337,9 @@ func validUploadID(id *string) bool { return id != nil && *id != "" && *id != "-
 // Keep at most two in-flight requests and one form being assembled. Read the
 // source sequentially so non-seekable readers and file checksums work too.
 func streamChunks(ctx context.Context, src io.Reader, params attachmentParams, size int64, send sendChunk) (rawResponse, error) {
+	if size <= 0 || params.TotalSize <= 0 || int64(params.TotalChunk) != 1+(params.TotalSize-1)/size {
+		return rawResponse{}, errors.New("invalid upload chunk layout")
+	}
 	type job struct {
 		params attachmentParams
 		form   *httpx.FormData
@@ -354,6 +363,21 @@ func streamChunks(ctx context.Context, src io.Reader, params attachmentParams, s
 				return io.ErrUnexpectedEOF
 			}
 			remaining -= n
+			if remaining == 0 {
+				// Reject mismatched metadata before sending the last chunk.
+				// Read only one extra byte; never buffer the rest of the source.
+				if err := work.Err(); err != nil {
+					return err
+				}
+				var extra [1]byte
+				switch _, err := io.ReadFull(src, extra[:]); {
+				case err == nil:
+					return errors.New("upload source exceeds declared size")
+				case errors.Is(err, io.EOF):
+				default:
+					return err
+				}
+			}
 			p := params
 			p.ChunkID += i
 			select {

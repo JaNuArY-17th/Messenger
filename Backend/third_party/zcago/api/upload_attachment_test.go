@@ -115,6 +115,14 @@ func TestStreamUploadChunks(t *testing.T) {
 	if _, err := streamChunks(t.Context(), bytes.NewReader(data[:13]), params, 4, send); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatal(err)
 	}
+	if _, err := streamChunks(t.Context(), bytes.NewReader(append(data, 'x')), params, 4, send); err == nil {
+		t.Fatal("oversized source was silently truncated")
+	}
+	bad := params
+	bad.TotalChunk--
+	if _, err := streamChunks(t.Context(), bytes.NewReader(data), bad, 4, send); err == nil {
+		t.Fatal("inconsistent chunk count was accepted")
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	_, err := streamChunks(ctx, bytes.NewReader(data), params, 4, func(ctx context.Context, _ attachmentParams, _ *httpx.FormData) (rawResponse, error) {
