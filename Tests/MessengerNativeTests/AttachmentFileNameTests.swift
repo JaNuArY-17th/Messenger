@@ -33,7 +33,7 @@ final class AttachmentFileNameTests: XCTestCase {
 
     func testMissingMIMEUsesOnlyValidOriginalExtension() {
         XCTAssertEqual(AttachmentFileName.make(mimeType: nil, originalName: "文書.PDF", id: id), "\(id.uuidString).pdf")
-        for original in [nil, "", "no extension", "file.bad\\nname", "file.abcdefghijklmnopq", "file.💥"] as [String?] {
+        for original in [nil, "", "no extension", "parent.withdot/file", "file.bad\\nname", "file.abcdefghijklmnopq", "file.💥"] as [String?] {
             XCTAssertEqual(AttachmentFileName.make(mimeType: nil, originalName: original, id: id), id.uuidString)
         }
     }

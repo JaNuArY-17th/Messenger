@@ -21,7 +21,7 @@ enum AttachmentFileName {
             return validExtension(ext)
         }
         let originalExtension = originalName
-            .flatMap { validExtension(URL(fileURLWithPath: $0).pathExtension) }
+            .flatMap { validExtension(($0 as NSString).pathExtension) }
         guard let fileExtension = mimeExtension ?? imageExtension ?? originalExtension else {
             return id.uuidString
         }
