@@ -169,7 +169,6 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case inboxUpdateAvailable = "inbox.updateAvailable" // "%@"
     case inboxAccountMenu = "inbox.accountMenu"
     case inboxAddAccount = "inbox.addAccount"
-    case inboxRestoreEncryptedHistory = "inbox.restoreEncryptedHistory"
     case inboxManageCategories = "inbox.manageCategories"
     case inboxCategory = "inbox.category"
 
@@ -280,6 +279,8 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case chatMediaAudio = "chat.mediaAudio"
     case chatMediaFile = "chat.mediaFile"
     case chatMediaUnsent = "chat.mediaUnsent"
+    case chatMessageUnsentByYou = "chat.messageUnsentByYou"
+    case chatMessageUnsentBySender = "chat.messageUnsentBySender"
     case chatQuoteUnavailable = "chat.quoteUnavailable"
     case chatOriginalMessageUnavailable = "chat.originalMessageUnavailable"
     case chatMessageUnavailable = "chat.messageUnavailable"
@@ -757,7 +758,6 @@ public enum L10nTable {
         .inboxUpdateAvailable: "Cập nhật Messenger %@",
         .inboxAccountMenu: "Menu tài khoản",
         .inboxAddAccount: "Thêm tài khoản…",
-        .inboxRestoreEncryptedHistory: "Khôi phục lịch sử mã hóa",
         .inboxManageCategories: "Quản lý thẻ phân loại",
         .inboxCategory: "Phân loại",
 
@@ -868,6 +868,8 @@ public enum L10nTable {
         .chatMediaAudio: "Âm thanh",
         .chatMediaFile: "Tệp",
         .chatMediaUnsent: "Tin nhắn đã thu hồi",
+        .chatMessageUnsentByYou: "Bạn đã xóa một tin nhắn",
+        .chatMessageUnsentBySender: "%@ đã xóa một tin nhắn",
         .chatQuoteUnavailable: "Không có nội dung trích dẫn",
         .chatOriginalMessageUnavailable: "Không thể tìm thấy tin nhắn gốc",
         .chatMessageUnavailable: "Không thể tìm thấy tin nhắn",
@@ -1319,7 +1321,6 @@ public enum L10nTable {
         .inboxUpdateAvailable: "Update Messenger %@",
         .inboxAccountMenu: "Account menu",
         .inboxAddAccount: "Add account…",
-        .inboxRestoreEncryptedHistory: "Restore encrypted history",
         .inboxManageCategories: "Manage categories",
         .inboxCategory: "Category",
 
@@ -1430,6 +1431,8 @@ public enum L10nTable {
         .chatMediaAudio: "Audio",
         .chatMediaFile: "File",
         .chatMediaUnsent: "Message unsent",
+        .chatMessageUnsentByYou: "You unsent a message",
+        .chatMessageUnsentBySender: "%@ unsent a message",
         .chatQuoteUnavailable: "Quote unavailable",
         .chatOriginalMessageUnavailable: "Original message unavailable",
         .chatMessageUnavailable: "Message unavailable",

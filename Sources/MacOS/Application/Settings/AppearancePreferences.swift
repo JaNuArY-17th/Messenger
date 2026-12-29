@@ -270,3 +270,13 @@ public enum BubbleDensity: String, CaseIterable, Identifiable, Sendable {
 
     public var id: String { rawValue }
 }
+
+public enum NavigationPosition: String, CaseIterable, Identifiable, Sendable {
+    case left, header
+    public var id: String { rawValue }
+}
+
+public enum NavigationTabStyle: String, CaseIterable, Identifiable, Sendable {
+    case iconAndName, iconOnly
+    public var id: String { rawValue }
+}

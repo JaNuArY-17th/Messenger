@@ -7,6 +7,8 @@ struct NavigationRailView: View {
     let onToggleExpand: () -> Void
     let onOpenSettings: () -> Void
     var onAddProvider: () -> Void = {}
+    var headerMode = false
+    var showsTabNames = true
     @State private var profileAnchor = CGRect.zero
     @State private var isProfileMenuPresented = false
     @State private var signOutError: String?
@@ -16,8 +18,8 @@ struct NavigationRailView: View {
     @State private var hoveredRoute: WorkspaceRoute?
     @State private var draggingProvider: MessagingProviderID?
     @State private var dragStartIndex: Int?
-    @State private var dragStartY: CGFloat = 0
-    @State private var dragCurrentY: CGFloat = 0
+    @State private var dragStartPosition: CGFloat = 0
+    @State private var dragCurrentPosition: CGFloat = 0
     @State private var suppressNextTap = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.liquidGlassEnabled) private var liquidGlassEnabled
@@ -57,6 +59,53 @@ struct NavigationRailView: View {
     }
 
     var body: some View {
+        Group {
+            if headerMode {
+                headerNavigation
+            } else {
+                railBody
+            }
+        }
+        .alert(store.l10n.inbox.unableToSignOut, isPresented: Binding(
+            get: { signOutError != nil }, set: { if !$0 { signOutError = nil } }
+        )) {
+            Button(store.l10n.close) { signOutError = nil }
+        } message: {
+            Text(signOutError ?? "")
+        }
+        .alert(
+            store.l10n.inbox.signOutZaloTitle,
+            isPresented: Binding(
+                get: { pendingZaloSignOut != nil }, set: { if !$0 { pendingZaloSignOut = nil } }
+            )
+        ) {
+            Button(store.l10n.common.cancel, role: .cancel) { pendingZaloSignOut = nil }
+            Button(store.l10n.signOut, role: .destructive) {
+                guard let target = pendingZaloSignOut, let adapter = store.zaloAdapter else { return }
+                pendingZaloSignOut = nil
+                Task {
+                    do { try await adapter.signOut(slot: target.slot, wipeLocalData: true) }
+                    catch { signOutError = error.localizedDescription }
+                }
+            }
+        } message: {
+            Text(store.l10n.inbox.signOutZaloMessage(pendingZaloSignOut?.name ?? "Zalo"))
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            store.lockZaloHiddenThreads()
+        }
+        .task(id: store.authState == .ready && store.profile == nil) {
+            guard store.authState == .ready && store.profile == nil else {
+                profileSkeletonTimedOut = false
+                return
+            }
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            profileSkeletonTimedOut = true
+        }
+    }
+
+    private var railBody: some View {
         VStack(spacing: 8) {
             navigationItems
             if !ConnectPlatformOptions.available(store.availableProviders, connected: store.connectedProviders).isEmpty {
@@ -84,47 +133,170 @@ struct NavigationRailView: View {
         .padding(.bottom, 10)
         .frame(width: railWidth)
         .frame(maxHeight: .infinity)
-        .alert(store.l10n.inbox.unableToSignOut, isPresented: Binding(
-            get: { signOutError != nil }, set: { if !$0 { signOutError = nil } }
-        )) {
-            Button(store.l10n.close) { signOutError = nil }
-        } message: {
-            Text(signOutError ?? "")
-        }
-        .alert(
-            store.l10n.inbox.signOutZaloTitle,
-            isPresented: Binding(
-                get: { pendingZaloSignOut != nil },
-                set: { if !$0 { pendingZaloSignOut = nil } }
-            )
-        ) {
-            Button(store.l10n.common.cancel, role: .cancel) {
-                pendingZaloSignOut = nil
+    }
+
+    private var headerNavigation: some View {
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                headerTabs.padding(.horizontal, 2).padding(.vertical, 4)
             }
-            Button(store.l10n.signOut, role: .destructive) {
-                guard let target = pendingZaloSignOut, let adapter = store.zaloAdapter else { return }
-                pendingZaloSignOut = nil
-                Task {
-                    do { try await adapter.signOut(slot: target.slot, wipeLocalData: true) }
-                    catch { signOutError = error.localizedDescription }
+            .defaultScrollAnchor(.leading)
+            Spacer(minLength: 0)
+            if !ConnectPlatformOptions.available(store.availableProviders, connected: store.connectedProviders).isEmpty {
+                headerAction("plus", label: store.l10n.inbox.addPlatform, action: onAddProvider)
+            }
+            headerAction("gearshape", label: store.l10n.common.settings, action: onOpenSettings)
+            updateButton
+                .scaleEffect(0.82)
+                .frame(height: 30)
+            profileAvatar(size: 28)
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func headerAction(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .semibold))
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+
+    private func routeTitle(_ route: WorkspaceRoute) -> String {
+        switch route {
+        case .unified: return store.allInboxTitle
+        case .provider(let provider): return provider.title
+        }
+    }
+
+    private var headerTabWidth: CGFloat {
+        guard showsTabNames else { return 30 }
+        let font = GoogleSansFont.nsFont(size: 13, weight: .semibold)
+        let longest = navigationRoutes.map {
+            (routeTitle($0) as NSString).size(withAttributes: [.font: font]).width
+        }.max() ?? 0
+        // Icon, two gaps, padding and room for the largest unread badge.
+        return ceil(longest) + 22 + 12 + 18 + 25
+    }
+
+    private var headerTabs: some View {
+        let width = headerTabWidth
+        return ZStack(alignment: .leading) {
+            HeaderSelectionShape(position: selectionPosition, movingForward: store.headerMovingForward,
+                                 count: navigationRoutes.count, tabWidth: width)
+                .fill(selectionColor(for: store.route))
+                .opacity(draggingProvider == nil ? 1 : 0)
+                .animation(reduceMotion ? nil : selectionAnimation, value: store.route)
+                .allowsHitTesting(false)
+            HStack(spacing: 4) {
+                headerTab(.unified, title: store.allInboxTitle, width: width)
+                ForEach(store.connectedProviders) { provider in
+                    headerDraggableTab(provider, width: width)
                 }
             }
-        } message: {
-            let name = pendingZaloSignOut?.name ?? "Zalo"
-            Text(store.l10n.inbox.signOutZaloMessage(name))
+            .coordinateSpace(name: "navigationHeader")
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-            store.lockZaloHiddenThreads()
-        }
-        .task(id: store.authState == .ready && store.profile == nil) {
-            guard store.authState == .ready && store.profile == nil else {
-                profileSkeletonTimedOut = false
+        .frame(width: CGFloat(navigationRoutes.count) * width + CGFloat(max(0, navigationRoutes.count - 1)) * 4,
+               height: 30, alignment: .leading)
+    }
+
+    private func headerDraggableTab(_ provider: MessagingProviderID, width: CGFloat) -> some View {
+        let dragging = draggingProvider == provider
+        return headerTab(.provider(provider), title: provider.title, width: width)
+            .scaleEffect(dragging ? 1.04 : 1)
+            .shadow(color: .black.opacity(dragging ? 0.24 : 0), radius: 10, y: 5)
+            .offset(x: dragOffset(for: provider, pitch: width + 4))
+            .zIndex(dragging ? 10 : 0)
+            .animation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.12), value: dragging)
+            .simultaneousGesture(reorderGesture(for: provider, horizontal: true, pitch: width + 4))
+    }
+
+    private func headerTab(_ route: WorkspaceRoute, title: String, width: CGFloat) -> some View {
+        let selected = store.route == route
+        return Button {
+            if suppressNextTap {
+                suppressNextTap = false
                 return
             }
-            try? await Task.sleep(for: .seconds(5))
-            guard !Task.isCancelled else { return }
-            profileSkeletonTimedOut = true
+            store.navigate(to: route)
+        } label: {
+            HStack(spacing: 6) {
+                Group {
+                    if case .provider(let provider) = route {
+                        if provider == .messenger {
+                            MessengerBubbleLogo(size: 19)
+                        } else {
+                            ProviderMark(provider: provider, size: 22)
+                        }
+                    } else {
+                        SolarIcon(name: .inboxIn, size: 18)
+                    }
+                }
+                .frame(width: 22, height: 22)
+                .overlay(alignment: .topTrailing) {
+                    if !showsTabNames, (badgeCount(for: route) ?? 0) > 0 {
+                        Circle().fill(Color.red)
+                            .frame(width: 8, height: 8)
+                            .overlay { Circle().strokeBorder(Color.black.opacity(0.2), lineWidth: 1) }
+                            .offset(x: 3, y: -2)
+                            .allowsHitTesting(false)
+                    }
+                }
+                if showsTabNames {
+                    Text(title)
+                        .font(.googleSans(size: 13, weight: selected ? .semibold : .medium))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Group {
+                        if let count = badgeCount(for: route), count > 0 {
+                            unreadBadge(count)
+                        }
+                    }
+                    .frame(width: 25, height: 25)
+                }
+            }
+            .foregroundStyle(selected ? .white : Color.primary.opacity(0.72))
+            .padding(.horizontal, showsTabNames ? 9 : 0)
+            .frame(width: width, height: 30)
+            .background {
+                if case .provider(let provider) = route, draggingProvider == provider {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(selected ? selectionColor(for: route) : Color.primary.opacity(0.12))
+                } else if !selected {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.primary.opacity(0.045))
+                } else if draggingProvider != nil {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(selectionColor(for: route))
+                }
+            }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityValue(badgeCount(for: route).map(String.init) ?? "")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func unreadBadge(_ count: Int) -> some View {
+        let diameter: CGFloat = count > 99 ? 25 : (count > 9 ? 21 : 18)
+        return ZStack {
+            Circle().fill(Color.red)
+            Text(count > 99 ? "99+" : String(count))
+                .font(.system(size: 9, weight: .bold).monospacedDigit())
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .fixedSize()
+                .offset(y: badgeTextYOffset)
+        }
+        .frame(width: diameter, height: diameter)
+        .accessibilityHidden(true)
     }
 
     private var navigationItems: some View {
@@ -157,21 +329,25 @@ struct NavigationRailView: View {
     }
 
     private func dragOffsetY(for provider: MessagingProviderID) -> CGFloat {
+        dragOffset(for: provider, pitch: rowPitch)
+    }
+
+    private func dragOffset(for provider: MessagingProviderID, pitch: CGFloat) -> CGFloat {
         guard draggingProvider == provider,
               let startIndex = dragStartIndex,
               let currentIndex = store.connectedProviders.firstIndex(of: provider) else {
             return 0
         }
-        let totalDelta = dragCurrentY - dragStartY
-        let rawOffset = totalDelta - CGFloat(currentIndex - startIndex) * rowPitch
-        let minOffset = -CGFloat(currentIndex) * rowPitch
-        let maxOffset = CGFloat(max(0, store.connectedProviders.count - 1 - currentIndex)) * rowPitch
+        let totalDelta = dragCurrentPosition - dragStartPosition
+        let rawOffset = totalDelta - CGFloat(currentIndex - startIndex) * pitch
+        let minOffset = -CGFloat(currentIndex) * pitch
+        let maxOffset = CGFloat(max(0, store.connectedProviders.count - 1 - currentIndex)) * pitch
         return min(max(rawOffset, minOffset), maxOffset)
     }
 
-    private func reorderGesture(for provider: MessagingProviderID) -> some Gesture {
+    private func reorderGesture(for provider: MessagingProviderID, horizontal: Bool = false, pitch: CGFloat = 54) -> some Gesture {
         LongPressGesture(minimumDuration: 0.25)
-            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("navigationRail")))
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named(horizontal ? "navigationHeader" : "navigationRail")))
             .onChanged { value in
                 guard store.connectedProviders.count > 1 else { return }
                 switch value {
@@ -182,17 +358,17 @@ struct NavigationRailView: View {
                     if draggingProvider == nil {
                         draggingProvider = provider
                         dragStartIndex = store.connectedProviders.firstIndex(of: provider)
-                        dragStartY = drag.location.y
-                        dragCurrentY = drag.location.y
+                        dragStartPosition = horizontal ? drag.location.x : drag.location.y
+                        dragCurrentPosition = dragStartPosition
                         hoveredRoute = nil
                         suppressNextTap = true
                     }
                     guard draggingProvider == provider,
                           let startIndex = dragStartIndex else { return }
-                    dragCurrentY = drag.location.y
-                    let totalDelta = dragCurrentY - dragStartY
+                    dragCurrentPosition = horizontal ? drag.location.x : drag.location.y
+                    let totalDelta = dragCurrentPosition - dragStartPosition
                     let count = store.connectedProviders.count
-                    let targetIndex = min(max(0, startIndex + Int((totalDelta / rowPitch).rounded())), count - 1)
+                    let targetIndex = min(max(0, startIndex + Int((totalDelta / pitch).rounded())), count - 1)
                     if let currentIndex = store.connectedProviders.firstIndex(of: provider),
                        targetIndex != currentIndex {
                         withAnimation(reduceMotion ? nil : reorderSwapAnimation) {
@@ -212,8 +388,8 @@ struct NavigationRailView: View {
         withAnimation(reduceMotion ? nil : reorderDropAnimation) {
             draggingProvider = nil
             dragStartIndex = nil
-            dragStartY = 0
-            dragCurrentY = 0
+            dragStartPosition = 0
+            dragCurrentPosition = 0
         }
         DispatchQueue.main.async {
             suppressNextTap = false
@@ -307,17 +483,7 @@ struct NavigationRailView: View {
         .zIndex(selected ? 1 : 0)
         .overlay(alignment: .topTrailing) {
             if let count = badgeCount(for: route), count > 0 {
-                let diameter: CGFloat = count > 99 ? 25 : (count > 9 ? 21 : 18)
-                ZStack {
-                    Circle().fill(Color.red)
-                    Text(count > 99 ? "99+" : "\(count)")
-                        .font(.system(size: 9, weight: .bold).monospacedDigit())
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .fixedSize()
-                        .offset(y: badgeTextYOffset)
-                }
-                .frame(width: diameter, height: diameter)
+                unreadBadge(count)
                 .offset(x: 4, y: -5)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -441,9 +607,15 @@ struct NavigationRailView: View {
                     ConversationAvatarView(urlString: nil, title: "Zalo", members: members, size: size, memberCount: members.count)
                 } else if let profile = store.profile,
                    !profile.name.isEmpty || profile.avatarURL != nil || profile.username != nil || profile.nickname != nil {
-                    CachedAvatarView(urlString: profile.avatarURL, title: profile.name, size: size, onLoadFailure: {
-                        store.refreshProfileAvatar()
-                    })
+                    CachedAvatarView(
+                        urlString: profile.avatarURL,
+                        title: profile.name,
+                        size: size,
+                        fallbackColor: store.activeProviderID.inboxThemeColor,
+                        onLoadFailure: {
+                            store.refreshProfileAvatar()
+                        }
+                    )
                 } else {
                     SolarIcon(name: .userCircle, size: size)
                         .foregroundStyle(.secondary)
@@ -470,7 +642,7 @@ struct NavigationRailView: View {
         }
         .help(store.l10n.inbox.accountMenu)
         .accessibilityLabel(store.l10n.inbox.accountMenu)
-        .appPopover(isPresented: $isProfileMenuPresented, arrowEdge: .trailing) {
+        .appPopover(isPresented: $isProfileMenuPresented, arrowEdge: headerMode ? .top : .trailing) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(profileName)
                     .font(.googleSans(size: 13.5, weight: .semibold))
@@ -517,7 +689,9 @@ struct NavigationRailView: View {
                 Task { await adapter.addAccount() }
             })
         }
-        actionMenu.show(at: CGPoint(x: profileAnchor.maxX + 6, y: profileAnchor.maxY), actions: actions, width: 245, anchorBottom: true)
+        actionMenu.show(at: headerMode
+            ? CGPoint(x: profileAnchor.maxX - 245, y: profileAnchor.maxY + 6)
+            : CGPoint(x: profileAnchor.maxX + 6, y: profileAnchor.maxY), actions: actions, width: 245, anchorBottom: !headerMode)
     }
 
     private var collapseButton: some View {
@@ -557,6 +731,9 @@ private struct RailSelectionShape: Shape {
     var position: CGFloat
     var movingDown: Bool
     var rowCount: Int
+    var itemHeight: CGFloat = 46
+    var pitch: CGFloat = 54
+    var radius: CGFloat = 14
 
     var animatableData: CGFloat {
         get { position }
@@ -567,12 +744,12 @@ private struct RailSelectionShape: Shape {
         let p = min(max(0, position), CGFloat(max(0, rowCount - 1)))
         let fraction = p - floor(p)
         let stretch = sin(.pi * fraction) * 18
-        let center = 23 + p * 54
-        let top = center - 23 - stretch / 2
-        let bottom = center + 23 + stretch / 2
+        let center = itemHeight / 2 + p * pitch
+        let top = center - itemHeight / 2 - stretch / 2
+        let bottom = center + itemHeight / 2 + stretch / 2
         let topInset = movingDown ? stretch * 0.65 : 0
         let bottomInset = movingDown ? 0 : stretch * 0.65
-        let r: CGFloat = 14
+        let r = radius
         let w = rect.width
         let middle = (top + bottom) / 2
         var path = Path()
@@ -595,5 +772,25 @@ private struct RailSelectionShape: Shape {
                           control: CGPoint(x: topInset, y: top))
         path.closeSubpath()
         return path
+    }
+}
+
+private struct HeaderSelectionShape: Shape {
+    var position: CGFloat
+    var movingForward: Bool
+    var count: Int
+    var tabWidth: CGFloat
+
+    var animatableData: CGFloat {
+        get { position }
+        set { position = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let vertical = RailSelectionShape(position: position, movingDown: movingForward,
+                                          rowCount: count, itemHeight: tabWidth,
+                                          pitch: tabWidth + 4, radius: 8)
+        let path = vertical.path(in: CGRect(x: 0, y: 0, width: rect.height, height: rect.width))
+        return path.applying(CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: rect.height))
     }
 }

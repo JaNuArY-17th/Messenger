@@ -82,6 +82,8 @@ pub struct TelegramStatus {
     #[serde(default)]
     pub phone: Option<String>,
     #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
     pub is_premium: bool,
     #[serde(default)]
     pub has_api_credentials: bool,
@@ -108,7 +110,7 @@ impl TelegramStatus {
                 .or_else(|| self.username.clone().filter(|s| !s.is_empty()))
                 .or_else(|| self.phone.clone().filter(|s| !s.is_empty()))
                 .unwrap_or_else(|| "Telegram".into()),
-            avatar_url: None,
+            avatar_url: self.avatar_url.clone().filter(|s| !s.is_empty()),
             username: self.username.clone().filter(|s| !s.is_empty()),
             nickname: None,
         }
@@ -370,6 +372,8 @@ pub struct TelegramMessage {
     #[serde(default)]
     pub sender_name: String,
     #[serde(default)]
+    pub sender_avatar_url: Option<String>,
+    #[serde(default)]
     pub is_outgoing: bool,
     #[serde(default)]
     pub timestamp: i64,
@@ -463,8 +467,9 @@ impl TelegramMessage {
             id: self.id.clone(),
             sender_name: if self.is_outgoing { "You".into() } else { self.sender_name.clone() },
             sender_id: (!self.sender_id.is_empty()).then(|| self.sender_id.clone()),
+            sender_avatar_url: self.sender_avatar_url.clone().filter(|s| !s.is_empty()),
             is_outgoing: self.is_outgoing,
-            text: self.text.clone(),
+            text: crate::model::trim_trailing_empty_lines(&self.text),
             timestamp_text: time.time,
             timestamp_ms: (timestamp_ms > 0).then_some(timestamp_ms),
             section_timestamp: time.section,
@@ -872,6 +877,14 @@ impl TelegramApi {
 
     pub async fn media(&self, thread_id: &str, message_id: &str) -> Result<Vec<u8>, BackendError> {
         self.client.bytes(thread_path(thread_id, &format!("media/{}", encode(message_id)))).await
+    }
+
+    /// Downloads a relative `/v1/telegram/...` media or avatar path scoped to the active account.
+    pub async fn media_url(&self, path: &str) -> Result<Vec<u8>, BackendError> {
+        if !path.starts_with("/v1/telegram/") {
+            return Err(BackendError::InvalidResponse("unsupported Telegram media URL".into()));
+        }
+        self.client.bytes(path.to_owned()).await
     }
 
     pub async fn mute(&self, thread_id: &str, muted: bool) -> Result<(), BackendError> {

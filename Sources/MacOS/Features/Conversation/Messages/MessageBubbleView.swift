@@ -184,7 +184,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
                     }
 
                     HStack(alignment: .center, spacing: 8) {
-                        if message.isOutgoing {
+                        if message.isOutgoing && !message.isEffectivelyUnsent {
                             hoverToolbarSlot
                                 .zIndex(showHoverToolbar ? 50 : 1)
                         }
@@ -245,79 +245,29 @@ struct MessageBubbleView: View, @MainActor Equatable {
                             updateBubbleHover(hovering)
                         }
                         .overlay(alignment: .bottomTrailing) {
-                            if !message.reactions.isEmpty {
+                            if !message.isEffectivelyUnsent && !message.reactions.isEmpty {
                                 reactionBadgePill
                                     .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
                                         reactionBadgeSize = size
                                     }
                                     .offset(x: ReactionBadgeStyle.trailingOffset, y: ReactionBadgeStyle.bottomProtrusion)
-                            } else if isZaloReactionStyle && (isHovering || isHoveringToolbar) && !message.isOptimistic && capabilities.contains(.reactions) {
+                            } else if !message.isEffectivelyUnsent && isZaloReactionStyle && (isHovering || isHoveringToolbar) && !message.isOptimistic && capabilities.contains(.reactions) {
                                 zaloCornerHeartButton
                                     .offset(x: ReactionBadgeStyle.trailingOffset, y: ReactionBadgeStyle.bottomProtrusion)
                             }
                         }
                         .overlay {
-                            AppContextMenuTrigger { point in
-                                actionMenu.show(at: point, actions: contextActions, ownerMessageID: message.id)
+                            if !message.isEffectivelyUnsent {
+                                AppContextMenuTrigger { point in
+                                    actionMenu.show(at: point, actions: contextActions, ownerMessageID: message.id)
+                                }
                             }
                         }
 
-                        if !message.isOutgoing {
+                        if !message.isOutgoing && !message.isEffectivelyUnsent {
                             hoverToolbarSlot
                                 .zIndex(showHoverToolbar ? 50 : 1)
                         }
-                    }
-                    .padding(.bottom, message.reactions.isEmpty ? 0 : 14)
-
-                    // Delivery status / Failed retry
-                    if message.id.hasPrefix("failed_") {
-                        HStack(spacing: 8) {
-                            Label {
-                                Text(l10n.failedStatus)
-                            } icon: {
-                                SolarIcon(name: .dangerTriangle, size: 11)
-                            }
-                            .font(.googleSans(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.red)
-
-                            if let onRetry {
-                                Button(l10n.retry, action: onRetry)
-                                    .buttonStyle(.plain)
-                                    .font(.googleSans(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(accentColor)
-                            }
-                            if let onDelete {
-                                Button(l10n.delete, action: onDelete)
-                                    .buttonStyle(.plain)
-                                    .font(.googleSans(size: 10.5, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.top, 2)
-                    } else if message.isEdited || (localizedDeliveryStatus?.isEmpty == false) || (capabilities.contains(.viewOnce) && (message.isOutgoing || WhatsAppMessageMetaStore.shared.message(for: message.id)?.isKept == true)) {
-                        HStack(spacing: 4) {
-                            if capabilities.contains(.viewOnce),
-                               WhatsAppMessageMetaStore.shared.message(for: message.id)?.isKept == true {
-                                WhatsAppKeptInChatBadge()
-                            }
-                            if message.isEdited {
-                                Text(l10n.editedLabel)
-                                    .font(.googleSans(size: 10, weight: .regular))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            if let status = localizedDeliveryStatus, !status.isEmpty {
-                                Text(status)
-                                    .font(.googleSans(size: 10.5, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                            }
-                            if capabilities.contains(.viewOnce), message.isOutgoing {
-                                WhatsAppDeliveryTickView(
-                                    status: message.deliveryStatus,
-                                    isVoiceNote: WhatsAppMessageMetaStore.shared.message(for: message.id)?.isVoiceMessage ?? false
-                                )
-                            }
-                        }
-                        .padding(.top, 1)
                     }
                 }
 
@@ -325,7 +275,61 @@ struct MessageBubbleView: View, @MainActor Equatable {
                     Spacer(minLength: 0)
                 }
             }
+            .padding(.bottom, message.reactions.isEmpty ? 0 : 14)
             .frame(maxWidth: .infinity, alignment: message.isOutgoing ? .trailing : .leading)
+
+            // Delivery status / Failed retry (placed below avatar + reaction badge)
+            if message.id.hasPrefix("failed_") {
+                HStack(spacing: 8) {
+                    Label {
+                        Text(l10n.failedStatus)
+                    } icon: {
+                        SolarIcon(name: .dangerTriangle, size: 11)
+                    }
+                    .font(.googleSans(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.red)
+
+                    if let onRetry {
+                        Button(l10n.retry, action: onRetry)
+                            .buttonStyle(.plain)
+                            .font(.googleSans(size: 10.5, weight: .semibold))
+                            .foregroundStyle(accentColor)
+                    }
+                    if let onDelete {
+                        Button(l10n.delete, action: onDelete)
+                            .buttonStyle(.plain)
+                            .font(.googleSans(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.leading, message.isOutgoing ? 0 : 34)
+                .padding(.top, 2)
+            } else if message.isEdited || (localizedDeliveryStatus?.isEmpty == false) || (capabilities.contains(.viewOnce) && (message.isOutgoing || WhatsAppMessageMetaStore.shared.message(for: message.id)?.isKept == true)) {
+                HStack(spacing: 4) {
+                    if capabilities.contains(.viewOnce),
+                       WhatsAppMessageMetaStore.shared.message(for: message.id)?.isKept == true {
+                        WhatsAppKeptInChatBadge()
+                    }
+                    if message.isEdited {
+                        Text(l10n.editedLabel)
+                            .font(.googleSans(size: 10, weight: .regular))
+                            .foregroundStyle(.tertiary)
+                    }
+                    if let status = localizedDeliveryStatus, !status.isEmpty {
+                        Text(status)
+                            .font(.googleSans(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    if capabilities.contains(.viewOnce), message.isOutgoing {
+                        WhatsAppDeliveryTickView(
+                            status: message.deliveryStatus,
+                            isVoiceNote: WhatsAppMessageMetaStore.shared.message(for: message.id)?.isVoiceMessage ?? false
+                        )
+                    }
+                }
+                .padding(.leading, message.isOutgoing ? 0 : 34)
+                .padding(.top, 1)
+            }
 
             // Seen-by receipt avatars (1-on-1 & group, shown on both outgoing and incoming messages)
             if !effectiveReadReceipts.isEmpty {

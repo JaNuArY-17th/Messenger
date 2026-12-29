@@ -19,6 +19,7 @@ type instagramPageKey struct {
 
 type instagramPageResult struct {
 	messages   []message
+	ignoredIDs []string
 	nextCursor string
 	hasMore    bool
 }

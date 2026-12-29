@@ -39,9 +39,14 @@ func (s *runtimeState) messages(w http.ResponseWriter, r *http.Request) {
 		out.nextCursor = list.PageInfo.EndCursor
 		out.hasMore = list.PageInfo.HasNextPage
 		for _, edge := range list.Edges {
-			if edge.Node != nil && edge.Node.MessageID != "" {
-				out.messages = append(out.messages, mapMessage(edge.Node, id, client.GetOwnFBID()))
+			if edge.Node == nil || edge.Node.MessageID == "" {
+				continue
 			}
+			if isReactionActionLog(edge.Node) {
+				out.ignoredIDs = append(out.ignoredIDs, edge.Node.MessageID)
+				continue
+			}
+			out.messages = append(out.messages, mapMessage(edge.Node, id, client.GetOwnFBID()))
 		}
 		// Some responses contain only the reply ID. Resolve it from this page
 		// when the original is available.

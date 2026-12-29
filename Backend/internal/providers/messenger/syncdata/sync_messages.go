@@ -13,11 +13,20 @@ import (
 func PersistMute(ctx context.Context, tx *sql.Tx, threadID, muteUntil int64) error {
 	id := strconv.FormatInt(threadID, 10)
 	if muteUntil > time.Now().UnixMilli() {
+		if hasMuteUntilColumn(ctx, tx) {
+			_, err := tx.ExecContext(ctx, `INSERT INTO thread_mutes (thread_id, muted, mute_until_ms) VALUES (?, 1, ?) ON CONFLICT(thread_id) DO UPDATE SET muted=1, mute_until_ms=excluded.mute_until_ms`, id, muteUntil)
+			return err
+		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO thread_mutes (thread_id, muted) VALUES (?, 1) ON CONFLICT(thread_id) DO UPDATE SET muted=1`, id)
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `DELETE FROM thread_mutes WHERE thread_id=?`, id)
 	return err
+}
+
+func hasMuteUntilColumn(ctx context.Context, tx *sql.Tx) bool {
+	var count int
+	return tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('thread_mutes') WHERE name='mute_until_ms'`).Scan(&count) == nil && count > 0
 }
 
 func PersistMessage(ctx context.Context, tx *sql.Tx, messageID string, threadKey, senderID int64, body string, timestamp, sendStatus, selfUserID int64) error {

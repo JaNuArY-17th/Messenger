@@ -828,7 +828,7 @@ impl WhatsAppMessage {
             sender_id: self.sender_id.clone(),
             sender_avatar_url: None,
             is_outgoing: self.is_outgoing,
-            text: body,
+            text: crate::model::trim_trailing_empty_lines(&body),
             timestamp_text: time.time,
             timestamp_ms,
             section_timestamp: time.section,

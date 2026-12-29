@@ -105,3 +105,30 @@ func TestUnreadEventsIgnoreOwnAndNonMessagePatches(t *testing.T) {
 		t.Fatal("remote read not applied")
 	}
 }
+
+func TestUnreadIgnoresReactionActionLogs(t *testing.T) {
+	reactionLog := &slidetypes.Message{
+		MessageID:   "log-1",
+		SenderFBID:  7,
+		TimestampMS: milli(300),
+		Content: slidetypes.MessageContentWrapper{
+			Content: &slidetypes.MessageContentAdminText{IsReactionActionLog: true},
+		},
+	}
+	thread := &slidetypes.ThreadInfo{
+		SlideMessages: &slidetypes.SlideMessages{Edges: []slidetypes.Node[*slidetypes.Message]{
+			{Node: reactionLog},
+		}},
+		SlideReadReceipts: []slidetypes.ReadReceipt{
+			{ParticipantFBID: 42, WatermarkTimestampMS: milli(100)},
+		},
+	}
+	if snapshotUnread(thread, "42") {
+		t.Fatal("reaction action log must not mark thread unread")
+	}
+	s := &runtimeState{}
+	s.unreadEventLocked(&slidetypes.Delta{ThreadIGID: "long", Data: &slidetypes.NewMessageEvent{Message: reactionLog}}, 42, 5)
+	if len(s.unread) != 0 {
+		t.Fatal("reaction action log event must not mark thread unread")
+	}
+}

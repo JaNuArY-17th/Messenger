@@ -55,7 +55,9 @@ struct NativeComposerTextView: NSViewRepresentable {
         textView.isEditable = isEditable
         textView.allowsUndo = true
         textView.drawsBackground = false
-        textView.font = GoogleSansFont.nsFont(size: 13.5, weight: .regular)
+        let resolvedFont = GoogleSansFont.nsFont(size: 13.5, weight: .regular)
+        textView.font = resolvedFont
+        context.coordinator.applyLineStyle(to: textView, font: resolvedFont)
         textView.textContainerInset = NSSize(width: 0, height: 6)
         textView.minSize = NSSize(width: 0, height: 30)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
@@ -84,7 +86,12 @@ struct NativeComposerTextView: NSViewRepresentable {
         textView.isEditable = isEditable
         if context.coordinator.lastFontID != fontID {
             context.coordinator.lastFontID = fontID
-            textView.font = GoogleSansFont.nsFont(size: 13.5, weight: .regular)
+            let resolvedFont = GoogleSansFont.nsFont(size: 13.5, weight: .regular)
+            textView.font = resolvedFont
+            context.coordinator.applyLineStyle(to: textView, font: resolvedFont)
+            if !textView.hasMarkedText() {
+                context.coordinator.applyMentionHighlights(to: textView, mentions: mentions)
+            }
         }
         if !textView.hasMarkedText(), textView.string != text {
             textView.string = text
@@ -134,6 +141,11 @@ struct NativeComposerTextView: NSViewRepresentable {
                 MainActor.assumeIsolated {
                     guard let self, let tv = self.textView, tv.isEditable else { return }
                     tv.insertText(emoji, replacementRange: tv.selectedRange())
+                    if !tv.hasMarkedText() {
+                        self.applyMentionHighlights(to: tv, mentions: self.parent.mentions)
+                    } else {
+                        tv.typingAttributes = self.defaultTypingAttributes(for: tv)
+                    }
                     self.parent.text = tv.string
                     self.recalculateHeight(for: tv, in: tv.enclosingScrollView)
                 }
@@ -230,10 +242,17 @@ struct NativeComposerTextView: NSViewRepresentable {
             textView.typingAttributes = defaultTypingAttributes(for: textView)
         }
 
+        func applyLineStyle(to textView: NSTextView, font: NSFont) {
+            textView.defaultParagraphStyle = MetaEmojiText.fixedLineParagraphStyle(for: font)
+            textView.typingAttributes = defaultTypingAttributes(for: textView)
+        }
+
         private func defaultTypingAttributes(for textView: NSTextView) -> [NSAttributedString.Key: Any] {
-            [
-                .font: textView.font ?? GoogleSansFont.nsFont(size: 13.5, weight: .regular),
-                .foregroundColor: NSColor.labelColor
+            let font = textView.font ?? GoogleSansFont.nsFont(size: 13.5, weight: .regular)
+            return [
+                .font: font,
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: MetaEmojiText.fixedLineParagraphStyle(for: font)
             ]
         }
 

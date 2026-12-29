@@ -12,7 +12,7 @@ use messenger_chat::{
 use messenger_core::l10n::{Key, language, tr};
 use messenger_core::model::{AccountId, ProviderId, WorkspaceConversation};
 use messenger_inbox::{InboxEvent, InboxPane, NavRail, NewChatDialog, QuickSwitcher};
-use messenger_store::{Overlay, Route, SessionEvent, Settings, Workspace};
+use messenger_store::{NavigationPosition, Overlay, Route, SessionEvent, Settings, Workspace};
 use messenger_ui::{Glyph, glass, glyph, palette};
 
 use crate::native::{Instance, NativeWindow};
@@ -89,6 +89,7 @@ impl Shell {
         let calls = cx.new(|cx| CallController::new(workspace.clone(), cx));
 
         let mut subscriptions = vec![
+            cx.observe_global::<Settings>(|_, cx| cx.notify()),
             cx.observe_in(&workspace, window, |this, _, window, cx| this.workspace_changed(window, cx)),
             cx.subscribe_in(&inbox, window, |this, _, event, _, cx| match event {
                 InboxEvent::Collapse => this.set_inbox_collapsed(true, cx),
@@ -361,7 +362,8 @@ impl Shell {
         let colors = palette(cx);
         let has_conversation = self.has_conversation(cx);
         let show_info = has_conversation && self.workspace.read(cx).show_info;
-        let rail = if Settings::get(cx).nav_rail_expanded { RAIL_EXPANDED } else { RAIL_COLLAPSED };
+        let header_navigation = Settings::get(cx).navigation_position == NavigationPosition::Header;
+        let rail = if header_navigation { 0. } else if Settings::get(cx).nav_rail_expanded { RAIL_EXPANDED } else { RAIL_COLLAPSED };
         let sidebar = sidebar_width(self.sidebar_width, window.viewport_size().width.into(), rail, show_info);
 
         h_flex()
@@ -369,7 +371,7 @@ impl Shell {
             .min_h_0()
             .px(px(GAP))
             .pb(px(GAP))
-            .child(div().h_full().flex_none().w(px(rail)).child(self.rail.clone()))
+            .when(!header_navigation, |row| row.child(div().h_full().flex_none().w(px(rail)).child(self.rail.clone())))
             .when(!self.inbox_collapsed, |row| {
                 row.child(
                     glass(px(PANEL_RADIUS), cx)
@@ -545,7 +547,13 @@ impl Render for Shell {
                 TitleBar::new()
                     .bg(transparent_black())
                     .border_b_0()
-                    .child(div().flex_1().text_center().text_xs().text_color(colors.text_muted).child(title)),
+                    .map(|bar| {
+                        if connected && Settings::get(cx).navigation_position == NavigationPosition::Header {
+                            bar.child(div().flex_1().min_w_0().child(self.rail.clone()))
+                        } else {
+                            bar.child(div().flex_1().text_center().text_xs().text_color(colors.text_muted).child(title))
+                        }
+                    }),
             )
             .map(|shell| {
                 if connected {

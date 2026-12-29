@@ -6,6 +6,7 @@ private struct ChatCellMotionBridge<Content: View>: View {
     let replyHighlight: ChatReplyHighlightModel
     let colorScheme: ColorScheme
     let liquidGlassEnabled: Bool
+    let avatarFallbackColor: Color
     let actionMenu: AppActionMenuController
     let reactionPicker: ReactionPickerController
     let content: Content
@@ -16,6 +17,7 @@ private struct ChatCellMotionBridge<Content: View>: View {
             .environment(replyHighlight)
             .environment(\.colorScheme, colorScheme)
             .environment(\.liquidGlassEnabled, liquidGlassEnabled)
+            .environment(\.avatarFallbackColor, avatarFallbackColor)
             .environment(actionMenu)
             .environment(reactionPicker)
     }
@@ -376,7 +378,7 @@ struct NativeMessageTableView: NSViewRepresentable {
             if let existing = hoverOverlayHost {
                 host = existing
                 host.layer?.zPosition = 2000
-                if host.superview !== tableView {
+                if host.superview !== tableView || tableView.subviews.last !== host {
                     tableView.addSubview(host, positioned: .above, relativeTo: nil)
                 }
             } else {
@@ -389,12 +391,14 @@ struct NativeMessageTableView: NSViewRepresentable {
                 hoverOverlayHost = created
                 host = created
             }
+            (tableView as? ChatTableView)?.hoverOverlayView = host
 
             let overlayWidth: CGFloat = 320
             let overlayHeight: CGFloat = max(120, bubbleInTable.height + 80)
+            let reactionClearance: CGFloat = message.reactions.isEmpty ? 8 : (8 + ReactionBadgeStyle.trailingOffset + 4)
             let x: CGFloat = message.isOutgoing
                 ? (bubbleInTable.minX - overlayWidth - 8)
-                : (bubbleInTable.maxX + 8)
+                : (bubbleInTable.maxX + reactionClearance)
             let y: CGFloat = bubbleInTable.midY - overlayHeight + 22
 
             host.frame = CGRect(x: x, y: y, width: overlayWidth, height: overlayHeight)
@@ -427,6 +431,7 @@ struct NativeMessageTableView: NSViewRepresentable {
         func detach() {
             stopScrollAnimation()
             tableView?.onHoveredRowChanged = nil
+            tableView?.hoverOverlayView = nil
             hoverOverlayHost?.removeFromSuperview()
             hoverOverlayHost = nil
             for observer in observers {
@@ -515,6 +520,8 @@ struct NativeMessageTableView: NSViewRepresentable {
             if threadChanged || oldRows.isEmpty || newRows.isEmpty {
                 stopScrollAnimation()
                 pendingWidthReload = false
+                hoveredMessageID = nil
+                hideFastHoverOverlay()
                 self.currentThreadID = newConfig.threadID
                 self.rows = newRows
                 CATransaction.begin()
@@ -540,6 +547,8 @@ struct NativeMessageTableView: NSViewRepresentable {
                 pendingWidthReload = true
             } else if styleChanged || (pendingWidthReload && !isPanelAnimating) {
                 pendingWidthReload = false
+                hoveredMessageID = nil
+                hideFastHoverOverlay()
                 let anchor = scroll.following ? nil : captureVisibleAnchor()
                 self.rows = newRows
                 CATransaction.begin()
@@ -1092,6 +1101,7 @@ struct NativeMessageTableView: NSViewRepresentable {
                     replyHighlight: replyHighlight,
                     colorScheme: config.colorScheme,
                     liquidGlassEnabled: config.liquidGlassEnabled,
+                    avatarFallbackColor: store.activeProviderID.inboxThemeColor,
                     actionMenu: actionMenu,
                     reactionPicker: reactionPicker,
                     content: bubble
@@ -1115,6 +1125,7 @@ struct NativeMessageTableView: NSViewRepresentable {
                     replyHighlight: replyHighlight,
                     colorScheme: config.colorScheme,
                     liquidGlassEnabled: config.liquidGlassEnabled,
+                    avatarFallbackColor: store.activeProviderID.inboxThemeColor,
                     actionMenu: actionMenu,
                     reactionPicker: reactionPicker,
                     content: indicator

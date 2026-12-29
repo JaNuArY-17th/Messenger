@@ -17,6 +17,6 @@ mod workspace;
 mod zalo;
 
 pub use session::Session;
-pub use settings::{ACCENTS, Appearance, BUBBLE_DENSITIES, LanguagePref, Settings};
+pub use settings::{ACCENTS, Appearance, BUBBLE_DENSITIES, LanguagePref, NavigationPosition, NavigationTabStyle, Settings};
 pub use types::*;
 pub use workspace::{Overlay, Route, Workspace};

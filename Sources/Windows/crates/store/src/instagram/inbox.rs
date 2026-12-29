@@ -375,6 +375,14 @@ pub(crate) fn thread_action(s: &mut Session, action: ThreadAction, thread_id: St
                 }
                 ThreadAction::Block(true) => drop(s.blocked_ids.insert(thread_id.clone())),
                 ThreadAction::Block(false) => drop(s.blocked_ids.remove(&thread_id)),
+                ThreadAction::Mute(on) => {
+                    if let Some(thread) = s.threads.iter_mut().find(|thread| thread.id == thread_id) {
+                        thread.is_muted = on;
+                    }
+                    if let Some(thread) = live_mut(s).chats.threads.iter_mut().find(|thread| thread.id == thread_id) {
+                        thread.is_muted = on;
+                    }
+                }
                 _ => {}
             },
             Err(error) => s.thread_action_error = Some(error.to_string()),

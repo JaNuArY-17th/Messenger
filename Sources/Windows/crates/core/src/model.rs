@@ -702,6 +702,7 @@ pub struct Message {
     #[serde(rename = "senderAvatarURL")]
     pub sender_avatar_url: Option<String>,
     pub is_outgoing: bool,
+    #[serde(deserialize_with = "deserialize_trimmed_message_text")]
     pub text: String,
     /// Already formatted for display.
     #[serde(default, deserialize_with = "null_default")]
@@ -742,6 +743,35 @@ pub struct Message {
     /// How many identical outgoing messages existed before a local send. Never serialized.
     #[serde(skip)]
     pub optimistic_baseline_count: Option<usize>,
+}
+
+/// Removes trailing empty or whitespace-only lines while preserving
+/// middle blank lines and non-empty line content.
+pub fn trim_trailing_empty_lines(text: &str) -> String {
+    let mut end = text.len();
+    loop {
+        let slice = &text[..end];
+        let line_start = slice.rfind(['\n', '\r']).map_or(0, |idx| idx + 1);
+        if slice[line_start..].trim().is_empty() {
+            if line_start == 0 {
+                return String::new();
+            }
+            let mut prev_end = line_start - 1;
+            if prev_end > 0 && slice.as_bytes()[prev_end] == b'\n' && slice.as_bytes()[prev_end - 1] == b'\r' {
+                prev_end -= 1;
+            }
+            end = prev_end;
+        } else {
+            return slice.to_owned();
+        }
+    }
+}
+
+fn deserialize_trimmed_message_text<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(|text| trim_trailing_empty_lines(&text))
 }
 
 impl Message {
@@ -1104,5 +1134,23 @@ mod tests {
         assert_eq!((member.display_name(), member.primary_name()), ("Bee", "Alice"));
         member.profile_name = Some("Alice Doe".into());
         assert_eq!(member.primary_name(), "Alice Doe");
+    }
+
+    #[test]
+    fn trim_trailing_empty_lines_preserves_middle_and_non_empty_lines() {
+        assert_eq!(trim_trailing_empty_lines(""), "");
+        assert_eq!(trim_trailing_empty_lines("   \n\t\r\n "), "");
+        assert_eq!(trim_trailing_empty_lines("hello "), "hello ");
+        assert_eq!(trim_trailing_empty_lines("  hello\nworld"), "  hello\nworld");
+        assert_eq!(trim_trailing_empty_lines("hello\n"), "hello");
+        assert_eq!(trim_trailing_empty_lines("hello\r\n   "), "hello");
+        assert_eq!(trim_trailing_empty_lines("a\n\nb\n\n  \t"), "a\n\nb");
+    }
+
+    #[test]
+    fn message_deserialization_trims_trailing_empty_lines() {
+        let json = r#"{"id":"m1","senderName":"Alice","isOutgoing":false,"text":"line 1\n\nline 2\n  "}"#;
+        let msg: Message = serde_json::from_str(json).expect("deserialize message");
+        assert_eq!(msg.text, "line 1\n\nline 2");
     }
 }

@@ -141,6 +141,19 @@ func (s *runtimeState) handleEvent(raw any) {
 	case *events.NewsletterMilestone:
 		s.handleNewsletterMilestone(evt)
 
+	case *events.Picture:
+		acct := s.account()
+		if acct != "" && s.db != nil && evt != nil {
+			jid := evt.JID.ToNonAD().String()
+			if evt.Remove {
+				_ = upsertAvatarCache(s.db, acct, jid, "", "", true)
+				_ = updateThreadAvatarURL(s.db, acct, jid, "")
+				s.revision.Add(1)
+			} else {
+				s.scheduleAvatarHydration(acct, []string{jid}, true)
+			}
+		}
+
 	case *events.Blocklist:
 		acct := s.account()
 		if acct != "" && s.db != nil {
@@ -605,7 +618,7 @@ func (s *runtimeState) handleHistorySync(evt *events.HistorySync) {
 				Type:              classifyJIDType(chatID),
 				IsPinned:          conv.GetPinned() > 0,
 				IsArchived:        conv.GetArchived(),
-				IsMuted:           conv.GetMuteEndTime() > 0,
+				IsMuted:           isWhatsAppMuteActive(conv.GetMuteEndTime(), time.Now().Unix()),
 				MuteUntil:         int64(conv.GetMuteEndTime()),
 				UnreadCount:       int(conv.GetUnreadCount()),
 				IsUnread:          conv.GetMarkedAsUnread() || conv.GetUnreadCount() > 0,
@@ -668,7 +681,7 @@ func (s *runtimeState) handleHistorySync(evt *events.HistorySync) {
 		}
 		if latestMsg.ID != "" && latestMsg.Timestamp >= t.LastMessageTimestamp {
 			t.LastMessageID = latestMsg.ID
-			t.LastMessagePreview = latestMsg.Text
+			t.LastMessagePreview = messagePreview(latestMsg)
 			t.LastMessageTimestamp = latestMsg.Timestamp
 			t.LastMessageFromMe = latestMsg.IsOutgoing
 		} else if conv.GetConversationTimestamp() > 0 && int64(conv.GetConversationTimestamp()) > t.LastMessageTimestamp {
@@ -678,7 +691,7 @@ func (s *runtimeState) handleHistorySync(evt *events.HistorySync) {
 	}
 
 	progress := float64(data.GetProgress()) / 100.0
-	if progress >= 1.0 {
+	if progress >= 1.0 || phase == "on_demand" {
 		phase = "complete"
 	}
 	s.mu.Lock()
@@ -689,9 +702,13 @@ func (s *runtimeState) handleHistorySync(evt *events.HistorySync) {
 	s.historySync.SyncedChats += syncedChats
 	s.historySync.SyncedMessages += syncedMessages
 	snapshot := s.historySync
+	selfJID := s.jid
 	s.mu.Unlock()
 	_ = saveSyncState(s.db, snapshot)
 	s.revision.Add(1)
+	if syncedChats > 0 {
+		s.scheduleSelfAndInboxAvatars(acct, selfJID)
+	}
 }
 
 func (s *runtimeState) handleGroupInfoEvent(evt *events.GroupInfo) {
@@ -1072,7 +1089,7 @@ func (s *runtimeState) ensureThreadForMessageWithUnread(acct string, m Message, 
 	}
 	if m.Timestamp >= t.LastMessageTimestamp {
 		t.LastMessageID = m.ID
-		t.LastMessagePreview = m.Text
+		t.LastMessagePreview = messagePreview(m)
 		t.LastMessageTimestamp = m.Timestamp
 		t.LastMessageFromMe = m.IsOutgoing
 	}

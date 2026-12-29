@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +33,15 @@ func (s *runtimeState) handleInbox(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeClientError(w, err)
 		return
+	}
+	missingAvatars := make([]string, 0, len(threads))
+	for _, t := range threads {
+		if t.AvatarURL == "" {
+			missingAvatars = append(missingAvatars, t.ID)
+		}
+	}
+	if len(missingAvatars) > 0 {
+		s.scheduleAvatarHydration(acct, missingAvatars, false)
 	}
 	labels, _ := listLabels(s.db, acct)
 	nextCursor := ""
@@ -70,6 +80,7 @@ func (s *runtimeState) handleSyncStatus(w http.ResponseWriter, _ *http.Request) 
 }
 
 func (s *runtimeState) handleHistoryRequest(w http.ResponseWriter, r *http.Request) {
+	acct := httpapi.AccountID(r.Context())
 	var req HistoryRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -77,6 +88,19 @@ func (s *runtimeState) handleHistoryRequest(w http.ResponseWriter, r *http.Reque
 	if strings.TrimSpace(req.ThreadID) == "" {
 		http.Error(w, "threadId is required", http.StatusBadRequest)
 		return
+	}
+	if req.OldestMessageID == "" {
+		if msgID, ts, fromMe, ok := getOldestMessageAnchor(s.db, acct, req.ThreadID); ok {
+			req.OldestMessageID = msgID
+			req.OldestMessageTimestamp = ts
+			req.FromMe = fromMe
+		} else {
+			writeClientError(w, ErrNotFound)
+			return
+		}
+	}
+	if req.Count <= 0 {
+		req.Count = 50
 	}
 	client := s.requireClient(w)
 	if client == nil {
@@ -106,6 +130,9 @@ func (s *runtimeState) handleGetMessages(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		writeClientError(w, err)
 		return
+	}
+	if t, exists, terr := getThread(s.db, acct, threadID); terr == nil && exists && t.AvatarURL == "" {
+		s.scheduleAvatarHydration(acct, []string{threadID}, false)
 	}
 	httpapi.WriteJSON(w, MessagesResponse{
 		Messages: msgs,
@@ -436,19 +463,21 @@ func (s *runtimeState) handleMuteThread(w http.ResponseWriter, r *http.Request) 
 		writeClientError(w, err)
 		return
 	}
-	t, _, err := getThread(s.db, acct, threadID)
+	t, ok, err := getThread(s.db, acct, threadID)
 	if err != nil {
 		writeClientError(w, err)
 		return
 	}
-	t.ID = threadID
-	t.IsMuted = req.Muted
-	if req.Muted && req.DurationSeconds > 0 {
-		t.MuteUntil = time.Now().Unix() + req.DurationSeconds
-	} else {
-		t.MuteUntil = 0
+	if ok {
+		t.ID = threadID
+		t.IsMuted = req.Muted
+		if req.Muted && req.DurationSeconds > 0 {
+			t.MuteUntil = time.Now().Unix() + req.DurationSeconds
+		} else {
+			t.MuteUntil = 0
+		}
+		_ = upsertThread(s.db, acct, t)
 	}
-	_ = upsertThread(s.db, acct, t)
 	s.revision.Add(1)
 	httpapi.WriteJSON(w, OKResponse{OK: true, Revision: s.revision.Load()})
 }
@@ -578,6 +607,7 @@ func (s *runtimeState) handleLabelThread(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *runtimeState) handleGetMembers(w http.ResponseWriter, r *http.Request) {
+	acct := httpapi.AccountID(r.Context())
 	threadID := r.PathValue("id")
 	client := s.requireClient(w)
 	if client == nil {
@@ -588,10 +618,114 @@ func (s *runtimeState) handleGetMembers(w http.ResponseWriter, r *http.Request) 
 		writeClientError(w, err)
 		return
 	}
+	s.mu.RLock()
+	selfJID := s.jid
+	selfLID := s.lid
+	selfDisplay := s.displayName
+	selfPush := s.pushName
+	s.mu.RUnlock()
+
+	missingAvatars := make([]string, 0, len(members))
+	for i := range members {
+		m := &members[i]
+		if m.Phone == "" {
+			m.Phone = phoneFromJID(m.ID)
+		}
+		if (selfJID != "" && m.ID == selfJID) || (acct != "" && m.ID == acct) || (selfLID != "" && m.LID == selfLID) {
+			m.IsSelf = true
+		}
+		if s.db != nil {
+			for _, candidate := range []string{m.ID, m.LID} {
+				if candidate == "" {
+					continue
+				}
+				if c, ok := getContact(s.db, acct, candidate); ok {
+					if m.PushName == "" && c.PushName != "" {
+						m.PushName = c.PushName
+					}
+					if m.BusinessName == "" && c.BusinessName != "" {
+						m.BusinessName = c.BusinessName
+					}
+					if isFallbackMemberName(m.DisplayName, m.ID, m.LID, m.Phone) {
+						if c.FullName != "" {
+							m.DisplayName = c.FullName
+						} else if c.FirstName != "" {
+							m.DisplayName = c.FirstName
+						} else if c.BusinessName != "" {
+							m.DisplayName = c.BusinessName
+						} else if c.PushName != "" {
+							m.DisplayName = c.PushName
+						}
+					}
+				}
+			}
+			if m.IsSelf {
+				if m.PushName == "" && selfPush != "" {
+					m.PushName = selfPush
+				}
+				if isFallbackMemberName(m.DisplayName, m.ID, m.LID, m.Phone) {
+					if selfDisplay != "" {
+						m.DisplayName = selfDisplay
+					} else if selfPush != "" {
+						m.DisplayName = selfPush
+					}
+				}
+			}
+			if isFallbackMemberName(m.DisplayName, m.ID, m.LID, m.Phone) {
+				if name := getLatestSenderName(s.db, acct, threadID, m.ID, m.LID); name != "" {
+					m.DisplayName = name
+				}
+			}
+			if m.DisplayName == "" {
+				if m.BusinessName != "" {
+					m.DisplayName = m.BusinessName
+				} else if m.PushName != "" {
+					m.DisplayName = m.PushName
+				} else if m.Phone != "" {
+					m.DisplayName = m.Phone
+				} else {
+					m.DisplayName = m.ID
+				}
+			}
+			if m.AvatarURL == "" {
+				if cached, ok := getAvatarCache(s.db, acct, m.ID); ok && !cached.IsMissing && cached.URL != "" {
+					m.AvatarURL = cached.URL
+				} else if m.LID != "" {
+					if cached, ok := getAvatarCache(s.db, acct, m.LID); ok && !cached.IsMissing && cached.URL != "" {
+						m.AvatarURL = cached.URL
+					}
+				}
+			}
+		}
+		if m.AvatarURL == "" {
+			missingAvatars = append(missingAvatars, m.ID)
+		}
+	}
+	sort.SliceStable(members, func(i, j int) bool {
+		a, b := members[i], members[j]
+		if a.IsSelf != b.IsSelf {
+			return a.IsSelf
+		}
+		aAdmin := a.IsSuperAdmin || a.IsAdmin
+		bAdmin := b.IsSuperAdmin || b.IsAdmin
+		if aAdmin != bAdmin {
+			return aAdmin
+		}
+		return strings.ToLower(a.DisplayName) < strings.ToLower(b.DisplayName)
+	})
+	if len(missingAvatars) > 0 {
+		s.scheduleAvatarHydration(acct, missingAvatars, false)
+	}
 	httpapi.WriteJSON(w, MembersResponse{Members: members})
 }
 
+func isFallbackMemberName(name, id, lid, phone string) bool {
+	n := strings.TrimSpace(name)
+	return n == "" || n == id || (lid != "" && n == lid) || (phone != "" && n == phone)
+}
+
 func (s *runtimeState) handleGetProfile(w http.ResponseWriter, r *http.Request) {
+	acct := httpapi.AccountID(r.Context())
 	threadID := r.PathValue("id")
 	client := s.requireClient(w)
 	if client == nil {
@@ -602,7 +736,34 @@ func (s *runtimeState) handleGetProfile(w http.ResponseWriter, r *http.Request) 
 		writeClientError(w, err)
 		return
 	}
+	if profile.AvatarURL != "" {
+		_ = upsertAvatarCache(s.db, acct, threadID, profile.AvatarURL, "", false)
+		_ = updateThreadAvatarURL(s.db, acct, threadID, profile.AvatarURL)
+		s.revision.Add(1)
+	}
 	httpapi.WriteJSON(w, profile)
+}
+
+func (s *runtimeState) handleRefreshAvatars(w http.ResponseWriter, r *http.Request) {
+	acct := httpapi.AccountID(r.Context())
+	var req RefreshAvatarsRequest
+	if r.Body != nil {
+		_ = decodeJSON(w, r, &req)
+	}
+	jids := req.JIDs
+	if len(jids) == 0 {
+		if selfJID := s.ourJID(); selfJID != "" {
+			jids = append(jids, selfJID)
+		}
+		if missing, err := listThreadsMissingAvatars(s.db, acct, 50); err == nil {
+			jids = append(jids, missing...)
+		}
+	}
+	scheduled := s.scheduleAvatarHydration(acct, jids, true)
+	httpapi.WriteJSON(w, RefreshAvatarsResponse{
+		Scheduled: scheduled,
+		Revision:  s.revision.Load(),
+	})
 }
 
 func (s *runtimeState) handleSetThreadDisappearing(w http.ResponseWriter, r *http.Request) {

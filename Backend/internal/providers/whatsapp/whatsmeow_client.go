@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -189,6 +190,16 @@ func (w *whatsmeowClient) IsLoggedIn() bool {
 }
 
 func (w *whatsmeowClient) StartQRLogin(ctx context.Context) (QRLoginState, error) {
+	// Repeated starts must not cancel a live QR channel. WhatsApp rotates its
+	// codes on that channel, including while the first code is still pending.
+	w.mu.Lock()
+	if w.qrCancel != nil && w.qrState.Status == "awaiting_qr" {
+		st := w.qrState
+		w.mu.Unlock()
+		log.Printf("whatsapp QR: reusing active session, expires_at=%d", st.ExpiresAt)
+		return st, nil
+	}
+	w.mu.Unlock()
 	w.CancelAuth()
 	cli := w.currentClient()
 	if cli == nil {
@@ -228,6 +239,7 @@ func (w *whatsmeowClient) StartQRLogin(ctx context.Context) (QRLoginState, error
 			st := QRLoginState{}
 			switch evt.Event {
 			case "code":
+				log.Printf("whatsapp QR: code event, generation=%d timeout=%s", myGen, evt.Timeout)
 				st = QRLoginState{
 					Status:    "awaiting_qr",
 					QRCode:    evt.Code,
@@ -236,6 +248,7 @@ func (w *whatsmeowClient) StartQRLogin(ctx context.Context) (QRLoginState, error
 			case "success":
 				st = QRLoginState{Status: "connected"}
 			case "timeout":
+				log.Printf("whatsapp QR: session timeout, generation=%d", myGen)
 				st = QRLoginState{Status: "timeout", Error: "QR code expired"}
 			default:
 				if evt.Error != nil {
@@ -1429,10 +1442,39 @@ func (w *whatsmeowClient) GetProfile(ctx context.Context, threadID string) (Prof
 			}
 		}
 	}
-	if pic, err := cli.GetProfilePictureInfo(ctx, jid, nil); err == nil && pic != nil {
+	if pic, err := cli.GetProfilePictureInfo(ctx, jid, &whatsmeow.GetProfilePictureParams{Preview: false, IsCommunity: p.IsGroup && p.Topic != ""}); err == nil && pic != nil {
+		p.AvatarURL = pic.URL
+	} else if pic, err := cli.GetProfilePictureInfo(ctx, jid, &whatsmeow.GetProfilePictureParams{Preview: true}); err == nil && pic != nil {
 		p.AvatarURL = pic.URL
 	}
 	return p, nil
+}
+
+func (w *whatsmeowClient) GetProfilePicture(ctx context.Context, jidStr string, preview bool, isCommunity bool, existingID string) (string, string, bool, error) {
+	cli := w.loggedInClient()
+	if cli == nil {
+		return "", "", false, ErrNotAuthenticated
+	}
+	jid, err := parseTargetJID(jidStr)
+	if err != nil {
+		return "", "", false, err
+	}
+	params := &whatsmeow.GetProfilePictureParams{
+		Preview:     preview,
+		IsCommunity: isCommunity,
+		ExistingID:  existingID,
+	}
+	pic, err := cli.GetProfilePictureInfo(ctx, jid, params)
+	if err != nil {
+		if errors.Is(err, whatsmeow.ErrProfilePictureNotSet) || errors.Is(err, whatsmeow.ErrProfilePictureUnauthorized) {
+			return "", "", true, nil
+		}
+		return "", "", false, err
+	}
+	if pic == nil {
+		return "", existingID, false, nil
+	}
+	return pic.URL, pic.ID, false, nil
 }
 
 func (w *whatsmeowClient) GetMembers(ctx context.Context, threadID string) ([]Member, error) {
@@ -1451,18 +1493,83 @@ func (w *whatsmeowClient) GetMembers(ctx context.Context, threadID string) ([]Me
 	if err != nil {
 		return nil, err
 	}
+	acct := ""
+	selfJID := ""
+	selfLID := ""
+	if cli.Store != nil {
+		if cli.Store.ID != nil {
+			selfJID = cli.Store.ID.ToNonAD().String()
+			acct = selfJID
+		}
+		if !cli.Store.LID.IsEmpty() {
+			selfLID = cli.Store.LID.ToNonAD().String()
+		}
+	}
 	out := make([]Member, 0, len(gi.Participants))
 	for _, p := range gi.Participants {
+		primaryJID := p.JID.ToNonAD()
+		pnJID := p.PhoneNumber.ToNonAD()
+		lidJID := p.LID.ToNonAD()
+		if pnJID.IsEmpty() && primaryJID.Server == types.DefaultUserServer {
+			pnJID = primaryJID
+		}
+		if lidJID.IsEmpty() && primaryJID.Server == types.HiddenUserServer {
+			lidJID = primaryJID
+		}
+		if w.db != nil && acct != "" && !lidJID.IsEmpty() && !pnJID.IsEmpty() {
+			_ = upsertLIDMapping(w.db, acct, lidJID.String(), pnJID.String())
+		}
+		idStr := primaryJID.String()
+		if !pnJID.IsEmpty() {
+			idStr = pnJID.String()
+		}
 		m := Member{
-			ID:           p.JID.ToNonAD().String(),
-			LID:          p.LID.ToNonAD().String(),
-			Phone:        phoneFromJID(p.PhoneNumber.ToNonAD().String()),
-			DisplayName:  p.DisplayName,
+			ID:           idStr,
+			LID:          lidJID.String(),
+			Phone:        phoneFromJID(pnJID.String()),
+			DisplayName:  strings.TrimSpace(p.DisplayName),
 			IsAdmin:      p.IsAdmin,
 			IsSuperAdmin: p.IsSuperAdmin,
+			IsSelf: (selfJID != "" && (idStr == selfJID || pnJID.String() == selfJID)) ||
+				(selfLID != "" && lidJID.String() == selfLID),
+		}
+		if cli.Store != nil && cli.Store.Contacts != nil {
+			seen := make(map[string]bool, 3)
+			for _, candidate := range []types.JID{primaryJID, pnJID, lidJID} {
+				cs := candidate.String()
+				if candidate.IsEmpty() || seen[cs] {
+					continue
+				}
+				seen[cs] = true
+				c, cerr := cli.Store.Contacts.GetContact(ctx, candidate)
+				if cerr != nil || !c.Found {
+					continue
+				}
+				if m.PushName == "" && strings.TrimSpace(c.PushName) != "" {
+					m.PushName = strings.TrimSpace(c.PushName)
+				}
+				if m.BusinessName == "" && strings.TrimSpace(c.BusinessName) != "" {
+					m.BusinessName = strings.TrimSpace(c.BusinessName)
+				}
+				if m.DisplayName == "" {
+					if fn := strings.TrimSpace(c.FullName); fn != "" {
+						m.DisplayName = fn
+					} else if first := strings.TrimSpace(c.FirstName); first != "" {
+						m.DisplayName = first
+					}
+				}
+			}
 		}
 		if m.DisplayName == "" {
-			m.DisplayName = m.ID
+			if m.BusinessName != "" {
+				m.DisplayName = m.BusinessName
+			} else if m.PushName != "" {
+				m.DisplayName = m.PushName
+			} else if m.Phone != "" {
+				m.DisplayName = m.Phone
+			} else {
+				m.DisplayName = m.ID
+			}
 		}
 		out = append(out, m)
 	}

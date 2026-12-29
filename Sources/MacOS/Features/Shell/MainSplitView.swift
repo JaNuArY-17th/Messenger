@@ -8,6 +8,8 @@ struct MainSplitView: View {
     @Bindable var store: WorkspaceStore
     @Binding var appearanceColorScheme: String
     @Binding var liquidGlassEnabled: Bool
+    @AppStorage("messenger.navigationPosition") private var navigationPosition = NavigationPosition.left.rawValue
+    @AppStorage("messenger.navigationTabStyle") private var navigationTabStyle = NavigationTabStyle.iconAndName.rawValue
     @AppStorage("messenger.navigationRailExpanded") private var isNavRailExpanded = true
     @State private var sidebarWidth: CGFloat = 300
     @State private var sidebarDragStartWidth: CGFloat?
@@ -101,7 +103,7 @@ struct MainSplitView: View {
                             showsChevron: !isUnified,
                             trailingButtonCount: hasCollapseButton ? 3 : 2
                         )
-                        let targetRailWidth: CGFloat = isNavRailExpanded ? 190 : 50
+                        let targetRailWidth: CGFloat = navigationPosition == NavigationPosition.header.rawValue ? 0 : (isNavRailExpanded ? 190 : 50)
                         let targetInfoWidth: CGFloat = showInfo ? 296 : 0
                         let maxSidebarWidth = SidebarLayoutMetrics.maximumWidth(
                             availableWidth: splitGeo.size.width,
@@ -116,6 +118,7 @@ struct MainSplitView: View {
                         let stabilizedMaxBubbleWidth = max(220, min(((targetChatWidth - 32) * 0.52 / 4).rounded() * 4, 560))
 
                         HStack(spacing: 0) {
+                            if navigationPosition != NavigationPosition.header.rawValue {
                             NavigationRailView(
                                 store: store,
                                 isExpanded: $isNavRailExpanded,
@@ -129,19 +132,13 @@ struct MainSplitView: View {
                                 },
                                 onAddProvider: { openConnectModal() }
                             )
+                            }
 
                             Color.clear
                                 .frame(width: isChatListCollapsed ? 0 : 12, height: 1)
 
                             ZStack {
                                 VStack(spacing: 0) {
-                                if store.isE2EEPinChallengeActive {
-                                    HStack {
-                                        Button(store.l10n.inbox.restoreEncryptedHistory) { store.openRestoreMessagesSheet() }
-                                        Spacer()
-                                        Button { store.dismissE2EEPinChallenge() } label: { Image(systemName: "xmark") }
-                                    }.font(.caption).padding(10)
-                                }
                                 if store.route == .unified {
                                     UnifiedInboxView(store: store, onCollapseChatList: {
                                         animatePanelChange { isChatListCollapsed = true }
@@ -357,6 +354,21 @@ struct MainSplitView: View {
             }
         }
         .overlay(alignment: .top) {
+            if store.hasConnectedAccount && navigationPosition == NavigationPosition.header.rawValue {
+                NavigationRailView(
+                    store: store,
+                    isExpanded: $isNavRailExpanded,
+                    onToggleExpand: {},
+                    onOpenSettings: { isSettingsPresented = true },
+                    onAddProvider: { openConnectModal() },
+                    headerMode: true,
+                    showsTabNames: navigationTabStyle != NavigationTabStyle.iconOnly.rawValue
+                )
+                .frame(height: Self.headerHeight)
+                .padding(.leading, 76)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .ignoresSafeArea(.container, edges: .top)
+            } else {
             HStack(spacing: 6) {
                 if let provider = !store.hasConnectedAccount ? loginProvider : nil {
                     ConnectProviderHeader(provider: provider, movingForward: loginMovingForward)
@@ -373,6 +385,7 @@ struct MainSplitView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .ignoresSafeArea(.container, edges: .top)
             .allowsHitTesting(false)
+            }
         }
         .overlay {
             if showConnectModal {
@@ -565,6 +578,7 @@ struct MainSplitView: View {
         }
         .environment(actionMenu)
         .environment(reactionPicker)
+        .environment(\.avatarFallbackColor, store.activeProviderID.inboxThemeColor)
     }
 
     private var activeErrorToastMessage: String? {

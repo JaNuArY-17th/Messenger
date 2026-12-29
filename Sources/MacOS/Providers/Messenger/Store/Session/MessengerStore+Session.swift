@@ -92,7 +92,6 @@ extension MessengerStore {
         BackendProcess.shared.setActiveAccountID(accountID)
         outgoingTyping.reset()
         encryptedHistoryStatus = nil
-        isE2EEPinChallengeDismissed = UserDefaults.standard.bool(forKey: "historyDeferred." + accountID)
         restoreErrorMessage = nil
         messengerProfile = MessagingProfile(name: name, avatarURL: avatarURL?.isEmpty == false ? avatarURL : nil, username: username)
         nativeBackendSocketPath = socketPath
@@ -418,7 +417,6 @@ extension MessengerStore {
         historyStatusLoadTask = nil
         historyStatusTask?.cancel()
         historyStatusTask = nil
-        isE2EEPinChallengeDismissed = false
         encryptedHistoryStatus = nil
         restoreErrorMessage = nil
         showRestoreSheet = false

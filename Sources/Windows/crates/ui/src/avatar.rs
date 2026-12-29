@@ -106,7 +106,7 @@ impl RenderOnce for Avatar {
         let avatar = div().relative().flex_none().size(self.size);
         let faces = people.into_iter().enumerate().map(|(ix, (name, url))| {
             let cuts = cuts(&places, ix, mark, scale);
-            face(name, url.zip(self.fetcher.as_ref()), places[ix], cuts, window, cx)
+            face(name, url.zip(self.fetcher.as_ref()), self.provider, places[ix], cuts, window, cx)
         });
         let faces: Vec<_> = faces.collect();
         avatar.children(faces).children(mark.map(|(provider, place)| {
@@ -141,6 +141,7 @@ fn at(place: Place, scale: f32) -> Div {
 fn face(
     name: SharedString,
     photo: Option<(SharedString, &MediaFetcher)>,
+    provider: Option<ProviderId>,
     place: Place,
     cuts: Vec<Cut>,
     window: &mut Window,
@@ -163,7 +164,10 @@ fn face(
     let disc = canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {
-            let key = |px| RasterKey::Disc(tone, px, cuts.clone());
+            let key = |px| match provider {
+                Some(provider) => RasterKey::ProviderDisc(provider, px, cuts.clone()),
+                None => RasterKey::Disc(tone, px, cuts.clone()),
+            };
             paint_round(bounds, key, window, cx);
         },
     );

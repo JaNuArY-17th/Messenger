@@ -69,7 +69,8 @@ pub(crate) fn send(s: &mut Session, cx: &mut Context<Session>) {
         return;
     }
     stop_typing(s, cx);
-    let (body, mentions) = take_draft(s, cx);
+    let (raw_body, mentions) = take_draft(s, cx);
+    let body = trim_trailing_empty_lines(&raw_body);
     let reply_to = s.replying_to.take().map(|message| message.id);
     s.send_error = None;
     send_text(s, id, body, mentions, reply_to, cx);
@@ -123,7 +124,7 @@ fn follow_new_thread(s: &mut Session, local: &str, real: Option<ThreadId>, cx: &
 }
 
 fn edit(s: &mut Session, id: ThreadId, message: Message, cx: &mut Context<Session>) {
-    let (body, _) = (s.draft.clone(), ());
+    let body = trim_trailing_empty_lines(&s.draft);
     remote::cancel_compose_context(s, cx);
     s.send_error = None;
     if body == message.text {

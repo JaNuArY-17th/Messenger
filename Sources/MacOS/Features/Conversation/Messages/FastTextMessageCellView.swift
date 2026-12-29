@@ -45,7 +45,8 @@ final class FastTextMessageCellView: NSTableCellView {
     }
 
     static func canRender(_ message: Message) -> Bool {
-        !message.text.isEmpty
+        !message.isEffectivelyUnsent
+            && !message.text.isEmpty
             && message.attachments.isEmpty
             && message.poll == nil
             && message.replyTo == nil
@@ -211,7 +212,7 @@ final class FastTextMessageCellView: NSTableCellView {
         if showAvatar {
             let url = message.senderAvatarURL ?? (config.isGroup ? nil : config.headerAvatarURL)
             let fallbackTitle = message.senderName.isEmpty ? config.headerTitle : message.senderName
-            loadAvatarIfNeeded(urlString: url, fallbackTitle: fallbackTitle)
+            loadAvatarIfNeeded(urlString: url, fallbackTitle: fallbackTitle, fallbackColor: NSColor(config.accentColor))
         } else {
             lastAvatarURL = nil
             lastAvatarOwner = nil
@@ -355,11 +356,11 @@ final class FastTextMessageCellView: NSTableCellView {
         needsLayout = true
     }
 
-    private func loadAvatarIfNeeded(urlString: String?, fallbackTitle: String) {
+    private func loadAvatarIfNeeded(urlString: String?, fallbackTitle: String, fallbackColor: NSColor) {
         guard let urlString, !urlString.isEmpty else {
             lastAvatarURL = nil
             lastAvatarOwner = fallbackTitle
-            avatarView.image = Self.initialsAvatarImage(for: fallbackTitle, size: 26)
+            avatarView.image = Self.initialsAvatarImage(for: fallbackTitle, size: 26, backgroundColor: fallbackColor)
             return
         }
         if let cached = NativeMediaCache.shared.cachedImage(for: urlString, maxPixelSize: 52) {
@@ -377,7 +378,7 @@ final class FastTextMessageCellView: NSTableCellView {
         lastAvatarURL = urlString
         lastAvatarOwner = fallbackTitle
         if !sameOwnerWithImage {
-            avatarView.image = Self.initialsAvatarImage(for: fallbackTitle, size: 26)
+            avatarView.image = Self.initialsAvatarImage(for: fallbackTitle, size: 26, backgroundColor: fallbackColor)
         }
         avatarTask?.cancel()
         avatarTask = Task { @MainActor [weak self] in
@@ -389,20 +390,15 @@ final class FastTextMessageCellView: NSTableCellView {
         }
     }
 
-    private static func initialsAvatarImage(for title: String, size: CGFloat) -> NSImage {
+    private static func initialsAvatarImage(for title: String, size: CGFloat, backgroundColor: NSColor) -> NSImage {
         let words = title.split(whereSeparator: { $0.isWhitespace })
         let initials: String = if words.count >= 2 {
             String(words[0].prefix(1) + words[1].prefix(1)).uppercased()
         } else {
             String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2)).uppercased()
         }
-        let palette: [NSColor] = [
-            .systemBlue, .systemIndigo, .systemPurple, .systemTeal, .systemPink, .systemOrange
-        ]
-        let hash = title.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
-        let bg = palette[abs(hash) % palette.count]
         return NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
-            bg.setFill()
+            backgroundColor.setFill()
             NSBezierPath(ovalIn: rect).fill()
             let text = initials.isEmpty ? "?" : initials
             let attrs: [NSAttributedString.Key: Any] = [

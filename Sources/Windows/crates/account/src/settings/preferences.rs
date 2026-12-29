@@ -7,7 +7,7 @@ use gpui_kit::component::{Sizable as _, h_flex};
 use gpui_kit::*;
 use messenger_core::feedback::{FeedbackDraft, FeedbackKind};
 use messenger_core::l10n::{AppLanguage, Key, language, tr};
-use messenger_store::{ACCENTS, Appearance, BUBBLE_DENSITIES, LanguagePref, Settings};
+use messenger_store::{ACCENTS, Appearance, BUBBLE_DENSITIES, LanguagePref, NavigationPosition, NavigationTabStyle, Settings};
 use messenger_ui::{AccentTheme, palette};
 
 use super::SettingsView;
@@ -191,6 +191,20 @@ impl SettingsView {
         let rail_label = text("Mở rộng thanh điều hướng", "Expanded navigation rail");
         let translucent = switch("translucent", translucent_label, settings.translucent, |s, on| s.translucent = on);
         let rail = switch("nav-rail", rail_label, settings.nav_rail_expanded, |s, on| s.nav_rail_expanded = on);
+        let position = segments(
+            "navigation-position",
+            &[(NavigationPosition::Left, text("Bên trái", "Left")), (NavigationPosition::Header, text("Trên header", "Header"))],
+            settings.navigation_position,
+            |value, cx| Settings::update(cx, |s| s.navigation_position = value),
+            cx,
+        );
+        let tab_style = segments(
+            "navigation-tab-style",
+            &[(NavigationTabStyle::IconAndName, text("Icon và tên", "Icon and name")), (NavigationTabStyle::IconOnly, text("Chỉ icon", "Icon only"))],
+            settings.navigation_tab_style,
+            |value, cx| Settings::update(cx, |s| s.navigation_tab_style = value),
+            cx,
+        );
         let scheme = segments(
             "appearance",
             &[
@@ -250,16 +264,18 @@ impl SettingsView {
             row(radius_label, Some(radius_value.into()), sized_slider(&self.roundness, radius_label), cx),
         ]);
 
+        let mut appearance_rows = vec![
+            row(text("Chế độ màu", "Color scheme"), None, scheme, cx),
+            row(translucent_label, Some(translucent_hint.into()), translucent, cx),
+            row(text("Vị trí điều hướng", "Navigation position"), None, position, cx),
+        ];
+        if settings.navigation_position == NavigationPosition::Header {
+            appearance_rows.push(row(text("Tab điều hướng", "Navigation tabs"), None, tab_style, cx));
+        } else {
+            appearance_rows.push(row(rail_label, None, rail, cx));
+        }
         vec![
-            card(
-                tr(Key::AppearanceTitle),
-                vec![
-                    row(text("Chế độ màu", "Color scheme"), None, scheme, cx),
-                    row(translucent_label, Some(translucent_hint.into()), translucent, cx),
-                    row(rail_label, None, rail, cx),
-                ],
-                cx,
-            ),
+            card(tr(Key::AppearanceTitle), appearance_rows, cx),
             card(text("Giao diện đoạn chat", "Chat appearance"), chat_rows, cx),
             self.font_card(cx),
             card(

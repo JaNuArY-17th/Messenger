@@ -10,7 +10,6 @@ extension WorkspaceStore {
         get { session.profile }
         set { session.profile = newValue }
     }
-    var isE2EEPinChallengeActive: Bool { session.isE2EEPinChallengeActive }
     var showRestoreSheet: Bool {
         get { session.showRestoreSheet }
         set { session.showRestoreSheet = newValue }
@@ -19,7 +18,6 @@ extension WorkspaceStore {
         get { session.latestRevision }
         set { session.latestRevision = newValue }
     }
-    func dismissE2EEPinChallenge() { session.dismissE2EEPinChallenge() }
     func forceSync() { session.forceSync() }
     func openRestoreMessagesSheet() { session.openRestoreMessagesSheet() }
     func promptReauthentication() { session.promptReauthentication() }

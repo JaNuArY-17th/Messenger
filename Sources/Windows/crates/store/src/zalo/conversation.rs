@@ -198,7 +198,8 @@ pub(crate) fn send(s: &mut Session, cx: &mut Context<Session>) {
         s.send_error = Some(uncertain_text());
         return;
     }
-    let (body, mentions) = take_draft(s, cx);
+    let (raw_body, mentions) = take_draft(s, cx);
+    let body = trim_trailing_empty_lines(&raw_body);
     let message = ZaloSend {
         request_id: uuid::Uuid::new_v4().to_string(),
         body,

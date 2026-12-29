@@ -62,14 +62,8 @@ struct WhatsAppConnectView: View {
                 VStack(spacing: 18) {
                     ProviderMark(provider: .whatsapp, size: 78)
 
-                    VStack(spacing: 6) {
-                        Text(wa.linkTitle)
-                            .font(.googleSans(size: 23, weight: .bold))
-                        Text(wa.linkSubtitle)
-                            .font(.googleSans(size: 13))
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
+                    Text(wa.linkTitle)
+                        .font(.googleSans(size: 23, weight: .bold))
 
                     modePicker
 
@@ -418,7 +412,7 @@ struct WhatsAppConnectView: View {
                 } else {
                     emptyPolls = 0
                 }
-                let stalled = store.authStep == "awaiting_qr" && emptyPolls >= 5
+                let stalled = store.authStep == "awaiting_qr" && emptyPolls >= 15
                 if stalled || store.authError != nil || !["awaiting_qr", "connected"].contains(store.authStep) {
                     failures += 1
                     if failures >= 5 {
@@ -428,7 +422,7 @@ struct WhatsAppConnectView: View {
                         if store.authError == nil { store.authError = wa.qrLoadFailed }
                         return
                     }
-                    needsStart = stalled || store.authStep != "awaiting_qr" || store.authError != nil && store.qrCode == nil
+                    needsStart = stalled || store.authStep != "awaiting_qr"
                     if needsStart { emptyPolls = 0 }
                     let delay = min(15, 1 << (failures - 1))
                     do { try await Task.sleep(for: .seconds(delay)) } catch { return }

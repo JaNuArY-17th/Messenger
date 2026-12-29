@@ -10,7 +10,6 @@ final class AuthService {
     var browserGrabStatusMessage: String?
     var browserGrabErrorMessage: String?
     var authTask: Task<Void, Never>?
-    var isE2EEPinChallengeDismissed: Bool = false
     var showRestoreSheet: Bool = false
     var isSubmittingRestore: Bool = false
     var restoreErrorMessage: String?

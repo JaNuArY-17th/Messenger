@@ -417,14 +417,6 @@ extension MessengerStore {
         restoreErrorMessage = nil
     }
 
-    public func dismissE2EEPinChallenge() {
-        isE2EEPinChallengeDismissed = true
-        if let account = BackendProcess.shared.activeAccountID {
-            UserDefaults.standard.set(true, forKey: "historyDeferred." + account)
-        }
-        restoreErrorMessage = nil
-    }
-
     func loadEncryptedHistoryStatus(socketPath: String, accountID: String) {
         historyStatusLoadTask?.cancel()
         historyStatusLoadTask = Task { [weak self] in

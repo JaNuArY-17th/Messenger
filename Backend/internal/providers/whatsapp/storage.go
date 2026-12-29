@@ -173,6 +173,15 @@ func initWhatsAppSchema(db *sql.DB) error {
 			updated_at INTEGER NOT NULL,
 			PRIMARY KEY (account_id, jid)
 		)`,
+		`CREATE TABLE IF NOT EXISTS whatsapp_avatar_cache (
+			account_id TEXT NOT NULL,
+			jid TEXT NOT NULL,
+			url TEXT NOT NULL DEFAULT '',
+			picture_id TEXT NOT NULL DEFAULT '',
+			fetched_at INTEGER NOT NULL,
+			is_missing INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (account_id, jid)
+		)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {
@@ -247,6 +256,7 @@ func wipeAccountData(db *sql.DB, accountID, ourJID string) error {
 		"whatsapp_lid_map",
 		"whatsapp_presence",
 		"whatsapp_blocklist",
+		"whatsapp_avatar_cache",
 	}
 	if accountID != "" {
 		for _, tbl := range tables {
@@ -1251,4 +1261,228 @@ func phoneFromJID(jid string) string {
 		return user
 	}
 	return "+" + user
+}
+
+type avatarCacheEntry struct {
+	URL       string
+	PictureID string
+	FetchedAt int64
+	IsMissing bool
+}
+
+func getAvatarCache(db *sql.DB, accountID, jid string) (avatarCacheEntry, bool) {
+	if db == nil || accountID == "" || jid == "" {
+		return avatarCacheEntry{}, false
+	}
+	var e avatarCacheEntry
+	var missing int
+	err := db.QueryRow(`SELECT url, picture_id, fetched_at, is_missing FROM whatsapp_avatar_cache WHERE account_id = ? AND jid = ?`, accountID, jid).
+		Scan(&e.URL, &e.PictureID, &e.FetchedAt, &missing)
+	if err != nil {
+		return avatarCacheEntry{}, false
+	}
+	e.IsMissing = missing != 0
+	return e, true
+}
+
+func upsertAvatarCache(db *sql.DB, accountID, jid, url, pictureID string, isMissing bool) error {
+	if db == nil || accountID == "" || jid == "" {
+		return nil
+	}
+	_, err := db.Exec(`INSERT INTO whatsapp_avatar_cache(account_id, jid, url, picture_id, fetched_at, is_missing)
+		VALUES(?, ?, ?, ?, ?, ?)
+		ON CONFLICT(account_id, jid) DO UPDATE SET
+			url=excluded.url,
+			picture_id=excluded.picture_id,
+			fetched_at=excluded.fetched_at,
+			is_missing=excluded.is_missing`,
+		accountID, jid, url, pictureID, time.Now().Unix(), boolToInt(isMissing))
+	return err
+}
+
+func updateThreadAvatarURL(db *sql.DB, accountID, threadID, avatarURL string) error {
+	if db == nil || accountID == "" || threadID == "" {
+		return nil
+	}
+	t, exists, err := getThread(db, accountID, threadID)
+	if err != nil || !exists {
+		return err
+	}
+	if t.AvatarURL == avatarURL {
+		return nil
+	}
+	t.AvatarURL = avatarURL
+	payloadJSON, _ := json.Marshal(t)
+	_, err = db.Exec(`UPDATE whatsapp_threads SET avatar_url = ?, payload_json = ? WHERE account_id = ? AND thread_id = ?`,
+		avatarURL, string(payloadJSON), accountID, threadID)
+	return err
+}
+
+func listThreadsMissingAvatars(db *sql.DB, accountID string, limit int) ([]string, error) {
+	if db == nil || accountID == "" {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	rows, err := db.Query(`SELECT thread_id FROM whatsapp_threads
+		WHERE account_id = ? AND avatar_url = ''
+		ORDER BY is_pinned DESC, last_message_timestamp DESC LIMIT ?`, accountID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0, limit)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+type contactRecord struct {
+	JID          string
+	LID          string
+	Phone        string
+	FullName     string
+	FirstName    string
+	PushName     string
+	BusinessName string
+}
+
+func getContact(db *sql.DB, accountID, jid string) (contactRecord, bool) {
+	if db == nil || accountID == "" || jid == "" {
+		return contactRecord{}, false
+	}
+	var c contactRecord
+	err := db.QueryRow(`SELECT jid, lid, phone, full_name, first_name, push_name, business_name
+		FROM whatsapp_contacts WHERE account_id = ? AND jid = ?`, accountID, jid).
+		Scan(&c.JID, &c.LID, &c.Phone, &c.FullName, &c.FirstName, &c.PushName, &c.BusinessName)
+	if err != nil {
+		return contactRecord{}, false
+	}
+	return c, true
+}
+
+func getLatestSenderName(db *sql.DB, accountID, threadID, senderID, senderLID string) string {
+	if db == nil || accountID == "" || threadID == "" {
+		return ""
+	}
+	var name string
+	if senderID != "" && senderLID != "" {
+		err := db.QueryRow(`SELECT sender_name FROM whatsapp_messages
+			WHERE account_id = ? AND thread_id = ? AND sender_name != '' AND (sender_id = ? OR sender_lid = ?)
+			ORDER BY timestamp DESC LIMIT 1`, accountID, threadID, senderID, senderLID).Scan(&name)
+		if err == nil && strings.TrimSpace(name) != "" {
+			return strings.TrimSpace(name)
+		}
+		return ""
+	}
+	target := senderID
+	col := "sender_id"
+	if target == "" {
+		target = senderLID
+		col = "sender_lid"
+	}
+	if target == "" {
+		return ""
+	}
+	err := db.QueryRow(`SELECT sender_name FROM whatsapp_messages
+		WHERE account_id = ? AND thread_id = ? AND sender_name != '' AND `+col+` = ?
+		ORDER BY timestamp DESC LIMIT 1`, accountID, threadID, target).Scan(&name)
+	if err == nil && strings.TrimSpace(name) != "" {
+		return strings.TrimSpace(name)
+	}
+	return ""
+}
+
+func getOldestMessageAnchor(db *sql.DB, accountID, threadID string) (msgID string, ts int64, fromMe bool, ok bool) {
+	if db == nil || accountID == "" || threadID == "" {
+		return "", 0, false, false
+	}
+	var out int
+	err := db.QueryRow(`SELECT msg_id, timestamp, is_outgoing FROM whatsapp_messages
+		WHERE account_id = ? AND thread_id = ?
+		ORDER BY timestamp ASC, msg_id ASC LIMIT 1`, accountID, threadID).
+		Scan(&msgID, &ts, &out)
+	if err == nil && msgID != "" {
+		return msgID, ts, out != 0, true
+	}
+	if t, exists, terr := getThread(db, accountID, threadID); terr == nil && exists && t.LastMessageID != "" {
+		return t.LastMessageID, t.LastMessageTimestamp, t.LastMessageFromMe, true
+	}
+	return "", 0, false, false
+}
+
+func messagePreview(m Message) string {
+	if text := strings.TrimSpace(m.Text); text != "" {
+		return text
+	}
+	if capText := strings.TrimSpace(m.Caption); capText != "" {
+		return capText
+	}
+	if m.IsVoiceNote {
+		return "[Voice message]"
+	}
+	if m.IsVideoNote {
+		return "[Video note]"
+	}
+	switch strings.ToLower(m.MediaType) {
+	case "image":
+		return "[Photo]"
+	case "video":
+		return "[Video]"
+	case "audio":
+		return "[Audio]"
+	case "sticker":
+		return "[Sticker]"
+	case "document", "file":
+		if strings.TrimSpace(m.FileName) != "" {
+			return m.FileName
+		}
+		return "[File]"
+	}
+	if m.MessageType == "poll" || m.Poll != nil {
+		if m.Poll != nil && m.Poll.Question != "" {
+			return "[Poll] " + m.Poll.Question
+		}
+		return "[Poll]"
+	}
+	if m.Location != nil {
+		return "[Location]"
+	}
+	if len(m.Contacts) > 0 {
+		return "[Contact]"
+	}
+	if m.Event != nil {
+		return "[Event]"
+	}
+	if m.IsViewOnce {
+		return "[View-once]"
+	}
+	return ""
+}
+
+func isWhatsAppMuteActive(muteEnd uint64, nowUnix int64) bool {
+	if muteEnd == 0 {
+		return false
+	}
+	if muteEnd == ^uint64(0) {
+		return true
+	}
+	ts := int64(muteEnd)
+	if ts > 1_000_000_000_000 {
+		ts /= 1000
+	}
+	return ts > nowUnix
+}
+
+func normalizeWhatsAppMute(t *Thread, nowUnix int64) {
+	if t.IsMuted && t.MuteUntil > 0 && t.MuteUntil <= nowUnix {
+		t.IsMuted = false
+		t.MuteUntil = 0
+	}
 }

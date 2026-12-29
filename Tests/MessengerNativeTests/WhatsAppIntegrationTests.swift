@@ -4,6 +4,31 @@ import Testing
 @testable import MessengerNative
 
 struct WhatsAppIntegrationTests {
+    @Test @MainActor func pollingKeepsPendingQRUntilExpiryOrTerminalState() throws {
+        let store = WhatsAppStore()
+        let expiry = Int64(Date().timeIntervalSince1970) + 57
+        func status(_ step: String, _ qr: String, _ expires: Int64) throws -> WhatsAppStatus {
+            let json: [String: Any] = [
+                "authenticated": false, "connected": false, "authStep": step,
+                "qrCode": qr, "expiresAt": expires, "revision": 1
+            ]
+            return try JSONDecoder().decode(WhatsAppStatus.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+        let epoch = store.sessionEpoch
+        store.apply(status: try status("awaiting_qr", "first", expiry))
+        store.apply(status: try status("awaiting_qr", "first", expiry))
+        #expect(store.qrCode == "first")
+        #expect(store.authExpiresAt == expiry)
+        #expect(store.sessionEpoch == epoch)
+        store.apply(status: try status("awaiting_qr", "", 0))
+        #expect(store.qrCode == "first")
+        #expect(store.authExpiresAt == expiry)
+        store.apply(status: try status("awaiting_qr", "second", expiry + 20))
+        #expect(store.qrCode == "second")
+        store.apply(status: try status("timeout", "", 0))
+        #expect(store.qrCode == nil)
+    }
+
     @Test func identityAndCapabilitiesMatchContract() {
         #expect(MessagingProviderID.whatsapp.rawValue == "whatsapp")
         #expect(MessagingProviderID.whatsapp.title == "WhatsApp")
@@ -957,5 +982,83 @@ private final class MockUnixHTTPServer: @unchecked Sendable {
     func stop() {
         close(listenFD)
         unlink(socketPath)
+    }
+}
+
+struct WhatsAppAvatarAndHistoryTests {
+    @Test func statusDecodesAvatarURLIntoProfile() throws {
+        let json = """
+        {
+          "authenticated": true,
+          "connected": true,
+          "accountId": "84359020000@s.whatsapp.net",
+          "jid": "84359020000@s.whatsapp.net",
+          "phone": "+84359020000",
+          "displayName": "Long",
+          "avatarUrl": "https://pps.whatsapp.net/v/self.jpg",
+          "authStep": "connected",
+          "revision": 7
+        }
+        """
+        let status = try JSONDecoder().decode(WhatsAppStatus.self, from: Data(json.utf8))
+        #expect(status.avatarUrl == "https://pps.whatsapp.net/v/self.jpg")
+        #expect(status.profile?.avatarURL == "https://pps.whatsapp.net/v/self.jpg")
+    }
+
+    @Test @MainActor func shortConnectedThreadAllowsOnDemandHistoryRequest() throws {
+        let store = WhatsAppStore()
+        store.historyConnectionStatus = "connected"
+        store.selectedThreadID = "84817892466@s.whatsapp.net"
+        let json = """
+        {
+          "messages": [
+            {
+              "id": "m-1",
+              "threadId": "84817892466@s.whatsapp.net",
+              "senderId": "84359020000@s.whatsapp.net",
+              "isOutgoing": true,
+              "timestamp": 1771891200,
+              "text": "file.auf",
+              "messageType": "document",
+              "mediaType": "document",
+              "fileName": "file.auf"
+            }
+          ],
+          "hasMore": false,
+          "revision": 1
+        }
+        """
+        let page = try JSONDecoder().decode(WhatsAppMessagePage.self, from: Data(json.utf8))
+        store.applyMessagesPage(page, threadId: "84817892466@s.whatsapp.net", reset: true)
+        #expect(store.historyHasMoreBefore == true)
+
+        // Once an automatic ON_DEMAND request is recorded within cooldown, it stops spamming.
+        store.onDemandRequestedAt["84817892466@s.whatsapp.net"] = Date()
+        store.historyHasMoreBefore = nil
+        store.applyMessagesPage(page, threadId: "84817892466@s.whatsapp.net", reset: true)
+        #expect(store.historyHasMoreBefore == false)
+    }
+
+    @Test func memberDecodesPushBusinessSelfAndAvatar() throws {
+        let json = """
+        {
+          "id": "84931681164@s.whatsapp.net",
+          "lid": "200002@lid",
+          "phone": "+84931681164",
+          "displayName": "84931681164@s.whatsapp.net",
+          "pushName": "Tuan Anh",
+          "businessName": "Valdus Tech",
+          "isAdmin": true,
+          "isSelf": false,
+          "avatarUrl": "https://pps.whatsapp.net/v/tuan.jpg"
+        }
+        """
+        let member = try JSONDecoder().decode(WhatsAppMember.self, from: Data(json.utf8))
+        let participant = member.participant(selfIdentities: ["200002@lid"])
+        #expect(participant.name == "Valdus Tech")
+        #expect(participant.nickname == "+84931681164")
+        #expect(participant.avatarURL == "https://pps.whatsapp.net/v/tuan.jpg")
+        #expect(participant.isAdmin == true)
+        #expect(participant.isSelf == true)
     }
 }

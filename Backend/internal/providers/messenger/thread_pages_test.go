@@ -121,3 +121,35 @@ func TestThreadPagesFilterUnreadAndRejectPartialCursor(t *testing.T) {
 		t.Fatalf("partial cursor status=%d, want %d", partial.Code, http.StatusBadRequest)
 	}
 }
+
+func TestThreadPagesRespectMuteUntilExpiration(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec(`CREATE TABLE backend_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE contacts (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', avatar_url TEXT NOT NULL DEFAULT ''); CREATE TABLE thread_participants (thread_id TEXT NOT NULL, contact_id TEXT NOT NULL, nickname TEXT NOT NULL DEFAULT '', PRIMARY KEY(thread_id, contact_id)); CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, snippet TEXT, avatar_url TEXT NOT NULL DEFAULT '', updated_at INTEGER, unread INTEGER, folder TEXT, last_read_at INTEGER NOT NULL DEFAULT 0, unread_message_count INTEGER, unread_snapshot_at INTEGER NOT NULL DEFAULT 0, is_group INTEGER NOT NULL DEFAULT 0, is_e2ee INTEGER NOT NULL DEFAULT 0, custom_emoji TEXT NOT NULL DEFAULT '', custom_emoji_image_url TEXT NOT NULL DEFAULT '');
+		CREATE TABLE thread_mutes (thread_id TEXT PRIMARY KEY, muted INTEGER, mute_until_ms INTEGER NOT NULL DEFAULT 0);
+		CREATE TABLE messages (id TEXT PRIMARY KEY, thread_id TEXT, outgoing INTEGER, timestamp INTEGER);
+		INSERT INTO threads (id, title, snippet, updated_at, unread, folder, is_group, is_e2ee) VALUES ('expired', 'Expired', '', 300, 0, 'inbox', 0, 0), ('active', 'Active', '', 200, 0, 'inbox', 1, 0), ('forever', 'Forever', '', 100, 0, 'inbox', 0, 0);
+		INSERT INTO thread_mutes (thread_id, muted, mute_until_ms) VALUES ('expired', 1, 1000), ('active', 1, 9999999999999), ('forever', 1, 0);`); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	inbox.RegisterThreadPageRoute(mux, db)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/threads/page?folder=chats&limit=10", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var page inbox.ThreadPage
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Threads) != 3 {
+		t.Fatalf("expected 3 threads, got %d", len(page.Threads))
+	}
+	if page.Threads[0].Muted || !page.Threads[1].Muted || !page.Threads[2].Muted {
+		t.Fatalf("unexpected mute states: expired=%v active=%v forever=%v", page.Threads[0].Muted, page.Threads[1].Muted, page.Threads[2].Muted)
+	}
+}

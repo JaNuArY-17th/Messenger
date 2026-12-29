@@ -51,11 +51,6 @@ extension MessengerStore {
         set { authService.authTask = newValue }
         _modify { yield &authService.authTask }
     }
-    public var isE2EEPinChallengeDismissed: Bool {
-        get { authService.isE2EEPinChallengeDismissed }
-        set { authService.isE2EEPinChallengeDismissed = newValue }
-        _modify { yield &authService.isE2EEPinChallengeDismissed }
-    }
     public var showRestoreSheet: Bool {
         get { authService.showRestoreSheet }
         set { authService.showRestoreSheet = newValue }

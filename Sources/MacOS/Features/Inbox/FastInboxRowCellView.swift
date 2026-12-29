@@ -57,6 +57,7 @@ final class FastInboxRowCellView: NSTableCellView {
     private var isHovered = false
     private var avatarTasks: [Task<Void, Never>] = []
     private var loadedAvatarURLs: [String] = []
+    private var loadedFallbackColorKey: String = ""
     private var accountAvatarTask: Task<Void, Never>?
     private var loadedAccountAvatar: ZaloAccountAvatar?
     private var loadedAccountAvatarSize: CGFloat = 0
@@ -334,7 +335,8 @@ final class FastInboxRowCellView: NSTableCellView {
         }
 
         updateBackgroundAndHoverLayers(model: model, config: config)
-        configureAvatars(thread: thread, isCompact: model.isCompact, isDark: isDark)
+        let fallbackColor = NSColor(model.provider?.inboxThemeColor ?? model.selectionColor)
+        configureAvatars(thread: thread, isCompact: model.isCompact, isDark: isDark, fallbackColor: fallbackColor)
         needsLayout = true
     }
 
@@ -450,8 +452,9 @@ final class FastInboxRowCellView: NSTableCellView {
         CATransaction.commit()
     }
 
-    private func configureAvatars(thread: Conversation, isCompact: Bool, isDark: Bool) {
+    private func configureAvatars(thread: Conversation, isCompact: Bool, isDark: Bool, fallbackColor: NSColor) {
         let size: CGFloat = isCompact ? 36 : 44
+        let fallbackColorKey = InboxRowImageCache.colorHexKey(fallbackColor)
         let members = Array((thread.avatarMembers ?? []).prefix(4))
         let totalCount = max(thread.memberCount ?? 0, members.count)
         let showCountBadge = totalCount > 4
@@ -461,10 +464,11 @@ final class FastInboxRowCellView: NSTableCellView {
             ? members.prefix(showCountBadge ? 3 : 4).map(\.avatarURL) + (showCountBadge ? ["#count:\(totalCount)"] : [])
             : [(thread.avatarURL?.isEmpty == false ? thread.avatarURL : members.first?.avatarURL) ?? ""]
 
-        if requestedURLs == loadedAvatarURLs && avatarTasks.isEmpty {
+        if requestedURLs == loadedAvatarURLs && loadedFallbackColorKey == fallbackColorKey && avatarTasks.isEmpty {
             return
         }
         loadedAvatarURLs = requestedURLs
+        loadedFallbackColorKey = fallbackColorKey
         cancelAvatarTasks()
 
         if useGroup {
@@ -491,7 +495,7 @@ final class FastInboxRowCellView: NSTableCellView {
                 if let cached = NativeMediaCache.shared.cachedImage(for: url, maxPixelSize: pixelTarget) {
                     iv.image = cached
                 } else {
-                    iv.image = InboxRowImageCache.fallbackInitialsImage(title: members[idx].name, size: diameter, isDark: isDark)
+                    iv.image = InboxRowImageCache.fallbackInitialsImage(title: members[idx].name, size: diameter, isDark: isDark, backgroundColor: fallbackColor)
                     if !url.isEmpty {
                         let task = Task { @MainActor [weak self, weak iv] in
                             let loaded = await NativeMediaCache.shared.loadImage(from: url, maxPixelSize: pixelTarget)
@@ -511,7 +515,7 @@ final class FastInboxRowCellView: NSTableCellView {
             if !url.isEmpty, let cached = NativeMediaCache.shared.cachedImage(for: url, maxPixelSize: pixelTarget) {
                 primaryAvatarView.image = cached
             } else {
-                primaryAvatarView.image = InboxRowImageCache.fallbackInitialsImage(title: thread.title, size: size, isDark: isDark)
+                primaryAvatarView.image = InboxRowImageCache.fallbackInitialsImage(title: thread.title, size: size, isDark: isDark, backgroundColor: fallbackColor)
                 if !url.isEmpty {
                     let task = Task { @MainActor [weak self] in
                         let loaded = await NativeMediaCache.shared.loadImage(from: url, maxPixelSize: pixelTarget)

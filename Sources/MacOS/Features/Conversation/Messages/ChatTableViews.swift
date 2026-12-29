@@ -110,9 +110,23 @@ final class ChatClipView: NSClipView {
 
 final class ChatTableView: NSTableView {
     var onHoveredRowChanged: ((Int?, NSPoint?) -> Void)?
+    weak var hoverOverlayView: NSView?
     private var hoverTrackingArea: NSTrackingArea?
+    private var isElevatingHoverOverlay = false
 
     override var acceptsFirstResponder: Bool { false }
+
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        guard !isElevatingHoverOverlay,
+              let overlay = hoverOverlayView,
+              overlay !== subview,
+              overlay.superview === self,
+              subviews.last !== overlay else { return }
+        isElevatingHoverOverlay = true
+        defer { isElevatingHoverOverlay = false }
+        addSubview(overlay, positioned: .above, relativeTo: nil)
+    }
 
     override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool {
         true

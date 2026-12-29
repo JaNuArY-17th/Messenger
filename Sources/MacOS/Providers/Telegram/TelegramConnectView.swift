@@ -61,18 +61,10 @@ struct TelegramConnectView: View {
             ScrollView {
                 VStack(spacing: 18) {
                     ProviderMark(provider: .telegram, size: 78)
-                    VStack(spacing: 6) {
-                        Text(tr("Liên kết Telegram", "Link Telegram"))
-                            .font(.googleSans(size: 23, weight: .bold))
-                        Text(tr("Liên kết Telegram bằng mã QR hoặc số điện thoại.",
-                                "Connect Telegram with a QR code or phone number."))
-                            .font(.googleSans(size: 13))
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-
-                    credentialsSection
+                    Text(tr("Liên kết Telegram", "Link Telegram"))
+                        .font(.googleSans(size: 23, weight: .bold))
                     modePicker
+                    credentialsSection
 
                     if (qrMode || store.authStep == "awaiting_qr") && store.authStep != "awaiting_password" {
                         qrLoginSection

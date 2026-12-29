@@ -370,19 +370,30 @@ pub(crate) fn thread_action(s: &mut Session, action: ThreadAction, thread_id: St
         ThreadAction::Archive | ThreadAction::Delete | ThreadAction::Block(_) => return,
         ThreadAction::MarkRead | ThreadAction::Mute(_) | ThreadAction::Pin(_) => {}
     }
+    let target_id = thread_id.clone();
     remote::run(s, cx, async move |job, cx| {
         let result = job
             .call(cx, move |client| async move {
                 let api = api(client);
                 match action {
-                    ThreadAction::Mute(on) => api.set_muted(&thread_id, on).await,
-                    ThreadAction::Pin(on) => api.set_pinned(&thread_id, on).await,
-                    _ => api.mark_read(&thread_id).await,
+                    ThreadAction::Mute(on) => api.set_muted(&target_id, on).await,
+                    ThreadAction::Pin(on) => api.set_pinned(&target_id, on).await,
+                    _ => api.mark_read(&target_id).await,
                 }
             })
             .await;
-        if let Err(error) = result {
-            job.apply(cx, |s, _| s.thread_action_error = Some(error.to_string()))?;
+        match result {
+            Err(error) => job.apply(cx, |s, _| s.thread_action_error = Some(error.to_string()))?,
+            Ok(()) => {
+                if let ThreadAction::Mute(on) = action {
+                    job.apply(cx, |s, cx| {
+                        if let Some(thread) = s.threads.iter_mut().find(|thread| thread.id == thread_id) {
+                            thread.is_muted = on;
+                        }
+                        cx.notify();
+                    })?;
+                }
+            }
         }
         refresh_inbox(job, cx).await
     });

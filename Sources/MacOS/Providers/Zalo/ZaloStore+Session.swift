@@ -689,12 +689,12 @@ extension ZaloStore {
             sendQueuedFilesDraft()
             return
         }
-        let body = currentDraft
+        let body = currentDraft.trimmingTrailingEmptyLines()
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         let imagesToSend = pastedImagesByThread[id] ?? []
         guard imagesToSend.allSatisfy({ $0.state == .ready }), !isSendingFile, sendingPastedThreadID == nil else { return }
         guard !trimmed.isEmpty || !imagesToSend.isEmpty else { return }
-        let mentionsToSend = pendingDraftMentions
+        let mentionsToSend = Message.clampMentions(pendingDraftMentions, toUTF16Length: body.utf16.count) ?? []
         let replyID = replyingToMessage?.id
         let replyMessageSnapshot = replyingToMessage
         let current = generation

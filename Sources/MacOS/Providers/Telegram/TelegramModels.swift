@@ -30,6 +30,7 @@ struct TelegramStatus: Decodable, Sendable {
     let username: String?
     let displayName: String?
     let phone: String?
+    let avatarUrl: String?
     let isPremium: Bool?
     let hasApiCredentials: Bool
     let authStep: String
@@ -44,7 +45,12 @@ struct TelegramStatus: Decodable, Sendable {
             ?? (username.map { "@\($0)" })
             ?? phone
             ?? "Telegram"
-        return MessagingProfile(name: name, avatarURL: nil, username: username, nickname: nil)
+        return MessagingProfile(
+            name: name,
+            avatarURL: TelegramMediaLoader.normalizedURLString(avatarUrl),
+            username: username,
+            nickname: nil
+        )
     }
 }
 
@@ -111,7 +117,7 @@ struct TelegramThread: Identifiable, Codable, Hashable, Sendable {
             title: title,
             snippet: lastMessagePreview ?? "",
             timestampText: timestampMs.map { TelegramDates.inbox($0) } ?? "",
-            avatarURL: (avatarUrl?.isEmpty == false) ? avatarUrl : nil,
+            avatarURL: TelegramMediaLoader.normalizedURLString(avatarUrl),
             memberCount: memberCount,
             isUnread: unread > 0,
             isMuted: isMuted ?? false,
@@ -242,6 +248,7 @@ struct TelegramMessage: Identifiable, Codable, Hashable, Sendable {
     let threadId: String
     let senderId: String
     let senderName: String
+    let senderAvatarUrl: String?
     let isOutgoing: Bool
     let timestamp: Int64
     let text: String
@@ -260,7 +267,7 @@ struct TelegramMessage: Identifiable, Codable, Hashable, Sendable {
     let buttons: [[TelegramBotButton]]?
 
     enum CodingKeys: String, CodingKey {
-        case id, threadId, senderId, senderName, isOutgoing, timestamp, text, entities
+        case id, threadId, senderId, senderName, senderAvatarUrl, isOutgoing, timestamp, text, entities
         case replyToId, topicId, editTimestamp, isPinned, isSilent, hasSpoiler
         case viewCount, forwardFrom, media, reactions, poll, buttons
     }
@@ -271,6 +278,7 @@ struct TelegramMessage: Identifiable, Codable, Hashable, Sendable {
         threadId = try c.decode(String.self, forKey: .threadId)
         senderId = try decodeLossyStringIfPresent(c, forKey: .senderId) ?? ""
         senderName = try c.decodeIfPresent(String.self, forKey: .senderName) ?? ""
+        senderAvatarUrl = try c.decodeIfPresent(String.self, forKey: .senderAvatarUrl)
         isOutgoing = try c.decodeIfPresent(Bool.self, forKey: .isOutgoing) ?? false
         timestamp = try c.decodeIfPresent(Int64.self, forKey: .timestamp) ?? 0
         text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
@@ -301,6 +309,7 @@ struct TelegramMessage: Identifiable, Codable, Hashable, Sendable {
             id: id,
             senderName: isOutgoing ? "You" : senderName,
             senderID: senderId,
+            senderAvatarURL: TelegramMediaLoader.normalizedURLString(senderAvatarUrl),
             isOutgoing: isOutgoing,
             text: text,
             timestampText: dates.time,
@@ -387,7 +396,7 @@ struct TelegramMember: Identifiable, Codable, Hashable, Sendable {
             contactID: id,
             name: name,
             nickname: username ?? "",
-            avatarURL: avatarUrl ?? "",
+            avatarURL: TelegramMediaLoader.normalizedURLString(avatarUrl) ?? "",
             isAdmin: role == "admin" || role == "owner" || role == "creator",
             isSelf: isSelf ?? false
         )

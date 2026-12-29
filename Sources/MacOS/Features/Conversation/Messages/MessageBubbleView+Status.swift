@@ -83,10 +83,11 @@ extension MessageBubbleView {
             .overlay(alignment: message.isOutgoing ? .trailing : .leading) {
                 if showBubbleTimestamp && !chatMoving,
                    let ts = formattedHoverTimestamp, !ts.isEmpty {
+                    let clearance: CGFloat = message.reactions.isEmpty ? 0 : (ReactionBadgeStyle.trailingOffset + 4)
                     hoverTimestampBox(ts)
                         .fixedSize(horizontal: true, vertical: false)
                         .frame(height: singleLineMessageBoxHeight)
-                        .offset(x: message.isOutgoing ? 4 : -4)
+                        .offset(x: message.isOutgoing ? -clearance : clearance)
                         .allowsHitTesting(false)
                         .transition(.opacity)
                 }

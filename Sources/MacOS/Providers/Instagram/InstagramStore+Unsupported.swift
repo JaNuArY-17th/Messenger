@@ -9,7 +9,6 @@ extension InstagramStore {
         isLoadingReactionDetails = false
     }
     func deleteFailedMessage(_ message: Message) {  }
-    func dismissE2EEPinChallenge() {  }
     func hasUncertainSend(threadID: String) -> Bool { uncertainSends.contains { $0.threadID == threadID } }
     func isGiphyEnabled() async -> Bool { false }
     func isKnownDirectThread(_ id: String) -> Bool {

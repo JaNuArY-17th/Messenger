@@ -58,6 +58,17 @@ func saveInstagramPage(ctx context.Context, db *sql.DB, account, threadID string
 			return
 		}
 	}
+	if len(page.ignoredIDs) > 0 {
+		delStmt, err := tx.PrepareContext(ctx, `DELETE FROM instagram_messages WHERE account=? AND thread_id=? AND id=?`)
+		if err == nil {
+			defer delStmt.Close()
+			for _, id := range page.ignoredIDs {
+				if id != "" {
+					_, _ = delStmt.ExecContext(ctx, account, threadID, id)
+				}
+			}
+		}
+	}
 	if updateCursor {
 		hasMoreInt := 0
 		if page.hasMore {

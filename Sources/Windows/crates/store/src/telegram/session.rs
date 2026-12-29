@@ -459,15 +459,16 @@ pub(crate) fn set_search(s: &mut Session, query: String, cx: &mut Context<Sessio
 
 pub(crate) fn thread_action(s: &mut Session, action: ThreadAction, thread_id: String, cx: &mut Context<Session>) {
     s.thread_action_error = None;
+    let target_id = thread_id.clone();
     run(s, cx, async move |job, cx| {
         let result = job
             .call(cx, move |client| async move {
                 let api = api(client);
                 match action {
-                    ThreadAction::MarkRead => api.mark_read(&thread_id, None, None).await,
-                    ThreadAction::Mute(muted) => api.mute(&thread_id, muted).await,
-                    ThreadAction::Pin(pinned) => api.pin_thread(&thread_id, pinned).await,
-                    ThreadAction::Archive => api.archive(&thread_id, true).await,
+                    ThreadAction::MarkRead => api.mark_read(&target_id, None, None).await,
+                    ThreadAction::Mute(muted) => api.mute(&target_id, muted).await,
+                    ThreadAction::Pin(pinned) => api.pin_thread(&target_id, pinned).await,
+                    ThreadAction::Archive => api.archive(&target_id, true).await,
                     _ => Ok(()),
                 }
             })
@@ -476,6 +477,12 @@ pub(crate) fn thread_action(s: &mut Session, action: ThreadAction, thread_id: St
             if let Err(error) = result {
                 s.thread_action_error = Some(error.to_string());
             } else {
+                if let ThreadAction::Mute(muted) = action {
+                    if let Some(thread) = s.threads.iter_mut().find(|thread| thread.id == thread_id) {
+                        thread.is_muted = muted;
+                    }
+                    cx.notify();
+                }
                 refresh_inbox(s, cx);
             }
         })

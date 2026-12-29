@@ -22,6 +22,12 @@ const KEY: &str = "settings";
 pub enum Appearance { #[default] System, Light, Dark }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum NavigationPosition { #[default] Left, Header }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum NavigationTabStyle { #[default] IconAndName, IconOnly }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum LanguagePref { #[default] System, Vietnamese, English }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -56,6 +62,10 @@ pub struct Settings {
     pub launch_at_login: bool,
     pub nav_rail_expanded: bool,
     #[serde(deserialize_with = "lenient")]
+    pub navigation_position: NavigationPosition,
+    #[serde(deserialize_with = "lenient")]
+    pub navigation_tab_style: NavigationTabStyle,
+    #[serde(deserialize_with = "lenient")]
     pub sidebar_width: f32,
     /// Newest first, at most 24.
     #[serde(deserialize_with = "lenient")]
@@ -84,6 +94,8 @@ impl Default for Settings {
             font_id: String::new(),
             launch_at_login: false,
             nav_rail_expanded: true,
+            navigation_position: NavigationPosition::default(),
+            navigation_tab_style: NavigationTabStyle::default(),
             sidebar_width: 300.,
             recent_emoji: Vec::new(),
         }

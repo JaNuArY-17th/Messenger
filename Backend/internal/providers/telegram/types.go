@@ -9,6 +9,7 @@ type StatusResponse struct {
 	Username          string `json:"username"`
 	DisplayName       string `json:"displayName"`
 	Phone             string `json:"phone"`
+	AvatarURL         string `json:"avatarUrl,omitempty"`
 	IsPremium         bool   `json:"isPremium"`
 	HasAPICredentials bool   `json:"hasApiCredentials"`
 	AuthStep          string `json:"authStep"`
@@ -171,11 +172,12 @@ type InlineButton struct {
 
 // Message represents a Telegram message returned by message list/send/edit/comments routes.
 type Message struct {
-	ID            int64           `json:"id"`
-	ThreadID      string          `json:"threadId"`
-	SenderID      string          `json:"senderId"`
-	SenderName    string          `json:"senderName"`
-	IsOutgoing    bool            `json:"isOutgoing"`
+	ID              int64           `json:"id"`
+	ThreadID        string          `json:"threadId"`
+	SenderID        string          `json:"senderId"`
+	SenderName      string          `json:"senderName"`
+	SenderAvatarURL string          `json:"senderAvatarUrl,omitempty"`
+	IsOutgoing      bool            `json:"isOutgoing"`
 	Timestamp     int64           `json:"timestamp"`
 	Text          string          `json:"text"`
 	Entities      []MessageEntity `json:"entities,omitempty"`

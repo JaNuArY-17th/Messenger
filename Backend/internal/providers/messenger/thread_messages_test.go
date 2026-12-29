@@ -70,12 +70,19 @@ func TestThreadMessagesRouteFiltersUnsentAndFlagsEdited(t *testing.T) {
 		t.Errorf("connectionStatus = %v, want connected", body["connectionStatus"])
 	}
 	messages, ok := body["messages"].([]any)
-	if !ok || len(messages) != 2 {
-		t.Fatalf("messages = %v, want 2 entries (unsent hidden)", body["messages"])
+	if !ok || len(messages) != 3 {
+		t.Fatalf("messages = %v, want 3 entries (unsent returned as tombstone)", body["messages"])
 	}
-	// Page is ordered newest-first; m3 (unsent) must never appear.
-	first := messages[0].(map[string]any)
-	second := messages[1].(map[string]any)
+	// Page is ordered newest-first; m3 (unsent) must be marked isUnsent with empty body and no canForward.
+	unsentEntry := messages[0].(map[string]any)
+	first := messages[1].(map[string]any)
+	second := messages[2].(map[string]any)
+	if unsentEntry["id"] != "m3" || unsentEntry["isUnsent"] != true || unsentEntry["body"] != "" {
+		t.Fatalf("unsent entry = %v, want id=m3 isUnsent=true body=''", unsentEntry)
+	}
+	if _, exists := unsentEntry["canForward"]; exists {
+		t.Errorf("m3 must not carry canForward when unsent")
+	}
 	if first["id"] != "m2" || second["id"] != "m1" {
 		t.Fatalf("message order = %v, %v; want m2 then m1", first["id"], second["id"])
 	}

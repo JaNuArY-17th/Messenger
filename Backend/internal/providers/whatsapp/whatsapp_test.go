@@ -276,7 +276,14 @@ func (f *fakeClient) SetDefaultDisappearingTimer(_ context.Context, seconds int)
 }
 
 func (f *fakeClient) GetProfile(_ context.Context, threadID string) (ProfileInfo, error) {
-	return ProfileInfo{ID: threadID, DisplayName: "Alice", Phone: phoneFromJID(threadID), About: "Hey there"}, nil
+	return ProfileInfo{ID: threadID, DisplayName: "Alice", Phone: phoneFromJID(threadID), About: "Hey there", AvatarURL: "https://pps.whatsapp.net/v/profile.jpg"}, nil
+}
+
+func (f *fakeClient) GetProfilePicture(_ context.Context, jidStr string, _ bool, _ bool, _ string) (string, string, bool, error) {
+	if strings.Contains(jidStr, "noavatar") {
+		return "", "", true, nil
+	}
+	return "https://pps.whatsapp.net/v/" + jidStr + ".jpg", "pic-" + jidStr, false, nil
 }
 
 func (f *fakeClient) GetMembers(_ context.Context, _ string) ([]Member, error) {
@@ -469,6 +476,18 @@ func TestQRRotationAndExpiryClearOldCode(t *testing.T) {
 	_, data = doJSON(t, srv, "POST", "/v1/whatsapp/auth/qr/poll", "", nil)
 	if strings.Contains(string(data), "2@next-code") || state.statusSnapshot().ExpiresAt != 0 || state.statusSnapshot().AuthStep != "timeout" {
 		t.Fatalf("expired QR retained: %s", data)
+	}
+}
+
+func TestRepeatedQRStartKeepsActiveChannel(t *testing.T) {
+	cancelled := false
+	client := &whatsmeowClient{
+		qrCancel: func() { cancelled = true },
+		qrState:  QRLoginState{Status: "awaiting_qr", QRCode: "test-token", ExpiresAt: time.Now().Add(57 * time.Second).Unix()},
+	}
+	got, err := client.StartQRLogin(context.Background())
+	if err != nil || got.QRCode != "test-token" || got.ExpiresAt != client.qrState.ExpiresAt || cancelled {
+		t.Fatalf("repeated start replaced active QR session: status=%s err=%v cancelled=%v", got.Status, err, cancelled)
 	}
 }
 
@@ -1230,5 +1249,189 @@ func TestRegressionHandlersEventsAndStorageFixes(t *testing.T) {
 	_ = db.QueryRow(`SELECT full_name, push_name FROM whatsapp_contacts WHERE account_id = ? AND jid = ?`, acct, peer).Scan(&fullName, &pushName)
 	if fullName != "" || pushName != "Ali" {
 		t.Fatalf("expected contact removal to clear full_name and keep push_name, got full=%q push=%q", fullName, pushName)
+	}
+}
+
+func TestAvatarHydrationAndHistorySyncAnchorFallback(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openTestSQLCipher(t)
+	defer db.Close()
+
+	fc := newFakeClient()
+	fc.loggedIn = true
+	fc.connected = true
+	fc.self = AuthUser{AccountID: "15550001111@s.whatsapp.net", JID: "15550001111@s.whatsapp.net", Phone: "+15550001111", DisplayName: "Self"}
+	acct := fc.self.AccountID
+	state := newRuntimeState(ctx, db, fc)
+	state.applyAuthenticatedUser(fc.self)
+
+	peerWithAvatar := "15559990001@s.whatsapp.net"
+	peerNoAvatar := "noavatar123@s.whatsapp.net"
+	_ = upsertThread(db, acct, Thread{ID: peerWithAvatar, Title: "Bob", Type: "dm"})
+	_ = upsertThread(db, acct, Thread{ID: peerNoAvatar, Title: "Hidden", Type: "dm"})
+
+	state.scheduleAvatarHydration(acct, []string{fc.self.JID, peerWithAvatar, peerNoAvatar}, true)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		th, _, _ := getThread(db, acct, peerWithAvatar)
+		_, missingCached := getAvatarCache(db, acct, peerNoAvatar)
+		if th.AvatarURL != "" && missingCached {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	th, _, err := getThread(db, acct, peerWithAvatar)
+	if err != nil || !strings.Contains(th.AvatarURL, peerWithAvatar) {
+		t.Fatalf("expected hydrated avatar URL for %s, got %q err=%v", peerWithAvatar, th.AvatarURL, err)
+	}
+	miss, ok := getAvatarCache(db, acct, peerNoAvatar)
+	if !ok || !miss.IsMissing {
+		t.Fatalf("expected negative-cache entry for %s, got ok=%v entry=%+v", peerNoAvatar, ok, miss)
+	}
+	snap := state.statusSnapshot()
+	if snap.AvatarURL == "" {
+		t.Fatalf("expected StatusResponse.AvatarURL populated for self, got empty")
+	}
+
+	// Picture removal event clears avatar_url and marks missing.
+	peerJID, _ := types.ParseJID(peerWithAvatar)
+	fc.emit(&events.Picture{JID: peerJID, Remove: true, Timestamp: time.Now()})
+	thAfter, _, _ := getThread(db, acct, peerWithAvatar)
+	if thAfter.AvatarURL != "" {
+		t.Fatalf("expected Picture remove event to clear avatar_url, got %q", thAfter.AvatarURL)
+	}
+
+	// Anchor fallback works when oldestMessageId is omitted.
+	_ = upsertThread(db, acct, Thread{
+		ID:                   "anchor-chat@s.whatsapp.net",
+		Title:                "Anchor Chat",
+		Type:                 "dm",
+		LastMessageID:        "anchor-msg-1",
+		LastMessageTimestamp: 1730000000,
+		LastMessageFromMe:    true,
+	})
+	if id, ts, fromMe, found := getOldestMessageAnchor(db, acct, "anchor-chat@s.whatsapp.net"); !found || id != "anchor-msg-1" || ts != 1730000000 || !fromMe {
+		t.Fatalf("unexpected thread anchor fallback: found=%v id=%q ts=%d fromMe=%v", found, id, ts, fromMe)
+	}
+
+	// Media-only message preview avoids blank "Tap to open" snippet.
+	if got := messagePreview(Message{MediaType: "document", FileName: "report.pdf"}); got != "report.pdf" {
+		t.Fatalf("expected document preview report.pdf, got %q", got)
+	}
+	if got := messagePreview(Message{MediaType: "image"}); got != "[Photo]" {
+		t.Fatalf("expected image preview [Photo], got %q", got)
+	}
+	if got := messagePreview(Message{IsVoiceNote: true, MediaType: "audio"}); got != "[Voice message]" {
+		t.Fatalf("expected voice preview [Voice message], got %q", got)
+	}
+}
+
+type membersFakeClient struct {
+	*fakeClient
+	members []Member
+}
+
+func (m *membersFakeClient) GetMembers(_ context.Context, _ string) ([]Member, error) {
+	out := make([]Member, len(m.members))
+	copy(out, m.members)
+	return out, nil
+}
+
+func TestGroupMembersEnrichmentAndAvatars(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openTestSQLCipher(t)
+	defer db.Close()
+
+	base := newFakeClient()
+	base.loggedIn = true
+	base.connected = true
+	base.self = AuthUser{
+		AccountID:   "84359028368@s.whatsapp.net",
+		JID:         "84359028368@s.whatsapp.net",
+		LID:         "100001@lid",
+		Phone:       "+84359028368",
+		DisplayName: "Hoang Long",
+		PushName:    "Long",
+	}
+	fc := &membersFakeClient{
+		fakeClient: base,
+		members: []Member{
+			{ID: "8613410534489@s.whatsapp.net", Phone: "+8613410534489", DisplayName: "8613410534489@s.whatsapp.net"},
+			{ID: "84931681164@s.whatsapp.net", LID: "200002@lid", Phone: "+84931681164", DisplayName: "+84931681164", IsAdmin: true},
+			{ID: "84359028368@s.whatsapp.net", LID: "100001@lid", Phone: "+84359028368", DisplayName: "84359028368@s.whatsapp.net"},
+		},
+	}
+	acct := base.self.AccountID
+	groupID := "12036300999@g.us"
+	state := newRuntimeState(ctx, db, fc)
+	state.applyAuthenticatedUser(base.self)
+
+	_ = upsertContact(db, acct, "84931681164@s.whatsapp.net", "200002@lid", "+84931681164", "", "", "Tuan Anh", "")
+	_ = upsertMessage(db, acct, Message{
+		ID:         "gm-1",
+		ThreadID:   groupID,
+		SenderID:   "8613410534489@s.whatsapp.net",
+		SenderName: "Athena Yang",
+		Timestamp:  1730000000,
+		Text:       "hello",
+	}, nil, nil, nil)
+	_ = upsertAvatarCache(db, acct, "84931681164@s.whatsapp.net", "https://pps.whatsapp.net/v/tuananh.jpg", "pic-ta", false)
+
+	srv := httptest.NewServer(state.handler())
+	defer srv.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/whatsapp/threads/"+url.PathEscape(groupID)+"/members", nil)
+	req.Header.Set("X-Account-ID", acct)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET members failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	var out MembersResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode members failed: %v", err)
+	}
+	if len(out.Members) != 3 {
+		t.Fatalf("expected 3 members, got %d", len(out.Members))
+	}
+	// Sorted: self -> admin -> alphabetical name.
+	if !out.Members[0].IsSelf || out.Members[0].DisplayName != "Hoang Long" {
+		t.Fatalf("expected self first as Hoang Long, got %+v", out.Members[0])
+	}
+	if !out.Members[1].IsAdmin || out.Members[1].DisplayName != "Tuan Anh" || out.Members[1].AvatarURL != "https://pps.whatsapp.net/v/tuananh.jpg" {
+		t.Fatalf("expected admin Tuan Anh with cached avatar second, got %+v", out.Members[1])
+	}
+	if out.Members[2].DisplayName != "Athena Yang" {
+		t.Fatalf("expected Athena Yang from latest sender_name third, got %+v", out.Members[2])
+	}
+}
+
+func TestWhatsAppMuteExpiration(t *testing.T) {
+	now := int64(1800000000)
+	if isWhatsAppMuteActive(0, now) {
+		t.Fatal("expected 0 muteEnd to be inactive")
+	}
+	if !isWhatsAppMuteActive(^uint64(0), now) {
+		t.Fatal("expected indefinite muteEnd to be active")
+	}
+	if isWhatsAppMuteActive(uint64(now-10), now) {
+		t.Fatal("expected past muteEnd to be inactive")
+	}
+	if !isWhatsAppMuteActive(uint64(now+10), now) {
+		t.Fatal("expected future muteEnd to be active")
+	}
+	expired := Thread{IsMuted: true, MuteUntil: now - 5}
+	normalizeWhatsAppMute(&expired, now)
+	if expired.IsMuted || expired.MuteUntil != 0 {
+		t.Fatalf("expected expired mute to be cleared, got %+v", expired)
+	}
+	indefinite := Thread{IsMuted: true, MuteUntil: -1}
+	normalizeWhatsAppMute(&indefinite, now)
+	if !indefinite.IsMuted {
+		t.Fatalf("expected indefinite mute to remain active, got %+v", indefinite)
 	}
 }

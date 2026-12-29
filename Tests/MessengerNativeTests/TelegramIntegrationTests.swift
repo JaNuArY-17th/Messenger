@@ -263,4 +263,45 @@ struct TelegramIntegrationTests {
         let rateMsg = TelegramStore.formattedError(BackendTransportError.httpFailure(429, "Retry after 12s"))
         #expect(rateMsg.contains("Rate limited"))
     }
+
+    @Test func avatarURLNormalizationAndModelMappings() throws {
+        let normalized = TelegramMediaLoader.normalizedURLString("/v1/telegram/avatars/-10012345?v=98765")
+        #expect(normalized == "messengernative-telegram://avatar?peer=-10012345&v=98765")
+        let target = normalized.flatMap(URL.init(string:)).flatMap(TelegramMediaLoader.extractAvatarTarget(from:))
+        #expect(target?.peerID == "-10012345")
+        #expect(target?.photoID == "98765")
+        #expect(TelegramMediaLoader.normalizedURLString("") == nil)
+        #expect(TelegramMediaLoader.normalizedURLString(nil) == nil)
+        #expect(TelegramMediaLoader.normalizedURLString("/v1/telegram/avatars/42") == "messengernative-telegram://avatar?peer=42")
+
+        let statusJSON = """
+        {
+          "authenticated": true,
+          "connected": true,
+          "accountId": "42",
+          "displayName": "Long Nguyen",
+          "avatarUrl": "/v1/telegram/avatars/42?v=111",
+          "hasApiCredentials": true,
+          "authStep": "connected",
+          "revision": 5
+        }
+        """
+        let status = try JSONDecoder().decode(TelegramStatus.self, from: Data(statusJSON.utf8))
+        #expect(status.profile?.avatarURL == "messengernative-telegram://avatar?peer=42&v=111")
+
+        let msgJSON = """
+        {
+          "id": 9,
+          "threadId": "-1001",
+          "senderId": "77",
+          "senderName": "Get UI8 Files",
+          "senderAvatarUrl": "/v1/telegram/avatars/77?v=222",
+          "isOutgoing": false,
+          "timestamp": 1735390000,
+          "text": "Hi"
+        }
+        """
+        let msg = try JSONDecoder().decode(TelegramMessage.self, from: Data(msgJSON.utf8))
+        #expect(msg.message.senderAvatarURL == "messengernative-telegram://avatar?peer=77&v=222")
+    }
 }

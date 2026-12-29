@@ -94,4 +94,40 @@ struct InstagramIntegrationTests {
         #expect(message.replyTo?.targetID == "m0")
         #expect(message.isEdited)
     }
+
+    @Test func decodeInstagramSendResultWithMessageID() throws {
+        let data = Data(#"{"state":"sent","messageID":"mid.123","threadID":"t.456"}"#.utf8)
+        let result = try JSONDecoder().decode(InstagramSendResult.self, from: data)
+        #expect(result.state == "sent")
+        #expect(result.messageID == "mid.123")
+        #expect(result.threadID == "t.456")
+    }
+
+    @Test func optimisticPromotionAndRefreshMergePreserveInFlightMessage() {
+        let older = Message(id: "m1", senderName: "Peer", isOutgoing: false, text: "hi", timestampMs: 1000)
+        let optimistic = Message(
+            id: "opt_req1",
+            senderName: "You",
+            isOutgoing: true,
+            text: "yo",
+            timestampMs: 2000,
+            deliveryStatus: "sending",
+            isOptimistic: true
+        )
+
+        // Background refresh before server returns must keep the in-flight optimistic message.
+        let refreshedBeforeAck = InstagramStore.mergeRefreshMessages(existing: [older, optimistic], incoming: [older])
+        #expect(refreshedBeforeAck.map(\.id) == ["m1", "opt_req1"])
+
+        // Promoting optimistic ID -> serverID updates status and clears isOptimistic.
+        let promoted = InstagramStore.promoteOptimisticMessage(refreshedBeforeAck, optimisticID: "opt_req1", serverID: "m2")
+        #expect(promoted.map(\.id) == ["m1", "m2"])
+        #expect(promoted[1].deliveryStatus == "sent")
+        #expect(!promoted[1].isOptimistic)
+
+        // Subsequent refresh deduplicates cleanly by serverID.
+        let serverCopy = Message(id: "m2", senderName: "You", isOutgoing: true, text: "yo", timestampMs: 2000)
+        let refreshedAfterAck = InstagramStore.mergeRefreshMessages(existing: promoted, incoming: [older, serverCopy])
+        #expect(refreshedAfterAck.map(\.id) == ["m1", "m2"])
+    }
 }

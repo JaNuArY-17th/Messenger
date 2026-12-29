@@ -332,9 +332,9 @@ func TestQueryMessagePageUsesStableTimestampAndIDCursor(t *testing.T) {
 	var got []string
 	for rows.Next() {
 		var id, threadID, senderID, senderName, senderAvatar, body, replyToID, replyToSender, replyToSnippet, mentions string
-		var timestamp, sendStatus, deliveredAt, isEdited, isAdmin int64
+		var timestamp, sendStatus, deliveredAt, isEdited, isAdmin, unsent int64
 		var outgoing bool
-		if err := rows.Scan(&id, &threadID, &senderID, &senderName, &senderAvatar, &body, &timestamp, &outgoing, &sendStatus, &deliveredAt, &isEdited, &isAdmin, &replyToID, &replyToSender, &replyToSnippet, &mentions); err != nil {
+		if err := rows.Scan(&id, &threadID, &senderID, &senderName, &senderAvatar, &body, &timestamp, &outgoing, &sendStatus, &deliveredAt, &isEdited, &isAdmin, &replyToID, &replyToSender, &replyToSnippet, &mentions, &unsent); err != nil {
 			t.Fatal(err)
 		}
 		got = append(got, id)

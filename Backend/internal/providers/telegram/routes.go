@@ -57,6 +57,7 @@ func (s *runtimeState) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/telegram/threads/{id}/read", s.handleMarkRead)
 	mux.HandleFunc("POST /v1/telegram/threads/{id}/typing", s.handleTyping)
 	mux.HandleFunc("GET /v1/telegram/threads/{id}/media/{msgId}", s.handleDownloadMedia)
+	mux.HandleFunc("GET /v1/telegram/avatars/{peerId}", s.handleDownloadAvatar)
 	mux.HandleFunc("POST /v1/telegram/threads/{id}/mute", s.handleMuteThread)
 	mux.HandleFunc("POST /v1/telegram/threads/{id}/pin", s.handlePinThread)
 	mux.HandleFunc("POST /v1/telegram/threads/{id}/archive", s.handleArchiveThread)

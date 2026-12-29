@@ -62,17 +62,17 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 		fetchRemote := r.URL.Query().Get("fetchRemote") == "1"
 
 		type messageRow struct {
-			id, threadID, senderID, senderName, senderAvatarURL, body string
-			timestamp, sendStatus, deliveredAt, isEdited, isAdmin     int64
-			outgoing                                                  bool
-			replyToID, replyToSenderName, replyToSnippet, mentions    string
+			id, threadID, senderID, senderName, senderAvatarURL, body     string
+			timestamp, sendStatus, deliveredAt, isEdited, isAdmin, unsent int64
+			outgoing                                                      bool
+			replyToID, replyToSenderName, replyToSnippet, mentions        string
 		}
 		scanRows := func(rows *sql.Rows, maxRows int) ([]messageRow, bool, error) {
 			out := make([]messageRow, 0, maxRows)
 			more := false
 			for rows.Next() {
 				var message messageRow
-				if err := rows.Scan(&message.id, &message.threadID, &message.senderID, &message.senderName, &message.senderAvatarURL, &message.body, &message.timestamp, &message.outgoing, &message.sendStatus, &message.deliveredAt, &message.isEdited, &message.isAdmin, &message.replyToID, &message.replyToSenderName, &message.replyToSnippet, &message.mentions); err != nil {
+				if err := rows.Scan(&message.id, &message.threadID, &message.senderID, &message.senderName, &message.senderAvatarURL, &message.body, &message.timestamp, &message.outgoing, &message.sendStatus, &message.deliveredAt, &message.isEdited, &message.isAdmin, &message.replyToID, &message.replyToSenderName, &message.replyToSnippet, &message.mentions, &message.unsent); err != nil {
 					rows.Close()
 					return nil, false, err
 				}
@@ -271,6 +271,25 @@ func registerThreadMessagesRoute(mux *http.ServeMux, state *messengerRuntime) {
 		_, encrypted, routingErr := loadThreadRoutingFlags(r.Context(), state.db, r.PathValue("threadID"))
 		messages := make([]map[string]any, 0, len(baseMessages))
 		for _, message := range baseMessages {
+			if message.unsent != 0 {
+				entry := map[string]any{
+					"id":          message.id,
+					"threadID":    message.threadID,
+					"senderID":    message.senderID,
+					"senderName":  message.senderName,
+					"body":        "",
+					"timestamp":   message.timestamp,
+					"outgoing":    message.outgoing,
+					"reactions":   []any{},
+					"attachments": []any{},
+					"isUnsent":    true,
+				}
+				if message.senderAvatarURL != "" {
+					entry["senderAvatarURL"] = message.senderAvatarURL
+				}
+				messages = append(messages, entry)
+				continue
+			}
 			item := metadata[message.id]
 			entry := map[string]any{
 				"id":          message.id,

@@ -137,6 +137,11 @@ func deleteThreadCascade(ctx context.Context, tx *sql.Tx, threadID string) error
 func persistLocalMuteState(ctx context.Context, db *sql.DB, notifier *eventstore.Notifier, threadID string, muted bool) error {
 	return persistLocalThreadMutation(ctx, db, notifier, threadID, func(tx *sql.Tx) error {
 		if muted {
+			var hasMuteUntil int
+			if tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('thread_mutes') WHERE name='mute_until_ms'`).Scan(&hasMuteUntil) == nil && hasMuteUntil > 0 {
+				_, err := tx.ExecContext(ctx, `INSERT INTO thread_mutes (thread_id, muted, mute_until_ms) VALUES (?, 1, 0) ON CONFLICT(thread_id) DO UPDATE SET muted=1, mute_until_ms=0`, threadID)
+				return err
+			}
 			_, err := tx.ExecContext(ctx, `INSERT INTO thread_mutes (thread_id, muted) VALUES (?, 1) ON CONFLICT(thread_id) DO UPDATE SET muted=1`, threadID)
 			return err
 		}

@@ -144,6 +144,16 @@ enum WhatsAppFormatting {
         return "WhatsApp"
     }
 
+    static func stripDeviceSuffix(_ raw: String) -> String {
+        guard let at = raw.firstIndex(of: "@") else { return raw }
+        let userPart = raw[..<at]
+        let serverPart = raw[at...]
+        if let colon = userPart.firstIndex(of: ":") {
+            return String(userPart[..<colon]) + String(serverPart)
+        }
+        return raw
+    }
+
     static func isRawJID(_ value: String) -> Bool {
         value.hasSuffix("@s.whatsapp.net")
             || value.hasSuffix("@lid")
@@ -222,6 +232,7 @@ struct WhatsAppStatus: Decodable, Sendable {
     let phone: String?
     let displayName: String?
     let pushName: String?
+    let avatarUrl: String?
     let authStep: String
     let qrCode: String?
     let pairCode: String?
@@ -241,7 +252,8 @@ struct WhatsAppStatus: Decodable, Sendable {
             lid: lid
         )
         let handle = phone.flatMap { $0.isEmpty ? nil : ($0.hasPrefix("+") ? $0 : "+\($0)") }
-        return MessagingProfile(name: resolvedName, avatarURL: nil, username: handle, nickname: pushName)
+        let resolvedAvatar = avatarUrl.flatMap { $0.isEmpty ? nil : $0 }
+        return MessagingProfile(name: resolvedName, avatarURL: resolvedAvatar, username: handle, nickname: pushName)
     }
 }
 
@@ -827,14 +839,27 @@ struct WhatsAppMember: Identifiable, Codable, Hashable, Sendable {
     let lid: String?
     let phone: String?
     let displayName: String?
+    let pushName: String?
+    let businessName: String?
     let isAdmin: Bool?
     let isSuperAdmin: Bool?
+    let isSelf: Bool?
     let avatarUrl: String?
 
     var resolvedName: String {
-        WhatsAppFormatting.displayIdentity(
-            name: displayName,
-            pushName: nil,
+        let bestName: String?
+        if let d = displayName, !d.isEmpty, d != id, d != lid, d != phone {
+            bestName = d
+        } else if let b = businessName, !b.isEmpty {
+            bestName = b
+        } else if let p = pushName, !p.isEmpty {
+            bestName = p
+        } else {
+            bestName = displayName
+        }
+        return WhatsAppFormatting.displayIdentity(
+            name: bestName,
+            pushName: pushName,
             phone: phone,
             jid: id,
             lid: lid
@@ -845,15 +870,25 @@ struct WhatsAppMember: Identifiable, Codable, Hashable, Sendable {
         (isAdmin == true) || (isSuperAdmin == true)
     }
 
-    var participant: ThreadParticipant {
-        ThreadParticipant(
+    func participant(selfIdentities: Set<String> = []) -> ThreadParticipant {
+        let normalizedID = WhatsAppFormatting.stripDeviceSuffix(id).lowercased()
+        let normalizedLID = lid.map { WhatsAppFormatting.stripDeviceSuffix($0).lowercased() }
+        let matchedSelf = (isSelf == true) ||
+            selfIdentities.contains(normalizedID) ||
+            (normalizedLID.map { selfIdentities.contains($0) } ?? false)
+        let subtitle = (phone?.isEmpty == false && phone != resolvedName) ? (phone ?? "") : ""
+        return ThreadParticipant(
             contactID: id,
             name: resolvedName,
-            nickname: phone ?? "",
+            nickname: subtitle,
             avatarURL: avatarUrl ?? "",
             isAdmin: effectiveIsAdmin,
-            isSelf: false
+            isSelf: matchedSelf
         )
+    }
+
+    var participant: ThreadParticipant {
+        participant(selfIdentities: [])
     }
 }
 

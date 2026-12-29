@@ -237,7 +237,7 @@ fn start_qr_poll(s: &mut Session, cx: &mut Context<Session>) {
                                 set_qr_code(s, if expired { None } else { status.qr_code });
                                 if status.auth_step == "awaiting_qr" && s.login.qr_url.is_none() {
                                     empty_polls += 1;
-                                    if empty_polls >= 5 {
+                                    if empty_polls >= 15 {
                                         empty_polls = 0;
                                         s.login.pair_expires_at = None;
                                         cx.notify();
@@ -301,7 +301,7 @@ fn start_qr_poll(s: &mut Session, cx: &mut Context<Session>) {
                     }
                     let delay = backoff.next_delay();
                     let _ = this.update(cx, |s, cx| {
-                        if is_qr { set_qr_code(s, None); }
+                        // A failed poll does not invalidate an unexpired QR.
                         s.login.error = Some(message);
                         cx.notify();
                     });
@@ -632,12 +632,21 @@ pub(crate) fn thread_action(s: &mut Session, action: ThreadAction, thread_id: St
             .await;
         job.apply(cx, |s, cx| match result {
             Ok(()) => {
-                if let ThreadAction::Block(blocked) = action {
-                    if blocked {
-                        s.blocked_ids.insert(thread_id);
-                    } else {
-                        s.blocked_ids.remove(&thread_id);
+                match action {
+                    ThreadAction::Block(blocked) => {
+                        if blocked {
+                            s.blocked_ids.insert(thread_id);
+                        } else {
+                            s.blocked_ids.remove(&thread_id);
+                        }
                     }
+                    ThreadAction::Mute(muted) => {
+                        if let Some(thread) = s.threads.iter_mut().find(|thread| thread.id == thread_id) {
+                            thread.is_muted = muted;
+                        }
+                        cx.notify();
+                    }
+                    _ => {}
                 }
                 refresh_inbox(s, cx);
             }

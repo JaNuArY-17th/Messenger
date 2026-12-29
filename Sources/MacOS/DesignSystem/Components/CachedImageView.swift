@@ -1,12 +1,25 @@
 import AppKit
 import SwiftUI
 
+private struct AvatarFallbackColorKey: EnvironmentKey {
+    static let defaultValue: Color? = nil
+}
+
+extension EnvironmentValues {
+    var avatarFallbackColor: Color? {
+        get { self[AvatarFallbackColorKey.self] }
+        set { self[AvatarFallbackColorKey.self] = newValue }
+    }
+}
+
 struct CachedAvatarView: View {
     let urlString: String?
     let title: String
     let size: CGFloat
+    var fallbackColor: Color? = nil
     var onLoadFailure: (() -> Void)? = nil
 
+    @Environment(\.avatarFallbackColor) private var environmentFallbackColor
     @State private var image: NSImage?
     @State private var loadedTitle: String?
     @State private var isLoading = false
@@ -27,13 +40,7 @@ struct CachedAvatarView: View {
             } else {
                 ZStack {
                     Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: [Color.accentColor.opacity(0.75), Color.purple.opacity(0.65)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
+                        .fill(fallbackColor ?? environmentFallbackColor ?? Color.accentColor)
                     Text(initials)
                         .font(.googleSans(size: size * 0.38, weight: .semibold))
                         .foregroundStyle(.white)

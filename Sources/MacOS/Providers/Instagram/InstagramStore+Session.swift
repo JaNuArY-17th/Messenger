@@ -331,9 +331,7 @@ extension InstagramStore {
             let combined = await Task.detached(priority: .userInitiated) {
                 let incoming = InstagramMessage.orderedMessages(page.messages)
                 if refresh, !existing.isEmpty {
-                    let ids = Set(incoming.map(\.id))
-                    let oldest = incoming.first?.timestampMs ?? Int64.min
-                    return existing.filter { !ids.contains($0.id) && ($0.timestampMs ?? 0) < oldest } + incoming
+                    return Self.mergeRefreshMessages(existing: existing, incoming: incoming)
                 }
                 return incoming
             }.value
@@ -455,10 +453,11 @@ extension InstagramStore {
             fileSendErrorMessage = "Accept the message request before replying."
             return
         }
-        let body = currentDraft
-        let mentionsToSend = pendingDraftMentions
+        let body = currentDraft.trimmingTrailingEmptyLines()
+        let mentionsToSend = Message.clampMentions(pendingDraftMentions, toUTF16Length: body.utf16.count) ?? []
         let requestID = UUID().uuidString
-        let replyID = replyingToMessage?.id
+        let replyMessage = replyingToMessage
+        let replyID = replyMessage?.id
         let editID = editingMessageID
         let current = generation
         currentDraft = ""
@@ -467,17 +466,55 @@ extension InstagramStore {
         replyingToMessage = nil
         editingMessageID = nil
         fileSendErrorMessage = nil
+
+        if let editID {
+            if let existing = messageCache[id] {
+                setInstagramMessages(Self.applyOptimisticEdit(existing, messageID: editID, text: body), for: id)
+            }
+            Task {
+                do {
+                    try await api.action("edit", thread: id, message: editID, text: body)
+                } catch {
+                    if generation == current { fileSendErrorMessage = error.localizedDescription }
+                }
+                guard generation == current else { return }
+                await loadMessages(id, refresh: true)
+            }
+            return
+        }
+
+        let optimisticID = "opt_\(requestID)"
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        var currentMessages = messageCache[id] ?? []
+        let dates = InstagramDates.message(nowMs, previous: currentMessages.last?.timestampMs)
+        currentMessages.append(Message(
+            id: optimisticID,
+            senderName: "You",
+            senderID: account,
+            isOutgoing: true,
+            text: body,
+            timestampText: dates.time,
+            timestampMs: nowMs,
+            sectionTimestamp: dates.section,
+            replyTo: replyMessage.map { ReplyPreview(message: $0) },
+            deliveryStatus: "sending",
+            isOptimistic: true,
+            mentions: mentionsToSend.isEmpty ? nil : mentionsToSend
+        ))
+        setInstagramMessages(currentMessages, for: id)
+        outgoingSendThreadID = id
+        outgoingSendRevision &+= 1
+
         Task {
             do {
-                if let editID {
-                    try await api.action("edit", thread: id, message: editID, text: body)
-                    await loadMessages(id, refresh: true)
-                    return
-                }
                 let result = try await api.send(body, thread: id, requestID: requestID, replyTo: replyID, mentions: mentionsToSend)
                 let state = result.state
                 guard generation == current else { return }
                 if state != "sent" { throw InstagramError.uncertainSend }
+                let serverID = result.messageID?.isEmpty == false ? result.messageID : nil
+                if let serverID, let existing = messageCache[id] {
+                    setInstagramMessages(Self.promoteOptimisticMessage(existing, optimisticID: optimisticID, serverID: serverID), for: id)
+                }
                 if id.hasPrefix("new-") {
                     draftThreadIDs.remove(id)
                     threads.removeAll { $0.id == id }
@@ -487,17 +524,97 @@ extension InstagramStore {
                     } else if selectedThreadID == id {
                         selectedThreadID = nil
                     }
+                    await refreshInbox()
                 } else {
-                    await loadMessages(id, refresh: true)
+                    async let refreshMessages: Void = loadMessages(id, refresh: true)
+                    async let refreshThreads: Void = refreshInbox()
+                    _ = await (refreshMessages, refreshThreads)
+                    if serverID == nil, var updated = messageCache[id] {
+                        updated.removeAll { $0.id == optimisticID }
+                        setInstagramMessages(updated, for: id)
+                    }
                 }
-                await refreshInbox()
-                outgoingSendThreadID = id
-                outgoingSendRevision += 1
             } catch {
                 guard generation == current else { return }
+                if var updated = messageCache[id] {
+                    updated.removeAll { $0.id == optimisticID }
+                    setInstagramMessages(updated, for: id)
+                }
                 fileSendErrorMessage = InstagramError.uncertainSend.localizedDescription
                 await refreshOutbox()
             }
+        }
+    }
+
+    nonisolated static func mergeRefreshMessages(existing: [Message], incoming: [Message]) -> [Message] {
+        let ids = Set(incoming.map(\.id))
+        let oldest = incoming.first?.timestampMs ?? Int64.min
+        let older = existing.filter { !ids.contains($0.id) && !$0.isOptimistic && ($0.timestampMs ?? 0) < oldest }
+        let inFlight = existing.filter { !ids.contains($0.id) && $0.isOptimistic }
+        return older + incoming + inFlight
+    }
+
+    nonisolated static func promoteOptimisticMessage(_ messages: [Message], optimisticID: String, serverID: String) -> [Message] {
+        messages.map { msg in
+            guard msg.id == optimisticID else { return msg }
+            return Message(
+                id: serverID,
+                senderName: msg.senderName,
+                senderID: msg.senderID,
+                senderAvatarURL: msg.senderAvatarURL,
+                isOutgoing: msg.isOutgoing,
+                text: msg.text,
+                timestampText: msg.timestampText,
+                timestampMs: msg.timestampMs,
+                offlineThreadingID: msg.offlineThreadingID,
+                sectionTimestamp: msg.sectionTimestamp,
+                attachments: msg.attachments,
+                reactions: msg.reactions,
+                replyTo: msg.replyTo,
+                deliveryStatus: "sent",
+                seenByAvatars: msg.seenByAvatars,
+                readReceipts: msg.readReceipts,
+                dataSource: msg.dataSource,
+                isOptimistic: false,
+                isEdited: msg.isEdited,
+                isPinned: msg.isPinned,
+                canForward: msg.canForward,
+                isAdmin: msg.isAdmin,
+                poll: msg.poll,
+                mentions: msg.mentions
+            )
+        }
+    }
+
+    nonisolated static func applyOptimisticEdit(_ messages: [Message], messageID: String, text: String) -> [Message] {
+        messages.map { msg in
+            guard msg.id == messageID else { return msg }
+            return Message(
+                id: msg.id,
+                senderName: msg.senderName,
+                senderID: msg.senderID,
+                senderAvatarURL: msg.senderAvatarURL,
+                isOutgoing: msg.isOutgoing,
+                text: text,
+                timestampText: msg.timestampText,
+                timestampMs: msg.timestampMs,
+                offlineThreadingID: msg.offlineThreadingID,
+                sectionTimestamp: msg.sectionTimestamp,
+                attachments: msg.attachments,
+                reactions: msg.reactions,
+                replyTo: msg.replyTo,
+                deliveryStatus: msg.deliveryStatus,
+                seenByAvatars: msg.seenByAvatars,
+                readReceipts: msg.readReceipts,
+                dataSource: msg.dataSource,
+                isOptimistic: msg.isOptimistic,
+                isEdited: true,
+                isPinned: msg.isPinned,
+                canForward: msg.canForward,
+                isAdmin: msg.isAdmin,
+                poll: msg.poll,
+                mentions: msg.mentions
+            )
         }
     }
     func forceSync() {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -182,6 +183,8 @@ type runtimeState struct {
 
 	// pollVoteDecryptor overrides poll vote decryption (offline tests).
 	pollVoteDecryptor func(context.Context, *events.Message) (*waE2E.PollVoteMessage, error)
+	inFlightAvatars   map[string]struct{}
+	avatarSem         chan struct{}
 	revision          atomic.Int64
 }
 
@@ -190,11 +193,13 @@ func newRuntimeState(ctx context.Context, db *sql.DB, client Client) *runtimeSta
 		ctx = context.Background()
 	}
 	s := &runtimeState{
-		ctx:         ctx,
-		db:          db,
-		client:      client,
-		authStep:    "idle",
-		historySync: loadSyncState(db),
+		ctx:             ctx,
+		db:              db,
+		client:          client,
+		authStep:        "idle",
+		historySync:     loadSyncState(db),
+		inFlightAvatars: make(map[string]struct{}),
+		avatarSem:       make(chan struct{}, 4),
 	}
 	if client != nil {
 		client.SetEventHandler(s.handleEvent)
@@ -231,8 +236,10 @@ func (s *runtimeState) restorePersistedSession(ctx context.Context) {
 				s.mu.Lock()
 				if s.accountID == acct && c.IsConnected() {
 					s.connected = true
+					selfJID := s.jid
 					s.mu.Unlock()
 					s.revision.Add(1)
+					s.scheduleSelfAndInboxAvatars(acct, selfJID)
 					return
 				}
 				s.mu.Unlock()
@@ -276,6 +283,16 @@ func (s *runtimeState) statusSnapshot() StatusResponse {
 	} else if step != "idle" {
 		connState = step
 	}
+	avatarURL := ""
+	if authenticated && s.db != nil {
+		lookupJID := s.jid
+		if lookupJID == "" {
+			lookupJID = s.accountID
+		}
+		if entry, ok := getAvatarCache(s.db, s.accountID, lookupJID); ok && !entry.IsMissing {
+			avatarURL = entry.URL
+		}
+	}
 	return StatusResponse{
 		Authenticated:   authenticated,
 		Connected:       s.connected && authenticated,
@@ -286,6 +303,7 @@ func (s *runtimeState) statusSnapshot() StatusResponse {
 		Phone:           s.phone,
 		DisplayName:     s.displayName,
 		PushName:        s.pushName,
+		AvatarURL:       avatarURL,
 		AuthStep:        step,
 		QRCode:          s.qrCode,
 		PairCode:        s.pairCode,
@@ -330,6 +348,136 @@ func (s *runtimeState) applyAuthenticatedUser(user AuthUser) {
 		if user.LID != "" && user.JID != "" {
 			_ = upsertLIDMapping(s.db, user.AccountID, user.LID, user.JID)
 		}
+	}
+	s.scheduleSelfAndInboxAvatars(user.AccountID, user.JID)
+}
+
+const (
+	avatarCacheTTL        = 6 * time.Hour
+	avatarMissingCacheTTL = 12 * time.Hour
+)
+
+func (s *runtimeState) scheduleSelfAndInboxAvatars(accountID, selfJID string) {
+	jids := make([]string, 0, 51)
+	if selfJID != "" {
+		jids = append(jids, selfJID)
+	}
+	if missing, err := listThreadsMissingAvatars(s.db, accountID, 50); err == nil {
+		jids = append(jids, missing...)
+	}
+	s.scheduleAvatarHydration(accountID, jids, false)
+}
+
+func (s *runtimeState) scheduleAvatarHydration(accountID string, jids []string, force bool) int {
+	if accountID == "" || s.db == nil || len(jids) == 0 {
+		return 0
+	}
+	client := s.activeClient()
+	if client == nil || !client.IsLoggedIn() {
+		return 0
+	}
+	now := time.Now().Unix()
+	toFetch := make([]string, 0, len(jids))
+	s.mu.Lock()
+	if s.inFlightAvatars == nil {
+		s.inFlightAvatars = make(map[string]struct{})
+	}
+	for _, raw := range jids {
+		jid := strings.TrimSpace(raw)
+		if jid == "" || jid == "status@broadcast" || strings.HasSuffix(jid, "@broadcast") {
+			continue
+		}
+		key := accountID + "\x00" + jid
+		if _, busy := s.inFlightAvatars[key]; busy {
+			continue
+		}
+		if !force {
+			if cached, ok := getAvatarCache(s.db, accountID, jid); ok {
+				ttl := avatarCacheTTL
+				if cached.IsMissing {
+					ttl = avatarMissingCacheTTL
+				}
+				if now-cached.FetchedAt < int64(ttl.Seconds()) {
+					continue
+				}
+			}
+		}
+		s.inFlightAvatars[key] = struct{}{}
+		toFetch = append(toFetch, jid)
+	}
+	s.mu.Unlock()
+	if len(toFetch) == 0 {
+		return 0
+	}
+	go s.hydrateAvatarsBatch(accountID, client, toFetch)
+	return len(toFetch)
+}
+
+func (s *runtimeState) hydrateAvatarsBatch(accountID string, client Client, jids []string) {
+	var wg sync.WaitGroup
+	var updated atomic.Bool
+	for _, jid := range jids {
+		jid := jid
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() {
+				s.mu.Lock()
+				delete(s.inFlightAvatars, accountID+"\x00"+jid)
+				s.mu.Unlock()
+			}()
+			if s.avatarSem != nil {
+				select {
+				case s.avatarSem <- struct{}{}:
+					defer func() { <-s.avatarSem }()
+				case <-s.ctx.Done():
+					return
+				}
+			}
+			if s.account() != accountID || !client.IsLoggedIn() {
+				return
+			}
+			var existingID string
+			if cached, ok := getAvatarCache(s.db, accountID, jid); ok && cached.PictureID != "" {
+				existingID = cached.PictureID
+			}
+			isCommunity := false
+			if t, exists, err := getThread(s.db, accountID, jid); err == nil && exists {
+				isCommunity = t.IsParentCommunity
+			}
+			ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+			url, picID, notSet, err := client.GetProfilePicture(ctx, jid, true, isCommunity, existingID)
+			cancel()
+			if err != nil {
+				return
+			}
+			if notSet {
+				_ = upsertAvatarCache(s.db, accountID, jid, "", "", true)
+				_ = updateThreadAvatarURL(s.db, accountID, jid, "")
+				updated.Store(true)
+				return
+			}
+			if url == "" && existingID != "" {
+				// Unchanged picture ID — just refresh fetched_at timestamp.
+				if cached, ok := getAvatarCache(s.db, accountID, jid); ok {
+					_ = upsertAvatarCache(s.db, accountID, jid, cached.URL, cached.PictureID, false)
+					if cached.URL != "" {
+						_ = updateThreadAvatarURL(s.db, accountID, jid, cached.URL)
+						updated.Store(true)
+					}
+				}
+				return
+			}
+			if url != "" {
+				_ = upsertAvatarCache(s.db, accountID, jid, url, picID, false)
+				_ = updateThreadAvatarURL(s.db, accountID, jid, url)
+				updated.Store(true)
+			}
+		}()
+	}
+	wg.Wait()
+	if updated.Load() {
+		s.revision.Add(1)
 	}
 }
 

@@ -40,6 +40,8 @@ type fakeClient struct {
 	lastCallback   string
 	deletedMsgID   int64
 	deletedSchedID int64
+	avatarCalls    int
+	avatarMissing  bool
 }
 
 func (f *fakeClient) Close() error { return nil }
@@ -163,6 +165,13 @@ func (f *fakeClient) MarkRead(_ context.Context, _ string, _ ReadRequest) error 
 func (f *fakeClient) SendTyping(_ context.Context, _ string, _ TypingRequest) error { return nil }
 func (f *fakeClient) DownloadMedia(_ context.Context, _ string, _ int64) (MediaDownload, error) {
 	return MediaDownload{Data: []byte("fake-bytes"), MimeType: "image/png", FileName: "test.png"}, nil
+}
+func (f *fakeClient) DownloadAvatar(_ context.Context, peerID string, _ int64) (MediaDownload, error) {
+	f.avatarCalls++
+	if f.avatarMissing || peerID == "missing" {
+		return MediaDownload{}, ErrNotFound
+	}
+	return MediaDownload{Data: []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10}, MimeType: "image/jpeg", FileName: "avatar.jpg"}, nil
 }
 func (f *fakeClient) SetMuted(_ context.Context, _ string, muted bool) error       { f.lastMuted = muted; return nil }
 func (f *fakeClient) SetPinned(_ context.Context, _ string, pinned bool) error     { f.lastPinned = pinned; return nil }
@@ -716,5 +725,97 @@ func TestDownloadMediaRangeAndStatusQRExpiresAt(t *testing.T) {
 	state.mu.Unlock()
 	if st := state.statusSnapshot(); st.QRExpiresAt != 1800000123 {
 		t.Fatalf("QRExpiresAt = %d, want 1800000123", st.QRExpiresAt)
+	}
+}
+
+func TestAvatarURLHelpersAndDownloadRoute(t *testing.T) {
+	if got := avatarURLForUser(&tg.User{ID: 7, Photo: &tg.UserProfilePhotoEmpty{}}); got != "" {
+		t.Fatalf("empty user photo = %q, want empty", got)
+	}
+	if got := avatarURLForUser(&tg.User{ID: 7, Photo: &tg.UserProfilePhoto{PhotoID: 991}}); got != "/v1/telegram/avatars/7?v=991" {
+		t.Fatalf("user photo URL = %q", got)
+	}
+	if got := avatarURLForChat(55, false, &tg.ChatPhotoEmpty{}); got != "" {
+		t.Fatalf("empty chat photo = %q, want empty", got)
+	}
+	if got := avatarURLForChat(55, false, &tg.ChatPhoto{PhotoID: 222}); got != "/v1/telegram/avatars/-55?v=222" {
+		t.Fatalf("chat photo URL = %q", got)
+	}
+	if got := avatarURLForChat(88, true, &tg.ChatPhoto{PhotoID: 333}); got != "/v1/telegram/avatars/-10088?v=333" {
+		t.Fatalf("channel photo URL = %q", got)
+	}
+
+	state, fc, srv := newTestServer(t)
+	state.applyAuthenticatedUser(AuthUser{
+		AccountID:   "42",
+		Username:    "alice",
+		DisplayName: "Alice",
+		AvatarURL:   "/v1/telegram/avatars/42?v=555",
+	})
+	if st := state.statusSnapshot(); st.AvatarURL != "/v1/telegram/avatars/42?v=555" {
+		t.Fatalf("status AvatarURL = %q", st.AvatarURL)
+	}
+
+	// Missing X-Account-ID must be rejected by AccountScope.
+	unauthReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/telegram/avatars/42?v=555", nil)
+	unauthResp, err := http.DefaultClient.Do(unauthReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unauthenticated avatar status = %d, want 400", unauthResp.StatusCode)
+	}
+
+	// First request hits DownloadAvatar and populates cache.
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/telegram/avatars/42?v=555", nil)
+	req.Header.Set(httpapi.AccountIDHeader, "42")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(body) == 0 {
+		t.Fatalf("avatar status=%d len=%d", resp.StatusCode, len(body))
+	}
+	if resp.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatal("missing nosniff header")
+	}
+	if resp.Header.Get("Cache-Control") != "private, max-age=3600" {
+		t.Fatalf("Cache-Control = %q", resp.Header.Get("Cache-Control"))
+	}
+
+	// Second request with same photoID hits in-memory cache.
+	req2, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/telegram/avatars/42?v=555", nil)
+	req2.Header.Set(httpapi.AccountIDHeader, "42")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK || fc.avatarCalls != 1 {
+		t.Fatalf("expected cache hit: status=%d calls=%d", resp2.StatusCode, fc.avatarCalls)
+	}
+
+	// Missing avatar returns 404.
+	reqMiss, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/telegram/avatars/missing", nil)
+	reqMiss.Header.Set(httpapi.AccountIDHeader, "42")
+	respMiss, err := http.DefaultClient.Do(reqMiss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respMiss.Body.Close()
+	if respMiss.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing avatar status=%d, want 404", respMiss.StatusCode)
+	}
+
+	// clearSession clears AvatarURL and avatar cache.
+	state.clearSession()
+	if st := state.statusSnapshot(); st.AvatarURL != "" {
+		t.Fatalf("expected empty AvatarURL after clearSession, got %q", st.AvatarURL)
+	}
+	if _, ok := state.cachedAvatar("42:555"); ok {
+		t.Fatal("expected avatar cache cleared after clearSession")
 	}
 }

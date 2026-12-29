@@ -65,6 +65,7 @@ func (s *runtimeState) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/whatsapp/threads/{id}/label", s.handleLabelThread)
 	mux.HandleFunc("GET /v1/whatsapp/threads/{id}/members", s.handleGetMembers)
 	mux.HandleFunc("GET /v1/whatsapp/threads/{id}/profile", s.handleGetProfile)
+	mux.HandleFunc("POST /v1/whatsapp/avatars/refresh", s.handleRefreshAvatars)
 
 	// Disappearing messages & starred
 	mux.HandleFunc("PUT /v1/whatsapp/threads/{id}/disappearing", s.handleSetThreadDisappearing)

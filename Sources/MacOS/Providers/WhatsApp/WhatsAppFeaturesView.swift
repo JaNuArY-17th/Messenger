@@ -142,6 +142,75 @@ private struct WhatsAppEmptyState: View {
 
 // MARK: - Inbox Filter Strip & Labels
 
+private final class HorizontalWheelNSScrollView: NSScrollView {
+    override func scrollWheel(with event: NSEvent) {
+        let dx = event.scrollingDeltaX
+        let dy = event.scrollingDeltaY
+        guard abs(dy) > abs(dx), abs(dy) > 0.01, let docView = documentView else {
+            super.scrollWheel(with: event)
+            return
+        }
+        let maxX = max(0, docView.frame.width - contentView.bounds.width)
+        guard maxX > 0 else {
+            super.scrollWheel(with: event)
+            return
+        }
+        let step = event.hasPreciseScrollingDeltas ? dy : dy * 10
+        let targetX = min(maxX, max(0, contentView.bounds.origin.x - step))
+        contentView.scroll(to: NSPoint(x: targetX, y: contentView.bounds.origin.y))
+        reflectScrolledClipView(contentView)
+    }
+}
+
+@MainActor
+private struct HorizontalWheelScrollView<Content: View>: NSViewRepresentable {
+    @ViewBuilder let content: () -> Content
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(rootView: content())
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = HorizontalWheelNSScrollView()
+        scrollView.hasHorizontalScroller = false
+        scrollView.hasVerticalScroller = false
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.autohidesScrollers = true
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentInsets = NSEdgeInsetsZero
+
+        let hosting = context.coordinator.hostingView
+        hosting.translatesAutoresizingMaskIntoConstraints = true
+        scrollView.documentView = hosting
+        syncDocumentSize(in: scrollView, hosting: hosting)
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        let hosting = context.coordinator.hostingView
+        hosting.rootView = content()
+        syncDocumentSize(in: scrollView, hosting: hosting)
+    }
+
+    private func syncDocumentSize(in scrollView: NSScrollView, hosting: NSHostingView<Content>) {
+        let fitting = hosting.fittingSize
+        let width = max(fitting.width, scrollView.contentView.bounds.width)
+        let height = max(24, fitting.height)
+        if hosting.frame.size != NSSize(width: width, height: height) {
+            hosting.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        }
+    }
+
+    @MainActor
+    final class Coordinator {
+        let hostingView: NSHostingView<Content>
+        init(rootView: Content) {
+            self.hostingView = NSHostingView(rootView: rootView)
+        }
+    }
+}
+
 struct WhatsAppInboxFilterStrip: View {
     @Bindable var store: WhatsAppStore
 
@@ -153,8 +222,8 @@ struct WhatsAppInboxFilterStrip: View {
     private var accentText: Color { WhatsAppConnectView.accentText(for: colorScheme) }
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+        HorizontalWheelScrollView {
+            HStack(spacing: 12) {
                 ForEach(WhatsAppInboxFilter.allCases) { filter in
                     let key = "filter:\(filter.rawValue)"
                     let isSelected = store.selectedInboxFilter == filter && store.selectedLabelID == nil
@@ -173,8 +242,7 @@ struct WhatsAppInboxFilterStrip: View {
                 if !store.labels.isEmpty {
                     Rectangle()
                         .fill(Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.12))
-                        .frame(width: 1, height: 16)
-                        .padding(.horizontal, 2)
+                        .frame(width: 1, height: 14)
 
                     ForEach(store.labels) { label in
                         let key = "label:\(label.id)"
@@ -191,8 +259,10 @@ struct WhatsAppInboxFilterStrip: View {
                     }
                 }
             }
-            .padding(.vertical, 2)
+            .padding(.horizontal, 2)
+            .frame(height: 26)
         }
+        .frame(height: 26)
     }
 
     private func filterChip(
@@ -205,33 +275,22 @@ struct WhatsAppInboxFilterStrip: View {
     ) -> some View {
         let isHovered = hoveredKey == key
         return Button(action: action) {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 if let solarIcon {
-                    SolarIcon(name: solarIcon, size: 11)
+                    SolarIcon(name: solarIcon, size: 12)
                 } else if let fallbackSystemImage {
                     Image(systemName: fallbackSystemImage)
-                        .font(.googleSans(size: 10.5, weight: .medium))
+                        .font(.googleSans(size: 11, weight: .semibold))
                 }
                 Text(title)
-                    .font(.googleSans(size: 11.5, weight: isSelected ? .semibold : .medium))
+                    .font(.googleSans(size: 12, weight: .semibold))
                     .lineLimit(1)
             }
             .foregroundStyle(isSelected ? accentText : (isHovered ? Color.primary : Color.secondary))
-            .padding(.horizontal, 10)
-            .frame(height: 26)
-            .liquidGlassPill(selected: isSelected, accent: WhatsAppConnectView.tint)
-            .overlay {
-                if isSelected {
-                    Capsule()
-                        .strokeBorder(accentText.opacity(colorScheme == .dark ? 0.40 : 0.35), lineWidth: 0.75)
-                        .allowsHitTesting(false)
-                } else if isHovered {
-                    Capsule()
-                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
-                        .allowsHitTesting(false)
-                }
-            }
-            .contentShape(Capsule())
+            .padding(.horizontal, 2)
+            .frame(height: 24)
+            .fixedSize(horizontal: true, vertical: true)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering in

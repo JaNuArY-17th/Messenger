@@ -421,6 +421,53 @@ func (s *runtimeState) handleDownloadMedia(w http.ResponseWriter, r *http.Reques
 	http.ServeContent(w, r, filepath.Base(dl.FileName), time.Time{}, bytes.NewReader(dl.Data))
 }
 
+func (s *runtimeState) handleDownloadAvatar(w http.ResponseWriter, r *http.Request) {
+	peerID := strings.TrimSpace(r.PathValue("peerId"))
+	if peerID == "" {
+		http.Error(w, "invalid peerId", http.StatusBadRequest)
+		return
+	}
+	photoID := parseInt64Query(r, "v")
+	cacheKey := ""
+	if photoID != 0 {
+		cacheKey = peerID + ":" + strconv.FormatInt(photoID, 10)
+		if cached, ok := s.cachedAvatar(cacheKey); ok {
+			writeAvatarResponse(w, cached)
+			return
+		}
+	}
+	client := s.requireClient(w)
+	if client == nil {
+		return
+	}
+	dl, err := client.DownloadAvatar(r.Context(), peerID, photoID)
+	if err != nil {
+		s.handleClientError(w, err)
+		return
+	}
+	if len(dl.Data) == 0 {
+		http.Error(w, "avatar not found", http.StatusNotFound)
+		return
+	}
+	if cacheKey != "" {
+		s.storeAvatar(cacheKey, dl)
+	}
+	writeAvatarResponse(w, dl)
+}
+
+func writeAvatarResponse(w http.ResponseWriter, dl MediaDownload) {
+	mimeType := strings.TrimSpace(dl.MimeType)
+	if mimeType == "" || !strings.HasPrefix(strings.ToLower(mimeType), "image/") {
+		mimeType = "image/jpeg"
+	}
+	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("Content-Length", strconv.Itoa(len(dl.Data)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(dl.Data)
+}
+
 func (s *runtimeState) handleMuteThread(w http.ResponseWriter, r *http.Request) {
 	threadID := r.PathValue("id")
 	var req MuteRequest
@@ -434,6 +481,9 @@ func (s *runtimeState) handleMuteThread(w http.ResponseWriter, r *http.Request) 
 	if err := client.SetMuted(r.Context(), threadID, req.Muted); err != nil {
 		writeClientError(w, err)
 		return
+	}
+	if s.db != nil {
+		_, _ = s.db.ExecContext(r.Context(), `UPDATE telegram_threads SET is_muted=? WHERE account_id=? AND thread_id=?`, boolToInt(req.Muted), s.account(), threadID)
 	}
 	s.revision.Add(1)
 	httpapi.WriteJSON(w, map[string]any{"ok": true, "muted": req.Muted})

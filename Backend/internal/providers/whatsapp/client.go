@@ -33,6 +33,7 @@ type AuthUser struct {
 	Phone       string
 	DisplayName string
 	PushName    string
+	AvatarURL   string
 }
 
 // QRLoginState describes the current QR linking state.
@@ -88,6 +89,7 @@ type Client interface {
 	SetDisappearingTimer(ctx context.Context, threadID string, seconds int) error
 	SetDefaultDisappearingTimer(ctx context.Context, seconds int) error
 	GetProfile(ctx context.Context, threadID string) (ProfileInfo, error)
+	GetProfilePicture(ctx context.Context, jidStr string, preview bool, isCommunity bool, existingID string) (url string, pictureID string, notSet bool, err error)
 	GetMembers(ctx context.Context, threadID string) ([]Member, error)
 
 	// Polls

@@ -7,6 +7,7 @@ use messenger_core::usecase::workspace::sorted_inbox;
 use crate::{ConnectionState, Session, inbox, prefs};
 
 const PINS_KEY: &str = "unified.inbox.pins";
+const PROVIDER_ORDER_KEY: &str = "navigation.providerOrder";
 
 /// Modal surfaces drawn by the shell above the panes. At most one is open.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,6 +43,7 @@ pub struct Workspace {
     pub unified_search: String,
     pub unified_unread_only: bool,
     pub unified_pins: Vec<String>,
+    provider_order: Vec<ProviderId>,
     pub overlay: Option<Overlay>,
     pub show_info: bool,
     pub(crate) _subscriptions: Vec<Subscription>,
@@ -75,6 +77,14 @@ impl Workspace {
             unified_search: String::new(),
             unified_unread_only: false,
             unified_pins: prefs::load(PINS_KEY),
+            provider_order: {
+                let saved: Vec<ProviderId> = prefs::load(PROVIDER_ORDER_KEY);
+                let mut order = Vec::new();
+                for provider in saved.into_iter().chain(ProviderId::ALL) {
+                    if !order.contains(&provider) { order.push(provider); }
+                }
+                order
+            },
             overlay: None,
             show_info: false,
             _subscriptions: subscriptions,
@@ -119,7 +129,21 @@ impl Workspace {
 
     /// Providers with a signed-in account, in display order.
     pub fn connected(&self, cx: &App) -> Vec<ProviderId> {
-        ProviderId::ALL.into_iter().filter(|provider| self.account(*provider, cx).is_some()).collect()
+        self.provider_order.iter().copied().filter(|provider| self.account(*provider, cx).is_some()).collect()
+    }
+
+    /// Reorder connected providers while retaining the order of disconnected ones.
+    pub fn move_connected_provider(&mut self, provider: ProviderId, target: usize, cx: &mut Context<Self>) {
+        let mut connected = self.connected(cx);
+        let Some(from) = connected.iter().position(|item| *item == provider) else { return };
+        if target >= connected.len() || from == target { return; }
+        connected.remove(from);
+        connected.insert(target, provider);
+        let disconnected: Vec<_> = self.provider_order.iter().copied().filter(|item| !connected.contains(item)).collect();
+        connected.extend(disconnected);
+        self.provider_order = connected;
+        prefs::save(PROVIDER_ORDER_KEY, &self.provider_order);
+        cx.notify();
     }
 
     fn is_current(&self, item: &WorkspaceConversation, cx: &App) -> bool {

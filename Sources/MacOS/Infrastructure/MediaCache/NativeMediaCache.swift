@@ -42,8 +42,12 @@ public final class NativeMediaCache {
     }
 
     private func accountScope(for urlString: String) -> String? {
-        if urlString.lowercased().hasPrefix("\(WhatsAppMediaLoader.scheme)://") {
+        let lower = urlString.lowercased()
+        if lower.hasPrefix("\(WhatsAppMediaLoader.scheme)://") {
             return WhatsAppMediaLoader.shared.activeAccountKey
+        }
+        if lower.hasPrefix("\(TelegramMediaLoader.scheme)://") {
+            return TelegramMediaLoader.shared.activeAccountKey
         }
         return BackendProcess.shared.activeAccountID
     }
@@ -189,7 +193,7 @@ public final class NativeMediaCache {
             return image
         }
         guard let url = URL(string: urlString),
-              ["http", "https", "messengernative-media", "messengernative-giphy", WhatsAppMediaLoader.scheme].contains(url.scheme?.lowercased() ?? "") ||
+              ["http", "https", "messengernative-media", "messengernative-giphy", WhatsAppMediaLoader.scheme, TelegramMediaLoader.scheme].contains(url.scheme?.lowercased() ?? "") ||
                 ZaloMediaLoader.shared.isImportedFile(url) else { return nil }
         let rawKey = cacheKey(for: urlString, accountID: accountID, generation: generation, maxPixelSize: nil)
         let cachedRaw = rawDataCache.object(forKey: rawKey as NSString) as Data?
@@ -246,7 +250,7 @@ public final class NativeMediaCache {
             return image
         }
         guard let url = URL(string: urlString),
-              ["http", "https", "messengernative-media", "messengernative-giphy", WhatsAppMediaLoader.scheme].contains(url.scheme?.lowercased() ?? "") ||
+              ["http", "https", "messengernative-media", "messengernative-giphy", WhatsAppMediaLoader.scheme, TelegramMediaLoader.scheme].contains(url.scheme?.lowercased() ?? "") ||
                 ZaloMediaLoader.shared.isImportedFile(url) else { return nil }
         let rawKey = cacheKey(for: urlString, accountID: accountID, generation: generation, maxPixelSize: nil)
         let cachedRaw = rawDataCache.object(forKey: rawKey as NSString) as Data?
@@ -345,6 +349,8 @@ public final class NativeMediaCache {
             return try await ZaloMediaLoader.shared.data(from: url)
         } else if WhatsAppMediaLoader.accepts(url) {
             return try await WhatsAppMediaLoader.shared.data(from: url)
+        } else if TelegramMediaLoader.accepts(url) {
+            return try await TelegramMediaLoader.shared.data(from: url)
         } else if InstagramCDNLoader.isRegistered(url) {
             return try await InstagramCDNLoader.shared.data(from: url)
         } else if url.scheme?.lowercased() == "messengernative-giphy",

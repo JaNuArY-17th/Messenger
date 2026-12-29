@@ -336,6 +336,7 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
     public let dataSource: String?
     public let isOptimistic: Bool
     public let isEdited: Bool
+    public let isUnsent: Bool
     public let isPinned: Bool
     public let canForward: Bool
     public let isAdmin: Bool
@@ -345,6 +346,16 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
     public let optimisticBaselineCount: Int?
 
     public var isSystemMessage: Bool { isAdmin && poll == nil }
+
+    public var isEffectivelyUnsent: Bool {
+        isUnsent || (
+            !isSystemMessage &&
+            !isOptimistic &&
+            poll == nil &&
+            attachments.isEmpty &&
+            text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        )
+    }
 
     /// A compact quote for messages that contain only an attachment.
     public var replyQuoteSnippet: String {
@@ -378,6 +389,7 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
         case dataSource
         case isOptimistic
         case isEdited
+        case isUnsent
         case isPinned, canForward, isAdmin
         case poll
         case mentions
@@ -403,6 +415,7 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
         dataSource: String? = nil,
         isOptimistic: Bool = false,
         isEdited: Bool = false,
+        isUnsent: Bool = false,
         isPinned: Bool = false,
         canForward: Bool = false,
         isAdmin: Bool = false,
@@ -416,7 +429,8 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
         self.senderID = senderID
         self.senderAvatarURL = senderAvatarURL
         self.isOutgoing = isOutgoing
-        self.text = text
+        let normalizedText = text.trimmingTrailingEmptyLines()
+        self.text = normalizedText
         self.timestampText = timestampText
         self.timestampMs = timestampMs
         self.offlineThreadingID = offlineThreadingID
@@ -430,11 +444,12 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
         self.dataSource = dataSource
         self.isOptimistic = isOptimistic
         self.isEdited = isEdited
+        self.isUnsent = isUnsent
         self.isPinned = isPinned
         self.canForward = canForward
         self.isAdmin = isAdmin
         self.poll = poll
-        self.mentions = mentions
+        self.mentions = Self.clampMentions(mentions, toUTF16Length: normalizedText.utf16.count)
         self.optimisticCreatedAt = optimisticCreatedAt
         self.optimisticBaselineCount = optimisticBaselineCount
     }
@@ -446,7 +461,8 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
         senderID = try container.decodeIfPresent(String.self, forKey: .senderID)
         senderAvatarURL = try container.decodeIfPresent(String.self, forKey: .senderAvatarURL)
         isOutgoing = try container.decode(Bool.self, forKey: .isOutgoing)
-        text = try container.decode(String.self, forKey: .text)
+        let normalizedText = try container.decode(String.self, forKey: .text).trimmingTrailingEmptyLines()
+        text = normalizedText
         timestampText = try container.decodeIfPresent(String.self, forKey: .timestampText) ?? ""
         timestampMs = try container.decodeIfPresent(Int64.self, forKey: .timestampMs)
         offlineThreadingID = try container.decodeIfPresent(String.self, forKey: .offlineThreadingID)
@@ -460,13 +476,21 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
         dataSource = try container.decodeIfPresent(String.self, forKey: .dataSource)
         isOptimistic = try container.decodeIfPresent(Bool.self, forKey: .isOptimistic) ?? false
         isEdited = try container.decodeIfPresent(Bool.self, forKey: .isEdited) ?? false
+        isUnsent = try container.decodeIfPresent(Bool.self, forKey: .isUnsent) ?? false
         isPinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         canForward = try container.decodeIfPresent(Bool.self, forKey: .canForward) ?? false
         isAdmin = try container.decodeIfPresent(Bool.self, forKey: .isAdmin) ?? false
         poll = try container.decodeIfPresent(PollContent.self, forKey: .poll)
-        mentions = try container.decodeIfPresent([MessageMention].self, forKey: .mentions)
+        let decodedMentions = try container.decodeIfPresent([MessageMention].self, forKey: .mentions)
+        mentions = Self.clampMentions(decodedMentions, toUTF16Length: normalizedText.utf16.count)
         optimisticCreatedAt = nil
         optimisticBaselineCount = nil
+    }
+
+    static func clampMentions(_ mentions: [MessageMention]?, toUTF16Length utf16Length: Int) -> [MessageMention]? {
+        guard let mentions else { return nil }
+        let filtered = mentions.filter { $0.offset >= 0 && $0.length > 0 && $0.offset + $0.length <= utf16Length }
+        return filtered.isEmpty ? nil : filtered
     }
 
     public var isStandaloneBigEmoji: Bool {
@@ -478,6 +502,33 @@ public struct Message: Identifiable, Codable, Hashable, Sendable {
             ch.unicodeScalars.contains(where: { $0.properties.isEmojiPresentation || $0.properties.isEmoji })
                 && !ch.isASCII
         }
+    }
+}
+
+extension String {
+    /// Removes trailing empty or whitespace-only lines while preserving
+    /// middle blank lines and non-empty line content.
+    public func trimmingTrailingEmptyLines() -> String {
+        var end = endIndex
+        while end > startIndex {
+            var lineStart = end
+            while lineStart > startIndex {
+                let prev = index(before: lineStart)
+                let ch = self[prev]
+                if ch.isNewline {
+                    break
+                }
+                if !ch.isWhitespace {
+                    return String(self[..<end])
+                }
+                lineStart = prev
+            }
+            if lineStart == startIndex {
+                return ""
+            }
+            end = index(before: lineStart)
+        }
+        return ""
     }
 }
 

@@ -20,14 +20,14 @@ extension MessageBubbleView {
                 if let attachment = reply.attachment, let size = reply.mediaSize(maxWidth: 112) {
                     ReplyMediaThumbnail(attachment: attachment, size: size)
                 } else {
-                    MetaEmojiText.makeSwiftUIText(
+                    MessageAttributedTextView(
                         text: replyPreviewText(reply.snippet),
-                        font: .googleSans(size: 13, weight: .regular),
-                        pointSize: 13
+                        fontSize: 13,
+                        weight: .regular,
+                        textColor: .secondaryLabelColor,
+                        isSelectable: false,
+                        maxLines: 2
                     )
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
                         .background {
@@ -179,11 +179,13 @@ extension MessageBubbleView {
                 }
             }
 
-            if let poll = message.poll {
+            if message.isEffectivelyUnsent {
+                unsentBubble
+            } else if let poll = message.poll {
                 pollCard(poll)
             }
 
-            if message.poll == nil, LinkPreviewTextPresentation.visibleText(message.text, attachments: message.attachments, hideMatchingURL: hideMatchingLinkText) != nil {
+            if !message.isEffectivelyUnsent, message.poll == nil, LinkPreviewTextPresentation.visibleText(message.text, attachments: message.attachments, hideMatchingURL: hideMatchingLinkText) != nil {
                 if message.isStandaloneBigEmoji {
                     let chars = Array(message.text.trimmingCharacters(in: .whitespacesAndNewlines)).map(String.init)
                     HStack(spacing: 2) {
@@ -281,26 +283,47 @@ extension MessageBubbleView {
         themeIncoming ?? Color(.sRGB, white: colorScheme == .dark ? 0.30 : 0.91, opacity: 1)
     }
 
+    var unsentBubble: some View {
+        let sender = message.senderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let labelText = message.isOutgoing || sender.isEmpty
+            ? l10n.chat.messageUnsentByYou
+            : l10n.chat.messageUnsentBySender(sender)
+        return Text(labelText)
+            .font(.googleSans(size: fontSize, weight: .regular))
+            .italic()
+            .foregroundStyle(message.isOutgoing ? Color.white.opacity(0.75) : Color.secondary)
+            .padding(.horizontal, isCompact ? 12 : 14)
+            .padding(.vertical, isCompact ? 7 : 9)
+            .background {
+                if message.isOutgoing {
+                    bubbleShape.fill(accentColor.opacity(0.55))
+                } else {
+                    bubbleShape.fill(incomingBubbleColor.opacity(0.75))
+                }
+            }
+            .overlay {
+                bubbleShape.strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08), lineWidth: 0.75)
+            }
+    }
+
     var textBubble: some View {
         let resolvedTextColor = message.isOutgoing ? (themeOutgoingText ?? .white) : (themeIncomingText ?? .primary)
         let resolvedLinkColor = message.isOutgoing ? (themeOutgoingText ?? .white) : (themeIncomingText ?? accentColor)
         return VStack(alignment: .leading, spacing: 3) {
-            MetaEmojiText.makeSwiftUIText(
+            MessageAttributedTextView(
                 text: message.text,
-                font: .googleSans(size: fontSize, weight: .regular),
-                pointSize: fontSize,
+                fontSize: fontSize,
+                weight: .regular,
+                textColor: NSColor(resolvedTextColor),
                 mentions: message.mentions,
                 isOutgoing: message.isOutgoing,
                 includeLinks: true,
                 mentionLinkScheme: capabilities.contains(.outboxResolution) ? "zalo-mention" : nil,
                 searchQuery: zaloSearchQuery,
-                linkColor: resolvedLinkColor,
-                mentionColor: resolvedTextColor
+                linkColor: NSColor(resolvedLinkColor),
+                mentionColor: NSColor(resolvedTextColor),
+                isSelectable: true
             )
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .tint(resolvedLinkColor)
-                .foregroundStyle(resolvedTextColor)
             if isZaloReactionStyle && (groupPosition == .single || groupPosition == .bottom) {
                 let shortTime = FastTextMessageCellView.shortTimeText(for: message)
                 if !shortTime.isEmpty {

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,20 +46,25 @@ type gotdClient struct {
 	qrURL      string
 	qrExpires  int64
 	dl         *downloader.Downloader
+	avatarSem  chan struct{}
 }
 
-const maxMediaDownloadBytes int64 = 50 * 1024 * 1024
+const (
+	maxMediaDownloadBytes  int64 = 50 * 1024 * 1024
+	maxAvatarDownloadBytes int64 = 2 * 1024 * 1024
+)
 
 func newGotdClient(apiID int, apiHash string, storage *dbSessionStorage) *gotdClient {
 	return &gotdClient{
-		apiID:    apiID,
-		apiHash:  apiHash,
-		storage:  storage,
-		peers:    make(map[string]tg.InputPeerClass),
-		users:    make(map[int64]*tg.User),
-		chats:    make(map[int64]*tg.Chat),
-		channels: make(map[int64]*tg.Channel),
-		dl:       downloader.NewDownloader(),
+		apiID:     apiID,
+		apiHash:   apiHash,
+		storage:   storage,
+		peers:     make(map[string]tg.InputPeerClass),
+		users:     make(map[int64]*tg.User),
+		chats:     make(map[int64]*tg.Chat),
+		channels:  make(map[int64]*tg.Channel),
+		dl:        downloader.NewDownloader(),
+		avatarSem: make(chan struct{}, 4),
 	}
 }
 
@@ -480,6 +486,27 @@ func (c *gotdClient) authUserFromAuth(res *tg.AuthAuthorization) AuthUser {
 	return AuthUser{}
 }
 
+func avatarURLForUser(u *tg.User) string {
+	if u == nil {
+		return ""
+	}
+	if p, ok := u.Photo.(*tg.UserProfilePhoto); ok && p.PhotoID != 0 {
+		return fmt.Sprintf("/v1/telegram/avatars/%d?v=%d", u.ID, p.PhotoID)
+	}
+	return ""
+}
+
+func avatarURLForChat(id int64, isChannel bool, photo tg.ChatPhotoClass) string {
+	if p, ok := photo.(*tg.ChatPhoto); ok && p.PhotoID != 0 {
+		peerID := strconv.FormatInt(-id, 10)
+		if isChannel {
+			peerID = fmt.Sprintf("-100%d", id)
+		}
+		return fmt.Sprintf("/v1/telegram/avatars/%s?v=%d", peerID, p.PhotoID)
+	}
+	return ""
+}
+
 func userToAuthUser(u *tg.User) AuthUser {
 	name := strings.TrimSpace(u.FirstName + " " + u.LastName)
 	if name == "" {
@@ -490,6 +517,7 @@ func userToAuthUser(u *tg.User) AuthUser {
 		Username:    u.Username,
 		DisplayName: name,
 		Phone:       u.Phone,
+		AvatarURL:   avatarURLForUser(u),
 		IsPremium:   u.Premium,
 	}
 }
@@ -744,6 +772,9 @@ func (c *gotdClient) mapDialog(d *tg.Dialog, top *tg.Message) Thread {
 			}
 			t.Username = u.Username
 			t.IsVerified = u.Verified
+			if t.Type != "saved" {
+				t.AvatarURL = avatarURLForUser(u)
+			}
 		}
 	case *tg.PeerChat:
 		t.ID = strconv.FormatInt(-p.ChatID, 10)
@@ -751,6 +782,7 @@ func (c *gotdClient) mapDialog(d *tg.Dialog, top *tg.Message) Thread {
 		if ch, ok := c.chats[p.ChatID]; ok {
 			t.Title = ch.Title
 			t.MemberCount = ch.ParticipantsCount
+			t.AvatarURL = avatarURLForChat(ch.ID, false, ch.Photo)
 		}
 	case *tg.PeerChannel:
 		t.ID = fmt.Sprintf("-100%d", p.ChannelID)
@@ -761,6 +793,7 @@ func (c *gotdClient) mapDialog(d *tg.Dialog, top *tg.Message) Thread {
 			t.IsForum = ch.Forum
 			t.IsBroadcast = ch.Broadcast
 			t.MemberCount = ch.ParticipantsCount
+			t.AvatarURL = avatarURLForChat(ch.ID, true, ch.Photo)
 			if ch.Broadcast {
 				t.Type = "channel"
 			} else {
@@ -827,6 +860,7 @@ func (c *gotdClient) Search(ctx context.Context, query string, limit int) (Searc
 						Title:      strings.TrimSpace(u.FirstName + " " + u.LastName),
 						Type:       "dm",
 						Username:   u.Username,
+						AvatarURL:  avatarURLForUser(u),
 						IsVerified: u.Verified,
 					})
 				}
@@ -844,6 +878,7 @@ func (c *gotdClient) Search(ctx context.Context, query string, limit int) (Searc
 						Title:       ch.Title,
 						Type:        tt,
 						Username:    ch.Username,
+						AvatarURL:   avatarURLForChat(ch.ID, true, ch.Photo),
 						IsVerified:  ch.Verified,
 						IsForum:     ch.Forum,
 						IsBroadcast: ch.Broadcast,
@@ -876,11 +911,13 @@ func (c *gotdClient) ResolveUsername(ctx context.Context, username string) (Thre
 		c.mu.Unlock()
 		name := username
 		var verified bool
+		var avatarURL string
 		if u != nil {
 			name = strings.TrimSpace(u.FirstName + " " + u.LastName)
 			verified = u.Verified
+			avatarURL = avatarURLForUser(u)
 		}
-		return Thread{ID: strconv.FormatInt(p.UserID, 10), Title: name, Type: "dm", Username: username, IsVerified: verified}, nil
+		return Thread{ID: strconv.FormatInt(p.UserID, 10), Title: name, Type: "dm", Username: username, AvatarURL: avatarURL, IsVerified: verified}, nil
 	case *tg.PeerChat:
 		c.mu.Lock()
 		ch := c.chats[p.ChatID]
@@ -889,6 +926,7 @@ func (c *gotdClient) ResolveUsername(ctx context.Context, username string) (Thre
 		if ch != nil {
 			t.Title = ch.Title
 			t.MemberCount = ch.ParticipantsCount
+			t.AvatarURL = avatarURLForChat(ch.ID, false, ch.Photo)
 		}
 		return t, nil
 	case *tg.PeerChannel:
@@ -902,6 +940,7 @@ func (c *gotdClient) ResolveUsername(ctx context.Context, username string) (Thre
 			t.IsForum = ch.Forum
 			t.IsBroadcast = ch.Broadcast
 			t.MemberCount = ch.ParticipantsCount
+			t.AvatarURL = avatarURLForChat(ch.ID, true, ch.Photo)
 			if !ch.Broadcast {
 				t.Type = "supergroup"
 			}
@@ -918,11 +957,12 @@ func (c *gotdClient) GetSavedMessages(ctx context.Context) (Thread, error) {
 		return Thread{}, err
 	}
 	return Thread{
-		ID:          self.AccountID,
-		Title:       "Saved Messages",
-		Type:        "saved",
-		Username:    self.Username,
-		IsVerified:  false,
+		ID:         self.AccountID,
+		Title:      "Saved Messages",
+		Type:       "saved",
+		Username:   self.Username,
+		AvatarURL:  self.AvatarURL,
+		IsVerified: false,
 	}, nil
 }
 
@@ -1058,6 +1098,7 @@ func (c *gotdClient) mapMessage(threadID string, m *tg.Message) Message {
 			c.mu.Lock()
 			if u, ok := c.users[f.UserID]; ok {
 				out.SenderName = strings.TrimSpace(u.FirstName + " " + u.LastName)
+				out.SenderAvatarURL = avatarURLForUser(u)
 			}
 			c.mu.Unlock()
 		case *tg.PeerChannel:
@@ -1065,6 +1106,7 @@ func (c *gotdClient) mapMessage(threadID string, m *tg.Message) Message {
 			c.mu.Lock()
 			if ch, ok := c.channels[f.ChannelID]; ok {
 				out.SenderName = ch.Title
+				out.SenderAvatarURL = avatarURLForChat(ch.ID, true, ch.Photo)
 			}
 			c.mu.Unlock()
 		}
@@ -1876,6 +1918,153 @@ func (c *gotdClient) SetArchived(ctx context.Context, threadID string, archived 
 	return err
 }
 
+func (c *gotdClient) DownloadAvatar(ctx context.Context, peerID string, photoID int64) (MediaDownload, error) {
+	api, _, _, err := c.ensureStarted(ctx)
+	if err != nil {
+		return MediaDownload{}, err
+	}
+	if c.avatarSem != nil {
+		select {
+		case c.avatarSem <- struct{}{}:
+			defer func() { <-c.avatarSem }()
+		case <-ctx.Done():
+			return MediaDownload{}, ctx.Err()
+		}
+	}
+	peer, err := c.resolvePeer(peerID)
+	if err != nil {
+		return MediaDownload{}, err
+	}
+	if photoID == 0 {
+		photoID = c.cachedPhotoID(peer)
+	}
+	if photoID == 0 {
+		fetched, err := c.fetchPeerPhotoID(ctx, api, peer)
+		if err != nil {
+			return MediaDownload{}, err
+		}
+		photoID = fetched
+	}
+	if photoID == 0 {
+		return MediaDownload{}, ErrNotFound
+	}
+	loc := &tg.InputPeerPhotoFileLocation{
+		Peer:    peer,
+		PhotoID: photoID,
+		Big:     false,
+	}
+	var buf bytes.Buffer
+	lw := &limitedWriter{w: &buf, limit: maxAvatarDownloadBytes}
+	if _, err := c.dl.Download(api, loc).Stream(ctx, lw); err != nil {
+		return MediaDownload{}, err
+	}
+	data := buf.Bytes()
+	if len(data) == 0 {
+		return MediaDownload{}, ErrNotFound
+	}
+	mimeType := http.DetectContentType(data)
+	if !strings.HasPrefix(mimeType, "image/") {
+		mimeType = "image/jpeg"
+	}
+	return MediaDownload{
+		Data:     data,
+		MimeType: mimeType,
+		FileName: fmt.Sprintf("avatar-%s.jpg", peerID),
+	}, nil
+}
+
+func (c *gotdClient) cachedPhotoID(peer tg.InputPeerClass) int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch p := peer.(type) {
+	case *tg.InputPeerSelf:
+		if u, ok := c.users[c.selfID]; ok {
+			if ph, ok := u.Photo.(*tg.UserProfilePhoto); ok {
+				return ph.PhotoID
+			}
+		}
+	case *tg.InputPeerUser:
+		if u, ok := c.users[p.UserID]; ok {
+			if ph, ok := u.Photo.(*tg.UserProfilePhoto); ok {
+				return ph.PhotoID
+			}
+		}
+	case *tg.InputPeerChat:
+		if ch, ok := c.chats[p.ChatID]; ok {
+			if ph, ok := ch.Photo.(*tg.ChatPhoto); ok {
+				return ph.PhotoID
+			}
+		}
+	case *tg.InputPeerChannel:
+		if ch, ok := c.channels[p.ChannelID]; ok {
+			if ph, ok := ch.Photo.(*tg.ChatPhoto); ok {
+				return ph.PhotoID
+			}
+		}
+	}
+	return 0
+}
+
+func (c *gotdClient) fetchPeerPhotoID(ctx context.Context, api *tg.Client, peer tg.InputPeerClass) (int64, error) {
+	switch p := peer.(type) {
+	case *tg.InputPeerSelf:
+		res, err := api.UsersGetUsers(ctx, []tg.InputUserClass{&tg.InputUserSelf{}})
+		if err != nil {
+			return 0, err
+		}
+		if len(res) > 0 {
+			if u, ok := res[0].(*tg.User); ok {
+				c.cacheUser(u)
+				if ph, ok := u.Photo.(*tg.UserProfilePhoto); ok {
+					return ph.PhotoID, nil
+				}
+			}
+		}
+	case *tg.InputPeerUser:
+		res, err := api.UsersGetUsers(ctx, []tg.InputUserClass{&tg.InputUser{UserID: p.UserID, AccessHash: p.AccessHash}})
+		if err != nil {
+			return 0, err
+		}
+		if len(res) > 0 {
+			if u, ok := res[0].(*tg.User); ok {
+				c.cacheUser(u)
+				if ph, ok := u.Photo.(*tg.UserProfilePhoto); ok {
+					return ph.PhotoID, nil
+				}
+			}
+		}
+	case *tg.InputPeerChat:
+		res, err := api.MessagesGetChats(ctx, []int64{p.ChatID})
+		if err != nil {
+			return 0, err
+		}
+		chats := res.GetChats()
+		c.cacheEntities(nil, chats)
+		for _, cc := range chats {
+			if ch, ok := cc.(*tg.Chat); ok && ch.ID == p.ChatID {
+				if ph, ok := ch.Photo.(*tg.ChatPhoto); ok {
+					return ph.PhotoID, nil
+				}
+			}
+		}
+	case *tg.InputPeerChannel:
+		res, err := api.ChannelsGetChannels(ctx, []tg.InputChannelClass{&tg.InputChannel{ChannelID: p.ChannelID, AccessHash: p.AccessHash}})
+		if err != nil {
+			return 0, err
+		}
+		chats := res.GetChats()
+		c.cacheEntities(nil, chats)
+		for _, cc := range chats {
+			if ch, ok := cc.(*tg.Channel); ok && ch.ID == p.ChannelID {
+				if ph, ok := ch.Photo.(*tg.ChatPhoto); ok {
+					return ph.PhotoID, nil
+				}
+			}
+		}
+	}
+	return 0, nil
+}
+
 func (c *gotdClient) GetMembers(ctx context.Context, threadID string) ([]Member, error) {
 	api, _, _, err := c.ensureStarted(ctx)
 	if err != nil {
@@ -1919,11 +2108,12 @@ func (c *gotdClient) GetMembers(ctx context.Context, threadID string) ([]Member,
 				role = "member"
 			}
 			members = append(members, Member{
-				ID:       strconv.FormatInt(u.ID, 10),
-				Name:     strings.TrimSpace(u.FirstName + " " + u.LastName),
-				Username: u.Username,
-				Role:     role,
-				IsBot:    u.Bot,
+				ID:        strconv.FormatInt(u.ID, 10),
+				Name:      strings.TrimSpace(u.FirstName + " " + u.LastName),
+				Username:  u.Username,
+				AvatarURL: avatarURLForUser(u),
+				Role:      role,
+				IsBot:     u.Bot,
 			})
 		}
 		return members, nil
@@ -1958,11 +2148,12 @@ func (c *gotdClient) GetMembers(ctx context.Context, threadID string) ([]Member,
 				role = "member"
 			}
 			members = append(members, Member{
-				ID:       strconv.FormatInt(u.ID, 10),
-				Name:     strings.TrimSpace(u.FirstName + " " + u.LastName),
-				Username: u.Username,
-				Role:     role,
-				IsBot:    u.Bot,
+				ID:        strconv.FormatInt(u.ID, 10),
+				Name:      strings.TrimSpace(u.FirstName + " " + u.LastName),
+				Username:  u.Username,
+				AvatarURL: avatarURLForUser(u),
+				Role:      role,
+				IsBot:     u.Bot,
 			})
 		}
 		return members, nil

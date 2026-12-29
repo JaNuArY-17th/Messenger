@@ -175,6 +175,7 @@ type runtimeState struct {
 	username      string
 	displayName   string
 	phone         string
+	avatarURL     string
 	isPremium     bool
 	connected     bool
 	authStep      string // idle|awaiting_code|awaiting_password|awaiting_qr|connected
@@ -184,19 +185,65 @@ type runtimeState struct {
 	qrExpiresAt   int64
 	lastError     string
 	revision      atomic.Int64
+	avatarMu      sync.Mutex
+	avatarCache   map[string]MediaDownload
+	avatarOrder   []string
 }
+
+const maxCachedAvatars = 256
 
 func newRuntimeState(ctx context.Context, db *sql.DB, client Client) *runtimeState {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	s := &runtimeState{
-		ctx:      ctx,
-		db:       db,
-		client:   client,
-		authStep: "idle",
+		ctx:         ctx,
+		db:          db,
+		client:      client,
+		authStep:    "idle",
+		avatarCache: make(map[string]MediaDownload),
 	}
 	return s
+}
+
+func (s *runtimeState) cachedAvatar(key string) (MediaDownload, bool) {
+	if key == "" {
+		return MediaDownload{}, false
+	}
+	s.avatarMu.Lock()
+	defer s.avatarMu.Unlock()
+	if s.avatarCache == nil {
+		return MediaDownload{}, false
+	}
+	dl, ok := s.avatarCache[key]
+	return dl, ok
+}
+
+func (s *runtimeState) storeAvatar(key string, dl MediaDownload) {
+	if key == "" || len(dl.Data) == 0 {
+		return
+	}
+	s.avatarMu.Lock()
+	defer s.avatarMu.Unlock()
+	if s.avatarCache == nil {
+		s.avatarCache = make(map[string]MediaDownload)
+	}
+	if _, exists := s.avatarCache[key]; !exists {
+		s.avatarOrder = append(s.avatarOrder, key)
+		for len(s.avatarOrder) > maxCachedAvatars {
+			evict := s.avatarOrder[0]
+			s.avatarOrder = s.avatarOrder[1:]
+			delete(s.avatarCache, evict)
+		}
+	}
+	s.avatarCache[key] = dl
+}
+
+func (s *runtimeState) clearAvatarCache() {
+	s.avatarMu.Lock()
+	defer s.avatarMu.Unlock()
+	s.avatarCache = make(map[string]MediaDownload)
+	s.avatarOrder = nil
 }
 
 func (s *runtimeState) loadPersistedConfig() {
@@ -302,6 +349,7 @@ func (s *runtimeState) statusSnapshot() StatusResponse {
 		Username:          s.username,
 		DisplayName:       s.displayName,
 		Phone:             s.phone,
+		AvatarURL:         s.avatarURL,
 		IsPremium:         s.isPremium,
 		HasAPICredentials: hasCreds,
 		AuthStep:          step,
@@ -321,6 +369,9 @@ func (s *runtimeState) applyAuthenticatedUser(user AuthUser) {
 		s.phone = user.Phone
 	} else if s.pendingPhone != "" {
 		s.phone = s.pendingPhone
+	}
+	if user.AvatarURL != "" {
+		s.avatarURL = user.AvatarURL
 	}
 	s.isPremium = user.IsPremium
 	s.connected = true
@@ -348,6 +399,7 @@ func (s *runtimeState) clearSession() {
 	s.username = ""
 	s.displayName = ""
 	s.phone = ""
+	s.avatarURL = ""
 	s.isPremium = false
 	s.connected = false
 	s.authStep = "idle"
@@ -357,6 +409,7 @@ func (s *runtimeState) clearSession() {
 	s.qrExpiresAt = 0
 	s.lastError = ""
 	s.mu.Unlock()
+	s.clearAvatarCache()
 	s.revision.Add(1)
 	if s.storage != nil {
 		s.storage.Clear()

@@ -36,4 +36,19 @@ func TestInstagramSQLiteMessageCacheRoundTrip(t *testing.T) {
 	if !got.hasMore || got.nextCursor != "cur-2" {
 		t.Fatalf("unexpected cached cursor: hasMore=%v cursor=%q", got.hasMore, got.nextCursor)
 	}
+
+	cleanup := instagramPageResult{
+		messages:   []message{{ID: "m1", ThreadID: "t1", Body: "older", Timestamp: 1000}},
+		ignoredIDs: []string{"m2"},
+		nextCursor: "cur-2",
+		hasMore:    true,
+	}
+	saveInstagramPage(context.Background(), db, "acc1", "t1", cleanup, true)
+	got, ok = loadInstagramCachedInitialPage(context.Background(), db, "acc1", "t1", 50)
+	if !ok {
+		t.Fatalf("expected cached page hit after cleanup")
+	}
+	if len(got.messages) != 1 || got.messages[0].ID != "m1" {
+		t.Fatalf("expected ignored message m2 to be deleted, got %+v", got.messages)
+	}
 }

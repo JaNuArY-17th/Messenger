@@ -17,11 +17,6 @@ public final class MessengerStore {
 
     static let logger = Logger(subsystem: "com.local.messengernative", category: "SecureHistory")
 
-    // E2EE Restore
-    public var isE2EEPinChallengeActive: Bool {
-        !isE2EEPinChallengeDismissed && encryptedHistoryStatus?.state == "pin_required"
-    }
-
     public var selectedThreadID: String? {
         didSet {
             if oldValue != selectedThreadID {

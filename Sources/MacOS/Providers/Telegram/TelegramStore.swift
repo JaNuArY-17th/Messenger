@@ -43,7 +43,6 @@ final class TelegramStore: MessagingSession {
 
     var latestRevision: Int = 0
     var showRestoreSheet: Bool = false
-    var isE2EEPinChallengeActive: Bool { false }
 
     // Inbox state
     var threads: [Conversation] = []
@@ -232,6 +231,9 @@ final class TelegramStore: MessagingSession {
         if status.authenticated {
             account = status.accountId
             process.setActiveAccountID(status.accountId)
+            if let socketPath = process.socketPath {
+                TelegramMediaLoader.shared.registerSession(socketPath: socketPath, accountID: status.accountId)
+            }
             profile = status.profile
             authState = .ready
             recoveryState = status.connected ? .online : .reconnecting
@@ -271,6 +273,7 @@ final class TelegramStore: MessagingSession {
 
         account = nil
         process.setActiveAccountID(nil)
+        TelegramMediaLoader.shared.clearSession(socketPath: process.socketPath)
         profile = nil
         isPremium = false
         authStep = "idle"
@@ -512,7 +515,6 @@ final class TelegramStore: MessagingSession {
         }
     }
 
-    func dismissE2EEPinChallenge() {}
     func openRestoreMessagesSheet() {}
 
     // MARK: - Inbox & Folders
@@ -598,7 +600,9 @@ final class TelegramStore: MessagingSession {
         Task {
             switch action {
             case .read: try? await api.markRead(threadId: threadID, topicId: topic)
-            case .mute(let muted): try? await api.mute(threadId: threadID, muted: muted)
+            case .mute(let muted):
+                do { try await api.mute(threadId: threadID, muted: muted) }
+                catch { threadActionErrorMessage = error.localizedDescription }
             case .archive: try? await api.archive(threadId: threadID, archived: true)
             case .delete, .block, .profile: break
             }
@@ -792,7 +796,12 @@ final class TelegramStore: MessagingSession {
         guard let tid = selectedThreadID, let api else { return }
         Task { try? await api.markRead(threadId: tid, topicId: selectedTopicID) }
     }
-    func refreshProfileAvatar() {}
+    func refreshProfileAvatar() {
+        Task {
+            await refreshStatus()
+            await refreshInbox()
+        }
+    }
     func removeThreadParticipant(_ contactID: String) {}
     func renameActiveThread(_ name: String) {}
     func retryActiveThreadLoad() {
@@ -801,12 +810,8 @@ final class TelegramStore: MessagingSession {
     }
     func searchThreadParticipantsToAdd(_ query: String) { participantSearchQuery = query }
     func toggleMuteActiveThread() {
-        guard let tid = selectedThreadID, let api else { return }
-        let muted = !(activeThread?.isMuted ?? false)
-        Task {
-            try? await api.mute(threadId: tid, muted: muted)
-            await refreshInbox()
-        }
+        guard let tid = selectedThreadID else { return }
+        performSidebarAction(.mute(!(activeThread?.isMuted ?? false)), threadID: tid)
     }
     func updateThreadParticipantAdmin(_ contactID: String, isAdmin: Bool) {}
 
@@ -1005,7 +1010,7 @@ final class TelegramStore: MessagingSession {
         Task {
             if let res = try? await api.search(query: query) {
                 newChatSearchResults = (res.threads ?? []).enumerated().map { idx, t in
-                    RemoteSearchResult(index: idx, title: t.title, avatarURL: t.avatarUrl, nativeThreadID: t.id, nativeUserID: t.type == "dm" ? t.id : nil)
+                    RemoteSearchResult(index: idx, title: t.title, avatarURL: TelegramMediaLoader.normalizedURLString(t.avatarUrl), nativeThreadID: t.id, nativeUserID: t.type == "dm" ? t.id : nil)
                 }
                 newChatSearchHasCompleted = true
             }
@@ -1037,7 +1042,7 @@ final class TelegramStore: MessagingSession {
             if let res = try? await api.search(query: q) {
                 for t in res.threads ?? [] { rawThreadsByID[t.id] = t }
                 remoteSearchResults = (res.threads ?? []).enumerated().map { idx, t in
-                    RemoteSearchResult(index: idx, title: t.title, avatarURL: t.avatarUrl, nativeThreadID: t.id, nativeUserID: t.type == "dm" ? t.id : nil)
+                    RemoteSearchResult(index: idx, title: t.title, avatarURL: TelegramMediaLoader.normalizedURLString(t.avatarUrl), nativeThreadID: t.id, nativeUserID: t.type == "dm" ? t.id : nil)
                 }
             }
         }

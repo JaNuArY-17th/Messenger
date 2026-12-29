@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type ThreadPageCursor struct {
@@ -68,6 +69,13 @@ func unreadMessageTotal(ctx context.Context, db *sql.DB) (*int64, error) {
 	return &count.Int64, nil
 }
 
+func mutedExpr(hasMuteUntil bool) string {
+	if hasMuteUntil {
+		return `CASE WHEN COALESCE(m.muted, 0) = 1 AND (COALESCE(m.mute_until_ms, 0) = 0 OR m.mute_until_ms > ?) THEN 1 ELSE 0 END`
+	}
+	return `COALESCE(m.muted, 0)`
+}
+
 func RegisterThreadPageRoute(mux *http.ServeMux, db *sql.DB) {
 	// Schema shape is fixed after startup migrations; cache once per route registration.
 	hybrid, _ := schema.TableExists(context.Background(), db, "hybrid_thread_mappings")
@@ -76,6 +84,7 @@ func RegisterThreadPageRoute(mux *http.ServeMux, db *sql.DB) {
 	hasMsgSender := schema.TableColumnExists(context.Background(), db, "messages", "sender_id")
 	hasAttTable, _ := schema.TableExists(context.Background(), db, "message_attachments")
 	hasAttKind := hasAttTable && schema.TableColumnExists(context.Background(), db, "message_attachments", "attachment_kind")
+	hasMuteUntil := schema.TableColumnExists(context.Background(), db, "thread_mutes", "mute_until_ms")
 	mux.HandleFunc("GET /v1/threads/page", func(w http.ResponseWriter, r *http.Request) {
 		folderName := map[string]string{"chats": "inbox", "marketplace": "marketplace", "requests": "pending", "archive": "archived"}[r.URL.Query().Get("folder")]
 		if folderName == "" {
@@ -179,14 +188,18 @@ func RegisterThreadPageRoute(mux *http.ServeMux, db *sql.DB) {
 			` + lastAttKindExpr + ` AS last_att_kind,
 			` + lastAttNameExpr + ` AS last_att_name,
 			` + mapping.ResolvedAvatarSQL(hybrid) + ` AS resolved_avatar,
-			t.updated_at, t.unread, COALESCE(m.muted, 0), t.is_group, t.is_e2ee, t.custom_emoji, t.custom_emoji_image_url
+			t.updated_at, t.unread, ` + mutedExpr(hasMuteUntil) + `, t.is_group, t.is_e2ee, t.custom_emoji, t.custom_emoji_image_url
 			FROM threads t
 			LEFT JOIN thread_mutes m ON m.thread_id=t.id
 			LEFT JOIN contacts c ON c.id=t.id
 			WHERE t.folder=? AND (?=0 OR t.unread=1)` + idFilter + `
 			AND (? IS NULL OR t.updated_at < ? OR (t.updated_at = ? AND t.id < ?))
 			ORDER BY t.updated_at DESC, t.id DESC LIMIT ?`
-		args := []any{selfID, selfID, selfID, selfID, folderName, unreadOnly}
+		args := []any{selfID, selfID, selfID, selfID}
+		if hasMuteUntil {
+			args = append(args, time.Now().UnixMilli())
+		}
+		args = append(args, folderName, unreadOnly)
 		args = append(args, idArgs...)
 		args = append(args, NullableThreadCursor(before), CursorTime(before), CursorTime(before), CursorID(before), limit+1)
 		rows, err := db.QueryContext(r.Context(), query, args...)

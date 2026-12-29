@@ -194,3 +194,60 @@ func TestGroupAvatarMembersAndPicturePrecedence(t *testing.T) {
 		t.Fatalf("unexpected direct chat: %+v", got)
 	}
 }
+
+func TestIsReactionActionLogAndMapThreadSkipsIt(t *testing.T) {
+	reactionLog := &slidetypes.Message{
+		MessageID:  "log-1",
+		SenderFBID: 7,
+		Content: slidetypes.MessageContentWrapper{
+			Content: &slidetypes.MessageContentAdminText{
+				IsReactionActionLog: true,
+				TextFragments:       []slidetypes.TextFragment{{Plaintext: "Reacted 😂 to your message"}},
+			},
+		},
+	}
+	normalAdmin := &slidetypes.Message{
+		MessageID:  "admin-1",
+		SenderFBID: 7,
+		Content: slidetypes.MessageContentWrapper{
+			Content: &slidetypes.MessageContentAdminText{
+				IsReactionActionLog: false,
+				TextFragments:       []slidetypes.TextFragment{{Plaintext: "Changed the theme"}},
+			},
+		},
+	}
+	normalText := &slidetypes.Message{
+		MessageID:  "msg-1",
+		SenderFBID: 7,
+		TextBody:   "Hello",
+		Content:    slidetypes.MessageContentWrapper{Content: &slidetypes.MessageContentText{TextBody: "Hello"}},
+	}
+
+	if !isReactionActionLog(reactionLog) {
+		t.Fatal("expected reaction action log to be detected")
+	}
+	if isReactionActionLog(normalAdmin) || isReactionActionLog(normalText) || isReactionActionLog(nil) {
+		t.Fatal("non-reaction messages must not be treated as reaction action logs")
+	}
+
+	thread := &slidetypes.ThreadInfo{
+		SlideMessages: &slidetypes.SlideMessages{Edges: []slidetypes.Node[*slidetypes.Message]{
+			{Node: reactionLog},
+			{Node: normalText},
+		}},
+	}
+	got := mapThread(thread, "42")
+	if got.Snippet != "Hello" {
+		t.Fatalf("expected snippet to skip reaction action log, got %q", got.Snippet)
+	}
+
+	onlyReaction := &slidetypes.ThreadInfo{
+		SlideMessages: &slidetypes.SlideMessages{Edges: []slidetypes.Node[*slidetypes.Message]{
+			{Node: reactionLog},
+		}},
+	}
+	got = mapThread(onlyReaction, "42")
+	if got.Snippet != "" {
+		t.Fatalf("expected empty snippet when only reaction action log exists, got %q", got.Snippet)
+	}
+}

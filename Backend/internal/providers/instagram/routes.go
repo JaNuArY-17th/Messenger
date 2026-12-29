@@ -305,5 +305,6 @@ func (s *runtimeState) mute(w http.ResponseWriter, r *http.Request) {
 		fail(w)
 		return
 	}
+	s.revision.Add(1)
 	httpapi.WriteJSON(w, map[string]bool{"muted": input.Muted})
 }

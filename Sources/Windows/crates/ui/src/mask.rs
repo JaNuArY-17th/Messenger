@@ -25,6 +25,22 @@ pub(crate) const TONES: [[u32; 2]; 8] = [
     [0x8f4bb8, 0x5a5fd0],
 ];
 
+/// Dominant brand color per provider for solid initials fallback discs.
+pub(crate) fn provider_disc_color(provider: ProviderId) -> u32 {
+    match provider {
+        ProviderId::Messenger => 0x0084ff,
+        ProviderId::Instagram => 0xcc2b7d,
+        ProviderId::Zalo => 0x0180c6,
+        ProviderId::Telegram => 0x26a5e4,
+        ProviderId::WhatsApp => 0x0f7a41,
+    }
+}
+
+pub(crate) fn solid_disc(rgb: u32, px: u32) -> RgbaImage {
+    let [_, r, g, b] = rgb.to_be_bytes();
+    RgbaImage::from_pixel(px, px, Rgba([r, g, b, 255]))
+}
+
 pub(crate) fn disc(tone: u8, px: u32) -> RgbaImage {
     let [from, to] = TONES[tone as usize % TONES.len()].map(|color| color.to_be_bytes());
     let span = (2 * px.saturating_sub(1)).max(1);

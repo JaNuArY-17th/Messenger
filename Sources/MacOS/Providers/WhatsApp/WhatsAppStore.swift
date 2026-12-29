@@ -22,6 +22,7 @@ final class WhatsAppStore: MessagingSession {
     @ObservationIgnored var inboxCursor: String?
     @ObservationIgnored var messageBeforeIDs: [String: String] = [:]
     @ObservationIgnored var messageBeforeTimestamps: [String: Int64] = [:]
+    @ObservationIgnored var onDemandRequestedAt: [String: Date] = [:]
     @ObservationIgnored var rawThreadsByID: [String: WhatsAppThread] = [:]
     @ObservationIgnored var rawMessagesByID: [String: WhatsAppMessage] = [:]
     @ObservationIgnored var drafts: [String: String] = [:]
@@ -48,7 +49,6 @@ final class WhatsAppStore: MessagingSession {
 
     var latestRevision: Int = 0
     var showRestoreSheet: Bool = false
-    var isE2EEPinChallengeActive: Bool { false }
 
     // Inbox state
     var threads: [Conversation] = []
@@ -245,10 +245,22 @@ final class WhatsAppStore: MessagingSession {
     func apply(status: WhatsAppStatus) {
         let wasReady = (authState == .ready)
         let previousAccount = account
+        // Polling an unfinished login is not an account reset. Resetting here
+        // on every poll clears the QR and invalidates the session epoch.
+        if !status.authenticated && (wasReady || previousAccount != nil) {
+            resetSessionState(error: status.error)
+        }
         authStep = status.authStep
-        qrCode = status.qrCode
+        let expirySeconds = authExpiresAt.map { $0 > 10_000_000_000 ? $0 / 1000 : $0 }
+        let keepCurrentQR = status.authStep == "awaiting_qr"
+            && (status.qrCode ?? "").isEmpty
+            && !(qrCode ?? "").isEmpty
+            && (expirySeconds ?? 0) > Int64(Date().timeIntervalSince1970)
+        if !keepCurrentQR {
+            qrCode = status.qrCode.flatMap { $0.isEmpty ? nil : $0 }
+            authExpiresAt = status.expiresAt
+        }
         pairCode = status.pairCode
-        authExpiresAt = status.expiresAt
         historySync = status.historySync
         authError = status.error
         latestRevision = Int(status.revision)
@@ -280,7 +292,9 @@ final class WhatsAppStore: MessagingSession {
                 }
             }
         } else {
-            resetSessionState(error: status.error)
+            authState = .needsAuth(Self.authPrompt(error: status.error))
+            recoveryState = .offline
+            historyConnectionStatus = "disconnected"
         }
     }
 
@@ -318,6 +332,7 @@ final class WhatsAppStore: MessagingSession {
         inboxCursor = nil
         messageBeforeIDs = [:]
         messageBeforeTimestamps = [:]
+        onDemandRequestedAt = [:]
         rawThreadsByID = [:]
         rawMessagesByID = [:]
         rawMessageOrder = []
@@ -487,22 +502,42 @@ final class WhatsAppStore: MessagingSession {
         }
     }
 
-    func requestOlderHistory(count: Int = 50) async {
-        guard let api, let tid = selectedThreadID,
-              let oldest = (messageCache[tid] ?? []).first,
-              let raw = rawMessagesByID[oldest.id] else { return }
+    static let onDemandCooldownSeconds: TimeInterval = 20
+
+    func requestOlderHistory(threadId: String? = nil, count: Int = 50, automatic: Bool = false) async {
+        guard let api, let tid = threadId ?? selectedThreadID else { return }
+        if automatic {
+            guard historyConnectionStatus == "connected" else { return }
+            if let last = onDemandRequestedAt[tid], Date().timeIntervalSince(last) < Self.onDemandCooldownSeconds {
+                return
+            }
+        }
+        let oldest = (messageCache[tid] ?? []).first
+        let rawOldest = oldest.flatMap { rawMessagesByID[$0.id] }
+        let threadAnchor = rawThreadsByID[tid]
+        let anchorID = rawOldest?.id ?? oldest?.id ?? threadAnchor?.lastMessageId
+        let anchorTS = rawOldest?.timestamp ?? threadAnchor?.lastMessageTimestamp
+        let anchorFromMe = rawOldest?.isOutgoing ?? threadAnchor?.lastMessageFromMe ?? false
+        if anchorID == nil && !automatic {
+            // Backend will fall back to SQLCipher anchor if present.
+        }
+        onDemandRequestedAt[tid] = Date()
         do {
             try await api.requestOlderHistory(
                 threadId: tid,
-                oldestMessageId: raw.id,
-                oldestMessageTimestamp: raw.timestamp,
-                fromMe: raw.isOutgoing,
+                oldestMessageId: anchorID,
+                oldestMessageTimestamp: anchorTS,
+                fromMe: anchorFromMe,
                 count: count
             )
             await refreshSyncStatus()
-            featureNoticeMessage = "Requested older history from your primary phone."
+            if !automatic {
+                featureNoticeMessage = "Requested older history from your primary phone."
+            }
         } catch {
-            featureErrorMessage = error.localizedDescription
+            if !automatic {
+                featureErrorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -522,6 +557,9 @@ final class WhatsAppStore: MessagingSession {
                     var messagesOK = true
                     if let tid = self.selectedThreadID {
                         messagesOK = await self.performLoadMessages(threadId: tid, reset: true)
+                        if self.activeThreadIsGroup && !self.threadParticipants.isEmpty {
+                            self.loadThreadParticipants()
+                        }
                     }
                     if inboxOK && messagesOK && self.sessionEpoch == epoch && !Task.isCancelled {
                         self.latestRevision = Int(rev)
@@ -548,7 +586,6 @@ final class WhatsAppStore: MessagingSession {
         }
     }
 
-    func dismissE2EEPinChallenge() {}
     func openRestoreMessagesSheet() {}
 
     // MARK: - Inbox, Filters, Labels
@@ -693,7 +730,8 @@ final class WhatsAppStore: MessagingSession {
             case .read:
                 try? await api.markRead(threadId: threadID)
             case .mute(let muted):
-                try? await api.mute(threadId: threadID, muted: muted)
+                do { try await api.mute(threadId: threadID, muted: muted) }
+                catch { threadActionErrorMessage = error.localizedDescription }
             case .archive:
                 let nextArchived = !(rawThreadsByID[threadID]?.isArchived ?? false)
                 try? await api.archive(threadId: threadID, archived: nextArchived)
@@ -776,8 +814,37 @@ final class WhatsAppStore: MessagingSession {
         activeJoinRequests = []
         activeHeader = ActiveThreadHeader(threadId: thread.id, href: thread.href, title: thread.title, avatarURL: thread.avatarURL)
         threadLoadState = .loading(threadID: thread.id)
+        let epoch = sessionEpoch
         Task {
             await loadMessages(threadId: thread.id, reset: true)
+            guard epoch == sessionEpoch, selectedThreadID == thread.id else { return }
+            if (historyHasMoreBefore == false || (messageCache[thread.id] ?? []).isEmpty) && (messageCache[thread.id] ?? []).count <= 5 {
+                await requestOlderHistory(threadId: thread.id, count: 50, automatic: true)
+            }
+            if (thread.avatarURL ?? "").isEmpty, let api, let info = try? await api.profile(threadId: thread.id) {
+                guard epoch == sessionEpoch else { return }
+                if let url = info.avatarUrl, !url.isEmpty {
+                    if let existing = rawThreadsByID[thread.id] {
+                        let updated = existing.conversation
+                        if selectedThreadID == thread.id {
+                            activeHeader = ActiveThreadHeader(
+                                threadId: updated.id,
+                                href: updated.href,
+                                title: activeHeader?.title ?? updated.title,
+                                avatarURL: url
+                            )
+                        }
+                    } else if selectedThreadID == thread.id {
+                        activeHeader = ActiveThreadHeader(
+                            threadId: thread.id,
+                            href: thread.href,
+                            title: activeHeader?.title ?? info.resolvedName,
+                            avatarURL: url
+                        )
+                    }
+                    await refreshInbox()
+                }
+            }
             try? await api?.markRead(threadId: thread.id)
         }
     }
@@ -849,7 +916,10 @@ final class WhatsAppStore: MessagingSession {
         }
         guard selectedThreadID == threadId else { return }
         if !reset || historyHasMoreBefore == nil || resetWithoutOverlap {
-            historyHasMoreBefore = page.hasMore ?? false
+            let localHasMore = page.hasMore ?? false
+            let recentlyRequestedOnDemand = onDemandRequestedAt[threadId].map { Date().timeIntervalSince($0) < Self.onDemandCooldownSeconds } ?? false
+            let canFetchFromPhone = historyConnectionStatus == "connected" && !recentlyRequestedOnDemand && merged.count <= 5
+            historyHasMoreBefore = (localHasMore || canFetchFromPhone) ? true : false
         }
         threadLoadState = .idle
     }
@@ -905,6 +975,13 @@ final class WhatsAppStore: MessagingSession {
 
     func loadOlderPage(for threadID: String) async -> Bool {
         await loadMessages(threadId: threadID, reset: false)
+        if historyHasMoreBefore == false && historyConnectionStatus == "connected" {
+            let beforeCount = (messageCache[threadID] ?? []).count
+            await requestOlderHistory(threadId: threadID, count: 50, automatic: true)
+            if beforeCount == (messageCache[threadID] ?? []).count && (historySync?.phase == "on_demand") {
+                return false
+            }
+        }
         return historyHasMoreBefore ?? false
     }
 
@@ -925,10 +1002,18 @@ final class WhatsAppStore: MessagingSession {
 
     func loadThreadParticipants() {
         guard let tid = selectedThreadID, let api else { return }
+        let epoch = sessionEpoch
+        let selfIDs = selfIdentities
         isThreadParticipantsLoading = true
         Task {
-            defer { isThreadParticipantsLoading = false }
-            threadParticipants = ((try? await api.members(threadId: tid)) ?? []).map(\.participant)
+            defer {
+                if sessionEpoch == epoch && selectedThreadID == tid {
+                    isThreadParticipantsLoading = false
+                }
+            }
+            let members = (try? await api.members(threadId: tid)) ?? []
+            guard sessionEpoch == epoch && selectedThreadID == tid else { return }
+            threadParticipants = members.map { $0.participant(selfIdentities: selfIDs) }
         }
     }
 
@@ -969,7 +1054,17 @@ final class WhatsAppStore: MessagingSession {
         try? await api.markRead(threadId: threadId, messageIds: [messageId], played: true)
     }
 
-    func refreshProfileAvatar() {}
+    func refreshProfileAvatar() {
+        guard let api, account != nil else { return }
+        var jids: [String] = []
+        if let jid, !jid.isEmpty { jids.append(jid) }
+        if let tid = selectedThreadID, !tid.isEmpty { jids.append(tid) }
+        Task {
+            try? await api.refreshAvatars(jids: jids)
+            await refreshStatus()
+            await refreshInbox()
+        }
+    }
 
     func removeThreadParticipant(_ contactID: String) {
         guard let tid = selectedThreadID, let api else { return }
@@ -1010,12 +1105,8 @@ final class WhatsAppStore: MessagingSession {
     func searchThreadParticipantsToAdd(_ query: String) { participantSearchQuery = query }
 
     func toggleMuteActiveThread() {
-        guard let tid = selectedThreadID, let api else { return }
-        let muted = !(activeThread?.isMuted ?? false)
-        Task {
-            try? await api.mute(threadId: tid, muted: muted)
-            await refreshInbox()
-        }
+        guard let tid = selectedThreadID else { return }
+        performSidebarAction(.mute(!(activeThread?.isMuted ?? false)), threadID: tid)
     }
 
     func updateThreadParticipantAdmin(_ contactID: String, isAdmin: Bool) {

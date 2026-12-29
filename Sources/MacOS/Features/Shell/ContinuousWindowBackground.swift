@@ -24,10 +24,12 @@ struct ContinuousWindowBackground: NSViewRepresentable {
         var isSolid = false
         private static let windowRadius: CGFloat = 26
         private weak var observedWindow: NSWindow?
-        private var observerTokens: [NSObjectProtocol] = []
+        nonisolated(unsafe) private var observerTokens: [NSObjectProtocol] = []
 
         deinit {
-            removeWindowObservers()
+            for token in observerTokens {
+                NotificationCenter.default.removeObserver(token)
+            }
         }
 
         func detachFromMainWindow() {

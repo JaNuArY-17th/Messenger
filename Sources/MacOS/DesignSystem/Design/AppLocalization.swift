@@ -436,7 +436,6 @@ public struct L10n: Sendable {
         public func updateAvailable(_ version: String) -> String { f(.inboxUpdateAvailable, version) }
         public var accountMenu: String { s(.inboxAccountMenu) }
         public var addAccount: String { s(.inboxAddAccount) }
-        public var restoreEncryptedHistory: String { s(.inboxRestoreEncryptedHistory) }
         public var manageCategories: String { s(.inboxManageCategories) }
         public var category: String { s(.inboxCategory) }
     }
@@ -558,6 +557,8 @@ public struct L10n: Sendable {
         public var mediaAudio: String { s(.chatMediaAudio) }
         public var mediaFile: String { s(.chatMediaFile) }
         public var mediaUnsent: String { s(.chatMediaUnsent) }
+        public var messageUnsentByYou: String { s(.chatMessageUnsentByYou) }
+        public func messageUnsentBySender(_ sender: String) -> String { f(.chatMessageUnsentBySender, sender) }
         public var quoteUnavailable: String { s(.chatQuoteUnavailable) }
         public var originalMessageUnavailable: String { s(.chatOriginalMessageUnavailable) }
         public var messageUnavailable: String { s(.chatMessageUnavailable) }

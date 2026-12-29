@@ -509,21 +509,9 @@ extension MessengerStore {
     }
 
     public func toggleMuteActiveThread() {
-        guard let tid = selectedThreadID ?? activeHeader?.threadId else { return }
-        if let socketPath = nativeBackendSocketPath,
-           let thread = threads.first(where: { $0.id == tid }) {
-            Task { [weak self] in
-                do {
-                    let api = BackendAPIClient(socketPath: socketPath)
-                    try await api.setMuted(threadID: tid, muted: !thread.isMuted)
-                    try await self?.loadNativeThreads(socketPath: socketPath)
-                } catch {
-                    self?.fileSendErrorMessage = error.localizedDescription
-                }
-            }
-            return
-        }
-        fileSendErrorMessage = "The local Messenger backend is not connected."
+        guard let tid = selectedThreadID ?? activeHeader?.threadId,
+              let thread = threads.first(where: { $0.id == tid }) else { return }
+        performSidebarAction(.mute(!thread.isMuted), threadID: tid)
     }
 
     func setThreadEmoji(_ emoji: String, threadID: String) async throws {

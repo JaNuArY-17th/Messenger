@@ -482,7 +482,6 @@ extension ZaloStore {
     }
     func cancelEditing() { editingMessageID = nil }
     func cancelReply() { replyingToMessage = nil }
-    func dismissE2EEPinChallenge() {}
     func openRestoreMessagesSheet() {}
     func deleteFailedMessage(_ message: Message) {
         guard let api else { return }

@@ -43,31 +43,94 @@ func (s *state) syncContacts(ctx context.Context, c zcago.API, account string) {
 		_, _ = s.db.ExecContext(ctx, `INSERT INTO zalo_friend_sync(account,completed) VALUES(?,1) ON CONFLICT(account) DO UPDATE SET completed=1`, account)
 		s.revision.Add(1)
 	}
-	groups, err := c.GetAllGroups(ctx)
-	if err != nil || groups == nil {
+	if groups, err := c.GetAllGroups(ctx); err == nil && groups != nil {
+		ids := make([]string, 0, len(groups.GridVerMap))
+		for id := range groups.GridVerMap {
+			ids = append(ids, id)
+		}
+		for len(ids) > 0 && ctx.Err() == nil {
+			n := min(len(ids), 50)
+			info, err := c.GetGroupInfo(ctx, ids[:n]...)
+			ids = ids[n:]
+			if err != nil || info == nil {
+				continue
+			}
+			for id, g := range info.GridInfoMap {
+				avatar := g.FullAvatar
+				if avatar == "" {
+					avatar = g.Avatar
+				}
+				s.reconcileGroupThread(ctx, account, id)
+				_, _ = s.db.ExecContext(ctx, `INSERT INTO zalo_threads(account,id,title,avatar,is_group) VALUES(?,?,?,?,1)
+    ON CONFLICT(account,id) DO UPDATE SET title=excluded.title,avatar=excluded.avatar,is_group=1`, account, threadKey(id, true), g.Name, avatar)
+			}
+			s.syncGroupAvatars(ctx, c, account, info.GridInfoMap)
+			s.revision.Add(1)
+		}
+	}
+	s.syncMuteFlags(ctx, c, account)
+}
+
+func (s *state) syncMuteFlags(ctx context.Context, c zcago.API, account string) {
+	if s.db == nil || c == nil || account == "" || ctx.Err() != nil {
 		return
 	}
-	ids := make([]string, 0, len(groups.GridVerMap))
-	for id := range groups.GridVerMap {
-		ids = append(ids, id)
+	res, err := c.GetMute(ctx)
+	if err != nil || res == nil {
+		return
 	}
-	for len(ids) > 0 && ctx.Err() == nil {
-		n := min(len(ids), 50)
-		info, err := c.GetGroupInfo(ctx, ids[:n]...)
-		ids = ids[n:]
-		if err != nil || info == nil {
+	nowUnix := time.Now().Unix()
+	activeKeys := make(map[string]bool)
+	addEntries := func(entries []struct {
+		id    string
+		group bool
+		dur   int
+		start int64
+		mode  int
+	}) {
+		for _, e := range entries {
+			if e.id == "" || e.mode == 0 {
+				continue
+			}
+			if e.dur > 0 && e.start > 0 && e.start+int64(e.dur) <= nowUnix {
+				continue
+			}
+			activeKeys[threadKey(e.id, e.group)] = true
+		}
+	}
+	_ = addEntries
+	for _, e := range res.ChatEntries {
+		if e.ID == "" || e.MuteMode == 0 {
 			continue
 		}
-		for id, g := range info.GridInfoMap {
-			avatar := g.FullAvatar
-			if avatar == "" {
-				avatar = g.Avatar
-			}
-			s.reconcileGroupThread(ctx, account, id)
-			_, _ = s.db.ExecContext(ctx, `INSERT INTO zalo_threads(account,id,title,avatar,is_group) VALUES(?,?,?,?,1)
-    ON CONFLICT(account,id) DO UPDATE SET title=excluded.title,avatar=excluded.avatar,is_group=1`, account, threadKey(id, true), g.Name, avatar)
+		if e.Duration > 0 && e.StartTime > 0 && e.StartTime+int64(e.Duration) <= nowUnix {
+			continue
 		}
-		s.syncGroupAvatars(ctx, c, account, info.GridInfoMap)
+		activeKeys[threadKey(e.ID, false)] = true
+	}
+	for _, e := range res.GroupChatEntries {
+		if e.ID == "" || e.MuteMode == 0 {
+			continue
+		}
+		if e.Duration > 0 && e.StartTime > 0 && e.StartTime+int64(e.Duration) <= nowUnix {
+			continue
+		}
+		activeKeys[threadKey(e.ID, true)] = true
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE zalo_flags SET muted=0 WHERE account=? AND muted=1`, account); err != nil {
+		return
+	}
+	for key := range activeKeys {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO zalo_flags(account,id,muted) VALUES(?,?,1) ON CONFLICT(account,id) DO UPDATE SET muted=1`, account, key); err != nil {
+			return
+		}
+	}
+	if err := tx.Commit(); err == nil {
 		s.revision.Add(1)
 	}
 }

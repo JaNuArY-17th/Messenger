@@ -24,6 +24,8 @@ pub(crate) enum RasterKey {
     Emoji(u16, u32),
     /// Disc behind initials: tone, size and the parts left out of it.
     Disc(u8, u32, Vec<Cut>),
+    /// Solid provider-themed disc behind initials.
+    ProviderDisc(ProviderId, u32, Vec<Cut>),
 }
 
 struct RasterCache(ByteLru<RasterKey, Arc<RenderImage>>);
@@ -79,6 +81,11 @@ fn image(key: RasterKey, window: &mut Window, cx: &mut App) -> Option<Arc<Render
         }
         RasterKey::Disc(tone, px, cuts) => {
             let mut disc = mask::disc(*tone, *px);
+            mask::apply(&mut disc, cuts);
+            disc
+        }
+        RasterKey::ProviderDisc(provider, px, cuts) => {
+            let mut disc = mask::solid_disc(mask::provider_disc_color(*provider), *px);
             mask::apply(&mut disc, cuts);
             disc
         }

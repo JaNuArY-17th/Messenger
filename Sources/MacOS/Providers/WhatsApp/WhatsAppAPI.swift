@@ -120,15 +120,15 @@ struct WhatsAppAPI: Sendable {
 
     func requestOlderHistory(
         threadId: String,
-        oldestMessageId: String,
-        oldestMessageTimestamp: Int64,
-        fromMe: Bool,
+        oldestMessageId: String? = nil,
+        oldestMessageTimestamp: Int64? = nil,
+        fromMe: Bool = false,
         count: Int = 50
     ) async throws {
         struct Request: Encodable {
             let threadId: String
-            let oldestMessageId: String
-            let oldestMessageTimestamp: Int64
+            let oldestMessageId: String?
+            let oldestMessageTimestamp: Int64?
             let fromMe: Bool
             let count: Int
         }
@@ -143,6 +143,16 @@ struct WhatsAppAPI: Sendable {
                 fromMe: fromMe,
                 count: count
             ))
+        )
+    }
+
+    func refreshAvatars(jids: [String] = []) async throws {
+        struct Request: Encodable { let jids: [String] }
+        struct Empty: Decodable {}
+        let _: Empty = try await client.request(
+            "POST",
+            path: "/v1/whatsapp/avatars/refresh",
+            body: try encode(Request(jids: jids))
         )
     }
 

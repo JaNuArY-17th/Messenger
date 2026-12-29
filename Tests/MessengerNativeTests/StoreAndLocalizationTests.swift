@@ -75,9 +75,9 @@ final class StoreAndLocalizationTests: XCTestCase {
         XCTAssertEqual(E2EEPinInputView.normalizedPIN(""), "")
     }
 
-    func testE2EEOverlayActivatesFromBackendPinRequiredState() {
+    func testE2EERestoreAvailableTracksBackendPinRequiredState() {
         let store = MessengerStore()
-        XCTAssertFalse(store.isE2EEPinChallengeActive)
+        XCTAssertFalse(store.e2eeRestoreAvailable)
 
         store.encryptedHistoryStatus = BackendHistoryStatus(
             available: true,
@@ -85,20 +85,15 @@ final class StoreAndLocalizationTests: XCTestCase {
             backfillState: "",
             state: "pin_required"
         )
-        XCTAssertTrue(store.isE2EEPinChallengeActive)
-
-        store.dismissE2EEPinChallenge()
-        XCTAssertFalse(store.isE2EEPinChallengeActive)
         XCTAssertTrue(store.e2eeRestoreAvailable)
 
-        store.isE2EEPinChallengeDismissed = false
         store.encryptedHistoryStatus = BackendHistoryStatus(
             available: true,
             enrolled: true,
             backfillState: "pending",
             state: "enrolled"
         )
-        XCTAssertFalse(store.isE2EEPinChallengeActive)
+        XCTAssertFalse(store.e2eeRestoreAvailable)
     }
 
     func testRestoreFailuresNeverDisappearWhenBackendErrorIsEmpty() {

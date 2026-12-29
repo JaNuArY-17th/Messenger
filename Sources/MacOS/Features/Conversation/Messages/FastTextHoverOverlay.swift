@@ -22,6 +22,7 @@ final class FastTextHoverController {
             isHoveringBubble = false
             showTimestamp = false
             showFullEmojiPicker = false
+            isHoveringOverlay = false
         }
         activeMessageID = messageID
     }

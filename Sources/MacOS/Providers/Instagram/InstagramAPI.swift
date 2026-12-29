@@ -86,6 +86,7 @@ struct InstagramMessagePage: Decodable, Sendable {
 }
 struct InstagramSendResult: Decodable, Sendable {
     let state: String
+    let messageID: String?
     let threadID: String?
 }
 struct InstagramUser: Decodable, Sendable {

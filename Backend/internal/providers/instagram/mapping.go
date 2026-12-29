@@ -167,8 +167,7 @@ func mapThread(t *slidetypes.ThreadInfo, viewer string) thread {
 	if out.Title == "" {
 		out.Title = "Instagram chat"
 	}
-	if t.SlideMessages != nil && len(t.SlideMessages.Edges) > 0 && t.SlideMessages.Edges[0].Node != nil {
-		m := t.SlideMessages.Edges[0].Node
+	if m := latestVisibleMessage(t); m != nil {
 		attKind, attName := instagramMessagePreviewAttachment(m)
 		if preview, kind, name := domain.InferMessagePreview(m.TextBody, attKind, attName); preview != "" {
 			out.Snippet = preview
@@ -183,6 +182,26 @@ func mapThread(t *slidetypes.ThreadInfo, viewer string) thread {
 		}
 	}
 	return out
+}
+
+func isReactionActionLog(m *slidetypes.Message) bool {
+	if m == nil {
+		return false
+	}
+	admin, ok := m.Content.Content.(*slidetypes.MessageContentAdminText)
+	return ok && admin != nil && admin.IsReactionActionLog
+}
+
+func latestVisibleMessage(t *slidetypes.ThreadInfo) *slidetypes.Message {
+	if t == nil || t.SlideMessages == nil {
+		return nil
+	}
+	for _, edge := range t.SlideMessages.Edges {
+		if edge.Node != nil && !isReactionActionLog(edge.Node) {
+			return edge.Node
+		}
+	}
+	return nil
 }
 
 func instagramMessagePreviewAttachment(m *slidetypes.Message) (kind, name string) {

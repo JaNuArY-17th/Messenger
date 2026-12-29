@@ -31,7 +31,6 @@ final class InstagramStore: MessagingSession {
     var blockedThreads: [String: Bool] = [:]
     var selectedThreadID: String?
     var renderedMessages: [Message] { selectedThreadID.flatMap { messageCache[$0] } ?? [] }
-    var isE2EEPinChallengeActive: Bool { false }
     var canCreatePollInActiveThread: Bool { false }
     var pastedImagesByThread: [String: [PastedChatImage]] = [:]
     var sendingPastedThreadID: String?

@@ -24,6 +24,7 @@ type AuthUser struct {
 	Username    string
 	DisplayName string
 	Phone       string
+	AvatarURL   string
 	IsPremium   bool
 }
 
@@ -63,6 +64,7 @@ type Client interface {
 	MarkRead(ctx context.Context, threadID string, req ReadRequest) error
 	SendTyping(ctx context.Context, threadID string, req TypingRequest) error
 	DownloadMedia(ctx context.Context, threadID string, msgID int64) (MediaDownload, error)
+	DownloadAvatar(ctx context.Context, peerID string, photoID int64) (MediaDownload, error)
 
 	// Thread actions & metadata
 	SetMuted(ctx context.Context, threadID string, muted bool) error

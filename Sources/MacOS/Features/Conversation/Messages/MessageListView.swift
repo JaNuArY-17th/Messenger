@@ -125,13 +125,22 @@ struct MessageListView: View {
                                                snippet: resolved.snippet, targetID: target, attachment: resolved.attachment)
                 }
             }
-            result.append(.message(
-                id: msg.id,
-                message: msg,
-                grouping: store.messageGroupingInfo(for: msg.id),
-                isFirstMessage: idx == 0,
-                isHighlighted: highlightedMessageID == msg.id
-            ))
+            let originalGrouping = store.messageGroupingInfo(for: msg.id)
+            let chunks = LongMessageSplitter.split(msg)
+            let isHighlighted = highlightedMessageID == msg.id
+            for chunk in chunks {
+                result.append(.message(
+                    id: chunk.rowID,
+                    message: chunk.message,
+                    grouping: LongMessageSplitter.groupingInfo(
+                        original: originalGrouping,
+                        chunkIndex: chunk.chunkIndex,
+                        chunkCount: chunk.chunkCount
+                    ),
+                    isFirstMessage: idx == 0 && chunk.chunkIndex == 0,
+                    isHighlighted: isHighlighted
+                ))
+            }
         }
         if store.isOtherTyping {
             let resolved = TypingIndicatorDisplay.resolvedSenders(

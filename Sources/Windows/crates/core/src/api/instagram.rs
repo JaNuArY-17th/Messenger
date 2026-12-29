@@ -117,7 +117,7 @@ impl InstagramMessage {
             sender_name: if self.outgoing { "You".into() } else { self.sender_name.clone() },
             sender_id: Some(self.sender_id.clone()),
             is_outgoing: self.outgoing,
-            text: self.body.clone(),
+            text: crate::model::trim_trailing_empty_lines(&self.body),
             timestamp_text: time.time,
             timestamp_ms: Some(self.timestamp).filter(|ms| *ms > 0),
             section_timestamp: time.section,

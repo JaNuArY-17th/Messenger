@@ -4,6 +4,8 @@ import UniformTypeIdentifiers
 import UserNotifications
 
 struct SettingsView: View {
+    @AppStorage("messenger.navigationPosition") private var navigationPosition = NavigationPosition.left.rawValue
+    @AppStorage("messenger.navigationTabStyle") private var navigationTabStyle = NavigationTabStyle.iconAndName.rawValue
     @Bindable var store: WorkspaceStore
     @Binding var appearanceColorScheme: String
     @Binding var liquidGlassEnabled: Bool
@@ -375,6 +377,33 @@ struct SettingsView: View {
                         ),
                         label: { $0.title }
                     )
+                }
+
+                rowDivider
+
+                settingsRow(title: store.l10n.text("Vị trí điều hướng", "Navigation position")) {
+                    segmentedPills(
+                        items: NavigationPosition.allCases,
+                        selection: Binding(
+                            get: { NavigationPosition(rawValue: navigationPosition) ?? .left },
+                            set: { navigationPosition = $0.rawValue }
+                        ),
+                        label: { $0 == .left ? store.l10n.text("Bên trái", "Left") : store.l10n.text("Trên header", "Header") }
+                    )
+                }
+
+                if navigationPosition == NavigationPosition.header.rawValue {
+                    rowDivider
+                    settingsRow(title: store.l10n.text("Tab điều hướng", "Navigation tabs")) {
+                        segmentedPills(
+                            items: NavigationTabStyle.allCases,
+                            selection: Binding(
+                                get: { NavigationTabStyle(rawValue: navigationTabStyle) ?? .iconAndName },
+                                set: { navigationTabStyle = $0.rawValue }
+                            ),
+                            label: { $0 == .iconOnly ? store.l10n.text("Chỉ icon", "Icon only") : store.l10n.text("Icon và tên", "Icon and name") }
+                        )
+                    }
                 }
 
                 rowDivider

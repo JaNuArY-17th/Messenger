@@ -22,6 +22,13 @@ struct PhotoViewerOverlay: View {
     @State private var isLoading = false
     @State private var saveError: String?
 
+    @State private var zoomScale: CGFloat = PhotoViewerZoomMath.minScale
+    @State private var panOffset: CGSize = .zero
+    @State private var dragStartOffset: CGSize?
+    @State private var isDraggingImage = false
+    @State private var isHoveringImage = false
+    @State private var didSetGrabCursor = false
+
     @State private var videoPlayer: AVPlayer?
     @State private var videoLocalFile: URL?
     @State private var videoIsImportedFile = false
@@ -103,14 +110,139 @@ struct PhotoViewerOverlay: View {
                 if let item = selectedItem, item.isVideo {
                     videoStage(item: item, geometry: geometry, l10n: l10n)
                 } else if let image {
-                    Image(nsImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .padding(.horizontal, 82)
-                        .padding(.top, 82)
-                        .padding(.bottom, mediaItems.count > 1 ? 116 : 28)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .accessibilityLabel(l10n.chat.mediaPhoto)
+                    let bottomPad: CGFloat = mediaItems.count > 1 ? 116 : 28
+                    let availableImageSize = CGSize(
+                        width: max(1, geometry.size.width - 164),
+                        height: max(1, geometry.size.height - 82 - bottomPad)
+                    )
+                    let fittedImageSize = PhotoViewerZoomMath.fittedSize(
+                        imageSize: image.size,
+                        availableSize: availableImageSize
+                    )
+                    let stageCenter = CGPoint(
+                        x: geometry.size.width / 2,
+                        y: 82 + availableImageSize.height / 2
+                    )
+                    let thumbnailReserve: CGFloat = mediaItems.count > 1 ? 94 : 0
+
+                    ZStack {
+                        Image(nsImage: image)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: fittedImageSize.width, height: fittedImageSize.height)
+                            .scaleEffect(zoomScale)
+                            .offset(panOffset)
+                            .accessibilityLabel(l10n.chat.mediaPhoto)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.horizontal, 82)
+                    .padding(.top, 82)
+                    .padding(.bottom, bottomPad)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 2)
+                            .onChanged { value in
+                                guard interactionEnabled, zoomScale > PhotoViewerZoomMath.minScale + 0.001 else { return }
+                                if dragStartOffset == nil {
+                                    dragStartOffset = panOffset
+                                    isDraggingImage = true
+                                    updateCursor()
+                                }
+                                let base = dragStartOffset ?? panOffset
+                                let next = CGSize(
+                                    width: base.width + value.translation.width,
+                                    height: base.height + value.translation.height
+                                )
+                                panOffset = PhotoViewerZoomMath.clampedOffset(
+                                    next,
+                                    scale: zoomScale,
+                                    fittedSize: fittedImageSize,
+                                    viewportSize: availableImageSize
+                                )
+                            }
+                            .onEnded { _ in
+                                dragStartOffset = nil
+                                isDraggingImage = false
+                                updateCursor()
+                            }
+                    )
+                    .onTapGesture(count: 2) { location in
+                        guard interactionEnabled else { return }
+                        let anchorFromCenter = CGPoint(
+                            x: location.x - stageCenter.x,
+                            y: location.y - stageCenter.y
+                        )
+                        let target = zoomScale > PhotoViewerZoomMath.minScale + 0.01
+                            ? PhotoViewerZoomMath.minScale
+                            : PhotoViewerZoomMath.doubleTapScale
+                        applyZoom(
+                            targetScale: target,
+                            anchorFromCenter: anchorFromCenter,
+                            fittedSize: fittedImageSize,
+                            viewportSize: availableImageSize,
+                            animated: true
+                        )
+                    }
+                    .onHover { hovering in
+                        isHoveringImage = hovering
+                        updateCursor()
+                    }
+                    .overlay {
+                        PhotoViewerScrollMagnifyMonitor(
+                            isEnabled: interactionEnabled,
+                            isZoomed: { zoomScale > PhotoViewerZoomMath.minScale + 0.001 },
+                            onMagnify: { magnification, anchor in
+                                let anchorFromCenter = CGPoint(
+                                    x: anchor.x - stageCenter.x,
+                                    y: anchor.y - stageCenter.y
+                                )
+                                applyZoom(
+                                    targetScale: zoomScale * (1 + magnification),
+                                    anchorFromCenter: anchorFromCenter,
+                                    fittedSize: fittedImageSize,
+                                    viewportSize: availableImageSize,
+                                    animated: false
+                                )
+                            },
+                            onWheelZoom: { delta, isPrecise, anchor in
+                                let anchorFromCenter = CGPoint(
+                                    x: anchor.x - stageCenter.x,
+                                    y: anchor.y - stageCenter.y
+                                )
+                                let sensitivity: CGFloat = isPrecise ? 0.012 : 0.14
+                                let factor = exp(delta * sensitivity)
+                                applyZoom(
+                                    targetScale: zoomScale * factor,
+                                    anchorFromCenter: anchorFromCenter,
+                                    fittedSize: fittedImageSize,
+                                    viewportSize: availableImageSize,
+                                    animated: false
+                                )
+                            },
+                            onTrackpadPan: { delta in
+                                let next = CGSize(
+                                    width: panOffset.width + delta.width,
+                                    height: panOffset.height + delta.height
+                                )
+                                panOffset = PhotoViewerZoomMath.clampedOffset(
+                                    next,
+                                    scale: zoomScale,
+                                    fittedSize: fittedImageSize,
+                                    viewportSize: availableImageSize
+                                )
+                            }
+                        )
+                        .padding(.bottom, thumbnailReserve)
+                        .allowsHitTesting(false)
+                    }
+                    .onChange(of: geometry.size) { _, _ in
+                        panOffset = PhotoViewerZoomMath.clampedOffset(
+                            panOffset,
+                            scale: zoomScale,
+                            fittedSize: fittedImageSize,
+                            viewportSize: availableImageSize
+                        )
+                    }
                 } else if isLoading {
                     SkeletonBone(
                         width: min(440, max(240, geometry.size.width * 0.45)),
@@ -197,6 +329,27 @@ struct PhotoViewerOverlay: View {
                 moveSelection(by: 1)
                 return .handled
             }
+            .onKeyPress(characters: CharacterSet(charactersIn: "+=")) { _ in
+                guard interactionEnabled, selectedItem?.isVideo != true, let image else { return .ignored }
+                let bottomPad: CGFloat = mediaItems.count > 1 ? 116 : 28
+                let available = CGSize(width: max(1, geometry.size.width - 164), height: max(1, geometry.size.height - 82 - bottomPad))
+                let fitted = PhotoViewerZoomMath.fittedSize(imageSize: image.size, availableSize: available)
+                applyZoom(targetScale: zoomScale * 1.25, anchorFromCenter: .zero, fittedSize: fitted, viewportSize: available, animated: true)
+                return .handled
+            }
+            .onKeyPress(characters: CharacterSet(charactersIn: "-")) { _ in
+                guard interactionEnabled, selectedItem?.isVideo != true, let image else { return .ignored }
+                let bottomPad: CGFloat = mediaItems.count > 1 ? 116 : 28
+                let available = CGSize(width: max(1, geometry.size.width - 164), height: max(1, geometry.size.height - 82 - bottomPad))
+                let fitted = PhotoViewerZoomMath.fittedSize(imageSize: image.size, availableSize: available)
+                applyZoom(targetScale: zoomScale / 1.25, anchorFromCenter: .zero, fittedSize: fitted, viewportSize: available, animated: true)
+                return .handled
+            }
+            .onKeyPress(characters: CharacterSet(charactersIn: "0")) { _ in
+                guard interactionEnabled, selectedItem?.isVideo != true, image != nil else { return .ignored }
+                resetZoom(animated: true)
+                return .handled
+            }
             .onExitCommand {
                 guard interactionEnabled else { return }
                 close()
@@ -204,11 +357,17 @@ struct PhotoViewerOverlay: View {
             .onAppear { isFocused = interactionEnabled }
             .onChange(of: interactionEnabled) { _, enabled in
                 isFocused = enabled
+                if !enabled {
+                    dragStartOffset = nil
+                    isDraggingImage = false
+                    updateCursor()
+                }
             }
             .onChange(of: store.selectedThreadID) { _, _ in
                 close()
             }
             .onChange(of: selectedURL) { _, _ in
+                resetZoom(animated: false)
                 teardownVideo()
             }
             .onChange(of: mediaItems.map(\.url)) { _, urls in
@@ -217,6 +376,8 @@ struct PhotoViewerOverlay: View {
                 }
             }
             .onDisappear {
+                resetZoom(animated: false)
+                restoreCursorIfNeeded()
                 teardownVideo()
             }
             .task(id: selectedURL) {
@@ -582,7 +743,74 @@ struct PhotoViewerOverlay: View {
         }
     }
 
+    private func applyZoom(
+        targetScale: CGFloat,
+        anchorFromCenter: CGPoint,
+        fittedSize: CGSize,
+        viewportSize: CGSize,
+        animated: Bool
+    ) {
+        let next = PhotoViewerZoomMath.zoomedState(
+            currentScale: zoomScale,
+            currentOffset: panOffset,
+            targetScale: targetScale,
+            anchorFromCenter: anchorFromCenter,
+            fittedSize: fittedSize,
+            viewportSize: viewportSize
+        )
+        let update = {
+            zoomScale = next.scale
+            panOffset = next.offset
+        }
+        if animated {
+            withAnimation(.spring(duration: 0.24, bounce: 0.0), update)
+        } else {
+            update()
+        }
+        if next.scale <= PhotoViewerZoomMath.minScale + 0.001 {
+            dragStartOffset = nil
+            isDraggingImage = false
+        }
+        updateCursor()
+    }
+
+    private func resetZoom(animated: Bool) {
+        dragStartOffset = nil
+        isDraggingImage = false
+        let update = {
+            zoomScale = PhotoViewerZoomMath.minScale
+            panOffset = .zero
+        }
+        if animated {
+            withAnimation(.spring(duration: 0.24, bounce: 0.0), update)
+        } else {
+            update()
+        }
+        updateCursor()
+    }
+
+    private func updateCursor() {
+        let isZoomed = zoomScale > PhotoViewerZoomMath.minScale + 0.001
+        if interactionEnabled && isZoomed && isDraggingImage {
+            NSCursor.closedHand.set()
+            didSetGrabCursor = true
+        } else if interactionEnabled && isZoomed && isHoveringImage {
+            NSCursor.openHand.set()
+            didSetGrabCursor = true
+        } else {
+            restoreCursorIfNeeded()
+        }
+    }
+
+    private func restoreCursorIfNeeded() {
+        guard didSetGrabCursor else { return }
+        NSCursor.arrow.set()
+        didSetGrabCursor = false
+    }
+
     private func close() {
+        resetZoom(animated: false)
+        restoreCursorIfNeeded()
         teardownVideo()
         store.previewImageURL = nil
     }

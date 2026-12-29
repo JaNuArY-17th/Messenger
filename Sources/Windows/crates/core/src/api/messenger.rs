@@ -467,7 +467,7 @@ impl MessagesPage {
                     sender_id: Some(row.sender_id.clone()),
                     sender_avatar_url: row.sender_avatar_url.clone().filter(|url| !url.is_empty()),
                     is_outgoing: row.outgoing,
-                    text: if is_placeholder { String::new() } else { row.body.clone() },
+                    text: if is_placeholder { String::new() } else { crate::model::trim_trailing_empty_lines(&row.body) },
                     timestamp_text: time.time,
                     timestamp_ms,
                     section_timestamp: time.section,

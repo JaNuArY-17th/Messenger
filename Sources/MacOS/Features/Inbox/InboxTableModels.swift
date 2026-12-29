@@ -209,21 +209,31 @@ enum InboxRowImageCache {
         return image
     }
 
-    static func fallbackInitialsImage(title: String, size: CGFloat, isDark: Bool) -> NSImage {
+    static func colorHexKey(_ color: NSColor) -> String {
+        guard let rgb = color.usingColorSpace(.sRGB) else { return "default" }
+        let r = Int((rgb.redComponent * 255).rounded())
+        let g = Int((rgb.greenComponent * 255).rounded())
+        let b = Int((rgb.blueComponent * 255).rounded())
+        return String(format: "%02x%02x%02x", r, g, b)
+    }
+
+    static func fallbackInitialsImage(
+        title: String,
+        size: CGFloat,
+        isDark: Bool,
+        backgroundColor: NSColor = .controlAccentColor
+    ) -> NSImage {
         let parts = title.split(separator: " ").prefix(2)
         let chars = parts.compactMap(\.first).map(String.init).joined().uppercased()
         let text = chars.isEmpty ? "M" : chars
-        let key = "\(text)@\(Int(size.rounded())):\(isDark)" as NSString
+        let colorKey = colorHexKey(backgroundColor)
+        let key = "\(text)@\(Int(size.rounded())):\(isDark):\(colorKey)" as NSString
         if let cached = initialsCache.object(forKey: key) {
             return cached
         }
         let img = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
-            NSBezierPath(ovalIn: rect).addClip()
-            let grad = NSGradient(
-                starting: NSColor.controlAccentColor.withAlphaComponent(0.75),
-                ending: NSColor.systemPurple.withAlphaComponent(0.65)
-            )
-            grad?.draw(in: rect, angle: -45)
+            backgroundColor.setFill()
+            NSBezierPath(ovalIn: rect).fill()
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: GoogleSansFont.nsFont(size: size * 0.38, weight: .semibold),
                 .foregroundColor: NSColor.white

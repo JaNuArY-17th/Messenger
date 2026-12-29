@@ -88,7 +88,7 @@ func TestHybridThreadMigrationPreservesMetadata(t *testing.T) {
 	if _, err := db.Exec(`
 		INSERT INTO backend_meta VALUES ('messenger_user_id', '1');
 		INSERT INTO threads (id, title, snippet, updated_at, unread, folder, is_group, is_e2ee) VALUES ('100', 'Old', '', 10, 0, 'inbox', 0, 0), ('200', '', '', 20, 0, 'inbox', 0, 1);
-		INSERT INTO thread_mutes VALUES ('100', 1);
+		INSERT INTO thread_mutes (thread_id, muted) VALUES ('100', 1);
 		INSERT INTO pinned_messages VALUES ('100', 'm1', 50);
 		INSERT INTO drafts VALUES ('1', '100', 'unsent draft', 60);
 		INSERT INTO thread_message_ranges VALUES ('100', 1, 70);

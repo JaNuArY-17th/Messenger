@@ -25,6 +25,7 @@ final class ChatRowHeightCache {
         let reply: ReplyPreview?
         let hasPoll: Bool
         let isSystemMessage: Bool
+        let isUnsent: Bool
         let hasDeliveryOrReceipts: Bool
         let mentions: [MessageMention]?
     }
@@ -69,6 +70,7 @@ final class ChatRowHeightCache {
                 reply: msg.replyTo,
                 hasPoll: msg.poll != nil,
                 isSystemMessage: msg.isSystemMessage,
+                isUnsent: msg.isEffectivelyUnsent,
                 hasDeliveryOrReceipts: hasDeliveryOrReceipts,
                 mentions: msg.mentions
             )
@@ -144,6 +146,14 @@ final class ChatRowHeightCache {
             // header line + spacing (4) + quote padding (14)
             // (VStack spacing 3 cancels replyPreview's padding(.bottom, -3))
             total += replyHeaderHeight + 4 + min(maxQuoteTextHeight, ceil(rect.height)) + 14
+        }
+
+        if msg.isEffectivelyUnsent {
+            let vPad: CGFloat = config.isCompact ? 14 : 18
+            let font = GoogleSansFont.nsFont(size: config.fontSize, weight: .regular)
+            let lineH = MetaEmojiText.fixedLineHeight(for: font)
+            total += max(config.isCompact ? 30 : 34, lineH + vPad)
+            return max(config.isCompact ? 30 : 34, ceil(total))
         }
 
         // Attachments
@@ -252,11 +262,10 @@ final class ChatRowHeightCache {
             mentions: message.mentions,
             mentionFont: boldFont
         )
-        let rect = attr.boundingRect(
-            with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading]
-        )
-        let minLine = MetaEmojiText.fixedLineHeight(for: font)
-        return max(minLine, ceil(rect.height))
+        return MessageAttributedTextView.measureSize(
+            attributedString: attr,
+            font: font,
+            maxWidth: maxTextWidth
+        ).height
     }
 }

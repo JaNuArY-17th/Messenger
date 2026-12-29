@@ -24,10 +24,7 @@ func snapshotUnread(t *slidetypes.ThreadInfo, viewer string) bool {
 	if t.MarkedAsUnread {
 		return true
 	}
-	if t.SlideMessages == nil || len(t.SlideMessages.Edges) == 0 {
-		return false
-	}
-	m := t.SlideMessages.Edges[0].Node
+	m := latestVisibleMessage(t)
 	if m == nil || m.SenderFBID == 0 || strconv.FormatInt(m.SenderFBID, 10) == viewer {
 		return false
 	}
@@ -75,7 +72,7 @@ func (s *runtimeState) unreadEventLocked(event slidetypes.ClientEvent, ownFBID, 
 	}
 	switch e := d.Data.(type) {
 	case *slidetypes.NewMessageEvent:
-		if e.Message == nil || e.Message.SenderFBID == 0 || e.Message.SenderFBID == ownFBID {
+		if e.Message == nil || e.Message.SenderFBID == 0 || e.Message.SenderFBID == ownFBID || isReactionActionLog(e.Message) {
 			return
 		}
 		thread := d.ThreadIGID
@@ -131,8 +128,8 @@ func (s *runtimeState) unreadEventLocked(event slidetypes.ClientEvent, ownFBID, 
 func (s *runtimeState) applyUnreadLocked(t *slidetypes.ThreadInfo, item *thread) {
 	u := s.unread[t.ThreadID]
 	var latest int64
-	if t.SlideMessages != nil && len(t.SlideMessages.Edges) > 0 && t.SlideMessages.Edges[0].Node != nil {
-		latest = t.SlideMessages.Edges[0].Node.TimestampMS.UnixMilli()
+	if m := latestVisibleMessage(t); m != nil {
+		latest = m.TimestampMS.UnixMilli()
 	}
 	item.Unread = u.merge(item.Unread, latest)
 }
@@ -144,8 +141,8 @@ type unreadSnapshot struct {
 
 func makeUnreadSnapshot(t *slidetypes.ThreadInfo, viewer string) unreadSnapshot {
 	var latest int64
-	if t.SlideMessages != nil && len(t.SlideMessages.Edges) > 0 && t.SlideMessages.Edges[0].Node != nil {
-		latest = t.SlideMessages.Edges[0].Node.TimestampMS.UnixMilli()
+	if m := latestVisibleMessage(t); m != nil {
+		latest = m.TimestampMS.UnixMilli()
 	}
 	return unreadSnapshot{base: snapshotUnread(t, viewer), latest: latest}
 }

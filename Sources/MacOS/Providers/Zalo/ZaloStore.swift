@@ -84,7 +84,6 @@ final class ZaloStore: MessagingSession {
     var blockedThreads: [String: Bool] = [:]
     var selectedThreadID: String?
     var renderedMessages: [Message] { selectedThreadID.flatMap { messageCache[$0] } ?? [] }
-    var isE2EEPinChallengeActive: Bool { false }
     var canCreatePollInActiveThread: Bool { activeThreadIsGroup }
     var pastedImagesByThread: [String: [PastedChatImage]] = [:]
     var pendingFilesByThread: [String: [ZaloPendingFile]] = [:]

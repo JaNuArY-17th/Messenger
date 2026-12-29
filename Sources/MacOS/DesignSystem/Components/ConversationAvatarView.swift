@@ -6,6 +6,7 @@ struct ConversationAvatarView: View {
     let members: [ConversationAvatarMember]?
     let size: CGFloat
     var memberCount: Int? = nil
+    var fallbackColor: Color? = nil
     @State private var failedGroupURL: String?
 
     var body: some View {
@@ -17,7 +18,7 @@ struct ConversationAvatarView: View {
             let maxAvatarTiles = showCountBadge ? min(3, selected.count) : selected.count
             let tileCount = showCountBadge ? maxAvatarTiles + 1 : maxAvatarTiles
             if tileCount == 1 && !showCountBadge {
-                CachedAvatarView(urlString: selected[0].avatarURL, title: selected[0].name, size: size)
+                CachedAvatarView(urlString: selected[0].avatarURL, title: selected[0].name, size: size, fallbackColor: fallbackColor)
             } else {
                 let diameter = tileCount >= 4 ? size * 0.54 : size * 0.62
                 ZStack {
@@ -27,7 +28,7 @@ struct ConversationAvatarView: View {
                             if showCountBadge && index == tileCount - 1 {
                                 memberCountBadge(count: totalCount, diameter: diameter)
                             } else {
-                                CachedAvatarView(urlString: selected[index].avatarURL, title: selected[index].name, size: diameter)
+                                CachedAvatarView(urlString: selected[index].avatarURL, title: selected[index].name, size: diameter, fallbackColor: fallbackColor)
                             }
                         }
                         .overlay { Circle().strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 1) }
@@ -38,7 +39,7 @@ struct ConversationAvatarView: View {
                 .frame(width: size, height: size)
             }
         } else {
-            CachedAvatarView(urlString: urlString, title: title, size: size, onLoadFailure: {
+            CachedAvatarView(urlString: urlString, title: title, size: size, fallbackColor: fallbackColor, onLoadFailure: {
                 if let urlString, !urlString.isEmpty {
                     failedGroupURL = urlString
                 }

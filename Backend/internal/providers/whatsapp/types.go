@@ -31,6 +31,7 @@ type StatusResponse struct {
 	Phone           string            `json:"phone"`
 	DisplayName     string            `json:"displayName"`
 	PushName        string            `json:"pushName"`
+	AvatarURL       string            `json:"avatarUrl,omitempty"`
 	AuthStep        string            `json:"authStep"` // idle|awaiting_qr|awaiting_pair_code|syncing|connected
 	QRCode          string            `json:"qrCode"`
 	PairCode        string            `json:"pairCode"`
@@ -69,6 +70,17 @@ type AuthCancelResponse struct {
 type OKResponse struct {
 	OK       bool  `json:"ok"`
 	Revision int64 `json:"revision"`
+}
+
+// RefreshAvatarsRequest matches POST /v1/whatsapp/avatars/refresh.
+type RefreshAvatarsRequest struct {
+	JIDs []string `json:"jids,omitempty"`
+}
+
+// RefreshAvatarsResponse matches POST /v1/whatsapp/avatars/refresh response.
+type RefreshAvatarsResponse struct {
+	Scheduled int   `json:"scheduled"`
+	Revision  int64 `json:"revision"`
 }
 
 // Label represents a WhatsApp Business/chat label synced via App State.
@@ -352,8 +364,11 @@ type Member struct {
 	LID          string `json:"lid,omitempty"`
 	Phone        string `json:"phone,omitempty"`
 	DisplayName  string `json:"displayName"`
+	PushName     string `json:"pushName,omitempty"`
+	BusinessName string `json:"businessName,omitempty"`
 	IsAdmin      bool   `json:"isAdmin"`
 	IsSuperAdmin bool   `json:"isSuperAdmin"`
+	IsSelf       bool   `json:"isSelf,omitempty"`
 	AvatarURL    string `json:"avatarUrl,omitempty"`
 }
 
