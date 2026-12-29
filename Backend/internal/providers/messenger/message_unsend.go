@@ -88,7 +88,7 @@ func registerMessageUnsendRoute(mux *http.ServeMux, state *messengerRuntime) {
 				http.Error(w, "can only unsend your own messages for everyone", http.StatusForbidden)
 				return
 			}
-			sender, ok := state.e2eeSenderForActions(state.userID)
+			sender, selfUserID, ok := state.e2eeSenderForActions(ctx)
 			if !ok {
 				http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
 				return
@@ -98,7 +98,7 @@ func registerMessageUnsendRoute(mux *http.ServeMux, state *messengerRuntime) {
 				http.Error(w, "thread unavailable", http.StatusBadRequest)
 				return
 			}
-			key, keyErr := buildE2EEMessageKey(chatJID, messageID, msgCtx.senderID, state.userID, msgCtx.isGroup)
+			key, keyErr := buildE2EEMessageKey(chatJID, messageID, msgCtx.senderID, selfUserID, msgCtx.isGroup)
 			if keyErr != nil {
 				http.Error(w, "message key unavailable", http.StatusInternalServerError)
 				return
@@ -128,7 +128,14 @@ func registerMessageUnsendRoute(mux *http.ServeMux, state *messengerRuntime) {
 		state.mu.RLock()
 		client, status, executor := state.client, state.status, state.unsendTaskExecutor
 		state.mu.RUnlock()
-		if client == nil || status != "connected" {
+		if executor == nil && (client == nil || status != "connected") {
+			liveClient, _, ok := waitForLightspeedReady(ctx, state, 8*time.Second)
+			if !ok {
+				http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
+				return
+			}
+			client = liveClient
+		} else if client == nil || status != "connected" {
 			http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
 			return
 		}

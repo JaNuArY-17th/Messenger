@@ -93,7 +93,14 @@ func registerPollRoutes(mux *http.ServeMux, state *messengerRuntime) {
 		state.mu.RLock()
 		client, status, executor := state.client, state.status, state.pollTaskExecutor
 		state.mu.RUnlock()
-		if client == nil || status != "connected" {
+		if executor == nil && (client == nil || status != "connected") {
+			liveClient, _, ok := waitForLightspeedReady(r.Context(), state, 8*time.Second)
+			if !ok {
+				http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
+				return
+			}
+			client = liveClient
+		} else if client == nil || status != "connected" {
 			http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
 			return
 		}
@@ -169,7 +176,14 @@ func registerPollRoutes(mux *http.ServeMux, state *messengerRuntime) {
 		state.mu.RLock()
 		client, status, executor := state.client, state.status, state.pollTaskExecutor
 		state.mu.RUnlock()
-		if client == nil || status != "connected" {
+		if executor == nil && (client == nil || status != "connected") {
+			liveClient, _, ok := waitForLightspeedReady(r.Context(), state, 8*time.Second)
+			if !ok {
+				http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
+				return
+			}
+			client = liveClient
+		} else if client == nil || status != "connected" {
 			http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
 			return
 		}
@@ -248,7 +262,14 @@ func registerPollRoutes(mux *http.ServeMux, state *messengerRuntime) {
 		state.mu.RLock()
 		client, status, executor := state.client, state.status, state.pollTaskExecutor
 		state.mu.RUnlock()
-		if client == nil || status != "connected" {
+		if executor == nil && (client == nil || status != "connected") {
+			liveClient, _, ok := waitForLightspeedReady(r.Context(), state, 8*time.Second)
+			if !ok {
+				http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
+				return
+			}
+			client = liveClient
+		} else if client == nil || status != "connected" {
 			http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
 			return
 		}

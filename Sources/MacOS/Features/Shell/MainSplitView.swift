@@ -135,7 +135,7 @@ struct MainSplitView: View {
                             }
 
                             Color.clear
-                                .frame(width: isChatListCollapsed ? 0 : 12, height: 1)
+                                .frame(width: isChatListCollapsed || navigationPosition == NavigationPosition.header.rawValue ? 0 : 12, height: 1)
 
                             ZStack {
                                 VStack(spacing: 0) {

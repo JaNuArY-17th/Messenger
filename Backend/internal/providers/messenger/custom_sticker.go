@@ -102,12 +102,8 @@ func registerCustomStickerRoute(mux *http.ServeMux, state *messengerRuntime) {
 			http.Error(w, "thread unavailable", http.StatusBadRequest)
 			return
 		}
-		state.mu.RLock()
-		client, status := state.client, state.status
-		waClient, selfUserID, owner := state.waClient, state.userID, state.waClientUserID
-		state.mu.RUnlock()
-		if selfUserID <= 0 || (isE2EE && (waClient == nil || owner != selfUserID || !waClient.IsConnected() || !waClient.IsLoggedIn())) ||
-			(!isE2EE && (client == nil || status != "connected")) {
+		client, waClient, selfUserID, ok := waitForConversationConnection(r.Context(), state, isE2EE)
+		if !ok {
 			http.Error(w, "Messenger is not connected for this conversation", http.StatusServiceUnavailable)
 			return
 		}

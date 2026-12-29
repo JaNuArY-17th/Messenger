@@ -280,3 +280,8 @@ public enum NavigationTabStyle: String, CaseIterable, Identifiable, Sendable {
     case iconAndName, iconOnly
     public var id: String { rawValue }
 }
+
+public enum HeaderTabAlignment: String, CaseIterable, Identifiable, Sendable {
+    case left, center
+    public var id: String { rawValue }
+}

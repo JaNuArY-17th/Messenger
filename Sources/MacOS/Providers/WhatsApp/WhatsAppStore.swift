@@ -552,18 +552,27 @@ final class WhatsAppStore: MessagingSession {
                 if self.historySync?.isActive == true {
                     await self.refreshSyncStatus()
                 }
-                if let rev = try? await api.revision(), Int(rev) != self.latestRevision {
-                    let inboxOK = await self.performRefreshInbox(loadMore: false, updateRevision: false)
-                    var messagesOK = true
-                    if let tid = self.selectedThreadID {
-                        messagesOK = await self.performLoadMessages(threadId: tid, reset: true)
-                        if self.activeThreadIsGroup && !self.threadParticipants.isEmpty {
-                            self.loadThreadParticipants()
+                if let rev = try? await api.revision() {
+                    if self.recoveryState == .offline || self.recoveryState == .reconnecting {
+                        if let status = try? await api.status() {
+                            self.recoveryState = status.connected ? .online : .reconnecting
                         }
                     }
-                    if inboxOK && messagesOK && self.sessionEpoch == epoch && !Task.isCancelled {
-                        self.latestRevision = Int(rev)
+                    if Int(rev) != self.latestRevision {
+                        let inboxOK = await self.performRefreshInbox(loadMore: false, updateRevision: false)
+                        var messagesOK = true
+                        if let tid = self.selectedThreadID {
+                            messagesOK = await self.performLoadMessages(threadId: tid, reset: true)
+                            if self.activeThreadIsGroup && !self.threadParticipants.isEmpty {
+                                self.loadThreadParticipants()
+                            }
+                        }
+                        if inboxOK && messagesOK && self.sessionEpoch == epoch && !Task.isCancelled {
+                            self.latestRevision = Int(rev)
+                        }
                     }
+                } else if self.recoveryState == .online {
+                    self.recoveryState = .reconnecting
                 }
             }
         }
@@ -576,12 +585,20 @@ final class WhatsAppStore: MessagingSession {
     }
 
     func forceSync() {
+        if recoveryState != .offline {
+            recoveryState = .syncing
+        }
         Task {
             await refreshSyncStatus()
             await refreshLabels()
             await refreshInbox()
             if let tid = selectedThreadID {
                 await loadMessages(threadId: tid, reset: true)
+            }
+            if let api, let status = try? await api.status() {
+                recoveryState = status.connected ? .online : .reconnecting
+            } else if recoveryState == .syncing {
+                recoveryState = .offline
             }
         }
     }

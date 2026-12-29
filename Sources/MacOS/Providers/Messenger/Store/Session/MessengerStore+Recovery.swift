@@ -43,30 +43,55 @@ extension MessengerStore {
     func observeBackendConnection(_ status: String) {
         let previous = sessionService.backendConnectionStatus
         sessionService.backendConnectionStatus = status
-        guard sessionService.networkAvailable != false else { return }
-        if status == "reconnecting" || status == "disconnected" || status == "error" {
+        if status == "connected", sessionService.networkAvailable == false {
+            sessionService.networkAvailable = true
+        }
+        guard status == "connected" || sessionService.networkAvailable != false else { return }
+        switch BackendConnectionTransition.evaluate(previous: previous, current: status, needsRecovery: sessionService.needsRecovery) {
+        case .setReconnecting:
             if previous == "connected", sessionService.recoveryTask == nil {
                 sessionService.needsRecovery = true
             }
-            if sessionService.recoveryTask == nil, sessionService.recoveryState != .failed {
+            if sessionService.recoveryTask == nil, sessionService.recoveryState != .failed, sessionService.recoveryState != .expired {
                 sessionService.recoveryState = .reconnecting
             }
-        } else if status == "connected" {
-            if sessionService.needsRecovery, sessionService.recoveryTask == nil {
+        case .scheduleForceSync:
+            if sessionService.recoveryTask == nil, sessionService.recoveryState != .failed, sessionService.recoveryState != .expired {
                 scheduleRecovery()
-            } else if sessionService.recoveryTask == nil, sessionService.recoveryState != .failed {
+            }
+        case .refreshLocal:
+            sessionService.needsRecovery = false
+            if sessionService.recoveryTask == nil, sessionService.recoveryState != .failed, sessionService.recoveryState != .expired {
+                sessionService.recoveryState = .online
+                refreshAfterTransientReconnect()
+            }
+        case .setOnline:
+            if sessionService.recoveryTask == nil, sessionService.recoveryState != .failed, sessionService.recoveryState != .expired {
                 sessionService.recoveryState = .online
             }
-        } else if sessionService.recoveryTask == nil {
-            sessionService.recoveryState = .reconnecting
         }
     }
 
-    func scheduleRecovery() {
+    private func refreshAfterTransientReconnect() {
+        guard let socketPath = nativeBackendSocketPath,
+              let accountID = BackendProcess.shared.activeAccountID else { return }
+        let generation = sessionService.recoveryGeneration
+        Task { [weak self] in
+            guard let self, self.sessionService.recoveryGeneration == generation,
+                  self.nativeBackendSocketPath == socketPath,
+                  BackendProcess.shared.activeAccountID == accountID else { return }
+            try? await self.loadNativeThreads(socketPath: socketPath)
+            if let threadID = self.selectedThreadID {
+                try? await self.loadNativeMessages(threadID: threadID, socketPath: socketPath)
+            }
+        }
+    }
+
+    func scheduleRecovery(ignorePathMonitor: Bool = false) {
         guard let socketPath = nativeBackendSocketPath,
               let accountID = BackendProcess.shared.activeAccountID else { return }
         sessionService.needsRecovery = true
-        guard sessionService.networkAvailable != false else {
+        guard ignorePathMonitor || sessionService.networkAvailable != false else {
             sessionService.recoveryState = .offline
             return
         }
@@ -88,7 +113,7 @@ extension MessengerStore {
             while !Task.isCancelled, self.sessionService.recoveryGeneration == generation,
                   self.nativeBackendSocketPath == socketPath,
                   BackendProcess.shared.activeAccountID == accountID,
-                  self.sessionService.networkAvailable != false {
+                  (ignorePathMonitor || self.sessionService.networkAvailable != false) {
                 do {
                     if !snapshotLoaded {
                         self.sessionService.recoveryState = .syncing
@@ -101,6 +126,9 @@ extension MessengerStore {
                         try await self.loadNativeMessages(threadID: threadID, socketPath: socketPath)
                     }
                     guard !Task.isCancelled, self.sessionService.recoveryGeneration == generation else { return }
+                    if self.sessionService.networkAvailable == false {
+                        self.sessionService.networkAvailable = true
+                    }
                     self.sessionService.needsRecovery = false
                     self.sessionService.recoveryState = self.sessionService.backendConnectionStatus == "connected" ? .online : .reconnecting
                     self.refreshThreadBackfillSettings()
@@ -110,6 +138,10 @@ extension MessengerStore {
                     if !RecoveryRetryPolicy.isTransient(error) {
                         self.sessionService.recoveryState = RecoveryRetryPolicy.isExpired(error) ? .expired : .failed
                         self.sessionService.needsRecovery = false
+                        return
+                    }
+                    if ignorePathMonitor && self.sessionService.networkAvailable == false {
+                        self.sessionService.recoveryState = .offline
                         return
                     }
                     self.sessionService.recoveryState = .reconnecting

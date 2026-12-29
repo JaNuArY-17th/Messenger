@@ -45,7 +45,14 @@ func registerReactionRoutes(mux *http.ServeMux, state *messengerRuntime) {
 		state.mu.RLock()
 		client, status, actorID, executor := state.client, state.status, state.userID, state.reactionTaskExecutor
 		state.mu.RUnlock()
-		if client == nil || status != "connected" {
+		if executor == nil && (client == nil || status != "connected") {
+			liveClient, liveUserID, ok := waitForLightspeedReady(r.Context(), state, 8*time.Second)
+			if !ok {
+				http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
+				return
+			}
+			client, actorID = liveClient, liveUserID
+		} else if client == nil || status != "connected" {
 			http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
 			return
 		}
@@ -85,7 +92,7 @@ func registerReactionRoutes(mux *http.ServeMux, state *messengerRuntime) {
 // E2EE client and mirrors the result locally. An empty emoji removes the
 // reaction (connector HandleMatrixReactionRemove semantics, handlematrix.go:385).
 func reactE2EE(w http.ResponseWriter, r *http.Request, state *messengerRuntime, msg *messageActionContext, emoji string) {
-	sender, ok := state.e2eeSenderForActions(state.userID)
+	sender, selfUserID, ok := state.e2eeSenderForActions(r.Context())
 	if !ok {
 		http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
 		return
@@ -95,7 +102,7 @@ func reactE2EE(w http.ResponseWriter, r *http.Request, state *messengerRuntime, 
 		http.Error(w, "thread unavailable", http.StatusBadRequest)
 		return
 	}
-	key, err := buildE2EEMessageKey(chatJID, msg.id, msg.senderID, state.userID, msg.isGroup)
+	key, err := buildE2EEMessageKey(chatJID, msg.id, msg.senderID, selfUserID, msg.isGroup)
 	if err != nil {
 		http.Error(w, "message key unavailable", http.StatusInternalServerError)
 		return

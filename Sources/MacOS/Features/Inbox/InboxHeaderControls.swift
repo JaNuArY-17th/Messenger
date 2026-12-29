@@ -129,17 +129,21 @@ struct InboxSyncButton: View {
     @State private var rotating = false
 
     private var isSpinning: Bool {
-        state == .syncing || state == .reconnecting
+        state == .syncing
+    }
+
+    private var isWifiConnecting: Bool {
+        state == .reconnecting
     }
 
     private var isWarning: Bool {
-        state == .failed || state == .offline || state == .expired
+        state == .failed || state == .expired
     }
 
     private var iconName: String {
         switch state {
         case .expired: "exclamationmark.triangle"
-        case .offline: "wifi.slash"
+        case .offline, .reconnecting: "wifi"
         default: "arrow.triangle.2.circlepath"
         }
     }
@@ -147,7 +151,8 @@ struct InboxSyncButton: View {
     private var foregroundColor: Color {
         switch state {
         case .expired: .red
-        case .failed, .offline: .orange
+        case .failed: .orange
+        case .offline: .primary.opacity(0.35)
         default: .primary.opacity(0.85)
         }
     }
@@ -156,7 +161,7 @@ struct InboxSyncButton: View {
         switch state {
         case .expired:
             Color.red.opacity(colorScheme == .dark ? 0.22 : 0.14)
-        case .failed, .offline:
+        case .failed:
             Color.orange.opacity(colorScheme == .dark ? 0.22 : 0.14)
         default:
             Color.primary.opacity(colorScheme == .dark ? 0.13 : 0.08)
@@ -182,17 +187,30 @@ struct InboxSyncButton: View {
                 onSync()
             }
         } label: {
-            Image(systemName: iconName)
-                .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(foregroundColor)
-                .rotationEffect(.degrees(isSpinning && rotating && !reduceMotion ? 360 : 0))
-                .animation(
-                    isSpinning && !reduceMotion
-                        ? .linear(duration: 1.1).repeatForever(autoreverses: false)
-                        : .default,
-                    value: rotating
-                )
-                .frame(width: 34, height: 34)
+            Group {
+                if iconName == "wifi" {
+                    Image(systemName: "wifi")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(foregroundColor)
+                        .symbolEffect(
+                            .variableColor.iterative.dimInactiveLayers,
+                            options: .repeating,
+                            isActive: isWifiConnecting && !reduceMotion
+                        )
+                } else {
+                    Image(systemName: iconName)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(foregroundColor)
+                        .rotationEffect(.degrees(isSpinning && rotating && !reduceMotion ? 360 : 0))
+                        .animation(
+                            isSpinning && !reduceMotion
+                                ? .linear(duration: 1.1).repeatForever(autoreverses: false)
+                                : .default,
+                            value: rotating
+                        )
+                }
+            }
+            .frame(width: 34, height: 34)
                 .nativeGlass(in: Circle())
                 .overlay(alignment: .topTrailing) {
                     if isWarning {

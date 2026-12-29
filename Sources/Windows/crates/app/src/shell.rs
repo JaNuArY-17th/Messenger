@@ -375,7 +375,7 @@ impl Shell {
             .when(!self.inbox_collapsed, |row| {
                 row.child(
                     glass(px(PANEL_RADIUS), cx)
-                        .ml(px(GAP))
+                        .when(!header_navigation, |panel| panel.ml(px(GAP)))
                         .h_full()
                         .flex_none()
                         .w(px(sidebar))
@@ -383,7 +383,9 @@ impl Shell {
                         .child(self.inbox.clone()),
                 )
             })
-            .child(self.render_resize_handle(sidebar, cx))
+            .when(!header_navigation || !self.inbox_collapsed, |row| {
+                row.child(self.render_resize_handle(sidebar, cx))
+            })
             .child(glass(px(PANEL_RADIUS), cx).h_full().flex_1().min_w_0().overflow_hidden().map(|panel| {
                 if has_conversation {
                     panel.child(self.chat.clone())

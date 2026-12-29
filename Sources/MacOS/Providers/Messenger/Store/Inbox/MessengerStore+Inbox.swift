@@ -549,7 +549,7 @@ extension MessengerStore {
     }
 
     public func forceSync() {
-        scheduleRecovery()
+        scheduleRecovery(ignorePathMonitor: true)
     }
 
     public func refreshThreadBackfillSettings() {

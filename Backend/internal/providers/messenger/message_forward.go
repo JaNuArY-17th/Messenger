@@ -111,10 +111,18 @@ func registerMessageForwardRoutes(mux *http.ServeMux, state *messengerRuntime) {
 		state.mu.RLock()
 		client, status, executor := state.client, state.status, state.forwardTaskExecutor
 		state.mu.RUnlock()
-		if executor == nil && client != nil {
+		if executor == nil && (client == nil || status != "connected") {
+			liveClient, _, ok := waitForLightspeedReady(r.Context(), state, 8*time.Second)
+			if !ok {
+				http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
+				return
+			}
+			client = liveClient
+			executor = liveClient
+		} else if executor == nil {
 			executor = client
 		}
-		if executor == nil || status != "connected" {
+		if executor == nil || status != "connected" && client == nil {
 			http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
 			return
 		}

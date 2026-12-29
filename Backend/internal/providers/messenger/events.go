@@ -45,6 +45,7 @@ func registerEventRoute(mux *http.ServeMux, state *messengerRuntime) {
 			waitC = waitTimer.C
 			defer waitTimer.Stop()
 		}
+		initialStatus := ""
 		for {
 			changed := state.events.Snapshot()
 			var minSequence, maxSequence int64
@@ -57,6 +58,9 @@ func registerEventRoute(mux *http.ServeMux, state *messengerRuntime) {
 			state.mu.RUnlock()
 			if connectionStatus == "" {
 				connectionStatus = "disconnected"
+			}
+			if initialStatus == "" {
+				initialStatus = connectionStatus
 			}
 			response := domain.SyncEventResponse{Cursor: after, ConnectionStatus: connectionStatus, Events: []domain.SyncEvent{}}
 			if after > maxSequence || (after > 0 && minSequence > 0 && after < minSequence-1) {
@@ -86,7 +90,7 @@ func registerEventRoute(mux *http.ServeMux, state *messengerRuntime) {
 				http.Error(w, "event stream unavailable", http.StatusInternalServerError)
 				return
 			}
-			if len(response.Events) > 0 || waitTimer == nil {
+			if len(response.Events) > 0 || waitTimer == nil || connectionStatus != initialStatus {
 				writeJSON(w, response)
 				return
 			}

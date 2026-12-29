@@ -82,7 +82,7 @@ func registerMessageEditRoute(mux *http.ServeMux, state *messengerRuntime) {
 			// E2EE path: ConsumerApplication_Content_EditMessage over whatsmeow,
 			// mirroring the connector's HandleMatrixEdit WA branch
 			// (handlematrix.go:502). The Lightspeed client is not involved.
-			sender, ok := state.e2eeSenderForActions(state.userID)
+			sender, selfUserID, ok := state.e2eeSenderForActions(ctx)
 			if !ok {
 				http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
 				return
@@ -92,7 +92,7 @@ func registerMessageEditRoute(mux *http.ServeMux, state *messengerRuntime) {
 				http.Error(w, "thread unavailable", http.StatusBadRequest)
 				return
 			}
-			key, keyErr := buildE2EEMessageKey(chatJID, messageID, msgCtx.senderID, state.userID, msgCtx.isGroup)
+			key, keyErr := buildE2EEMessageKey(chatJID, messageID, msgCtx.senderID, selfUserID, msgCtx.isGroup)
 			if keyErr != nil {
 				http.Error(w, "message key unavailable", http.StatusInternalServerError)
 				return
@@ -122,7 +122,14 @@ func registerMessageEditRoute(mux *http.ServeMux, state *messengerRuntime) {
 		state.mu.RLock()
 		client, status, executor := state.client, state.status, state.editTaskExecutor
 		state.mu.RUnlock()
-		if client == nil || status != "connected" {
+		if executor == nil && (client == nil || status != "connected") {
+			liveClient, _, ok := waitForLightspeedReady(ctx, state, 8*time.Second)
+			if !ok {
+				http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
+				return
+			}
+			client = liveClient
+		} else if client == nil || status != "connected" {
 			http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
 			return
 		}

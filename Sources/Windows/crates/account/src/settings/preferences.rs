@@ -7,7 +7,7 @@ use gpui_kit::component::{Sizable as _, h_flex};
 use gpui_kit::*;
 use messenger_core::feedback::{FeedbackDraft, FeedbackKind};
 use messenger_core::l10n::{AppLanguage, Key, language, tr};
-use messenger_store::{ACCENTS, Appearance, BUBBLE_DENSITIES, LanguagePref, NavigationPosition, NavigationTabStyle, Settings};
+use messenger_store::{ACCENTS, Appearance, BUBBLE_DENSITIES, HeaderTabAlignment, LanguagePref, NavigationPosition, NavigationTabStyle, Settings};
 use messenger_ui::{AccentTheme, palette};
 
 use super::SettingsView;
@@ -198,6 +198,13 @@ impl SettingsView {
             |value, cx| Settings::update(cx, |s| s.navigation_position = value),
             cx,
         );
+        let alignment = segments(
+            "header-tab-alignment",
+            &[(HeaderTabAlignment::Left, text("Bên trái", "Left")), (HeaderTabAlignment::Center, text("Căn giữa", "Center"))],
+            settings.header_tab_alignment,
+            |value, cx| Settings::update(cx, |s| s.header_tab_alignment = value),
+            cx,
+        );
         let tab_style = segments(
             "navigation-tab-style",
             &[(NavigationTabStyle::IconAndName, text("Icon và tên", "Icon and name")), (NavigationTabStyle::IconOnly, text("Chỉ icon", "Icon only"))],
@@ -271,6 +278,7 @@ impl SettingsView {
         ];
         if settings.navigation_position == NavigationPosition::Header {
             appearance_rows.push(row(text("Tab điều hướng", "Navigation tabs"), None, tab_style, cx));
+            appearance_rows.push(row(text("Căn lề tab", "Tab alignment"), None, alignment, cx));
         } else {
             appearance_rows.push(row(rail_label, None, rail, cx));
         }

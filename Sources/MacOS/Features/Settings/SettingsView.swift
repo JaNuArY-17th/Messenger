@@ -6,6 +6,7 @@ import UserNotifications
 struct SettingsView: View {
     @AppStorage("messenger.navigationPosition") private var navigationPosition = NavigationPosition.left.rawValue
     @AppStorage("messenger.navigationTabStyle") private var navigationTabStyle = NavigationTabStyle.iconAndName.rawValue
+    @AppStorage("messenger.headerTabAlignment") private var headerTabAlignment = HeaderTabAlignment.left.rawValue
     @Bindable var store: WorkspaceStore
     @Binding var appearanceColorScheme: String
     @Binding var liquidGlassEnabled: Bool
@@ -402,6 +403,18 @@ struct SettingsView: View {
                                 set: { navigationTabStyle = $0.rawValue }
                             ),
                             label: { $0 == .iconOnly ? store.l10n.text("Chỉ icon", "Icon only") : store.l10n.text("Icon và tên", "Icon and name") }
+                        )
+                    }
+
+                    rowDivider
+                    settingsRow(title: store.l10n.text("Căn lề tab", "Tab alignment")) {
+                        segmentedPills(
+                            items: HeaderTabAlignment.allCases,
+                            selection: Binding(
+                                get: { HeaderTabAlignment(rawValue: headerTabAlignment) ?? .left },
+                                set: { headerTabAlignment = $0.rawValue }
+                            ),
+                            label: { $0 == .left ? store.l10n.text("Bên trái", "Left") : store.l10n.text("Căn giữa", "Center") }
                         )
                     }
                 }

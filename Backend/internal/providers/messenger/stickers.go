@@ -164,14 +164,23 @@ func registerStickerRoutes(mux *http.ServeMux, state *messengerRuntime) {
 			return
 		}
 		if encrypted {
-			if waClient == nil || owner != self {
-				http.Error(w, "encrypted sticker send is unavailable for this session", http.StatusServiceUnavailable)
-				return
+			liveWA, liveUserID, ok := waitForE2EEReady(r.Context(), state, 10*time.Second)
+			if !ok || liveUserID != self {
+				if waClient == nil || owner != self || !waClient.IsConnected() || !waClient.IsLoggedIn() {
+					http.Error(w, "encrypted sticker send is unavailable for this session", http.StatusServiceUnavailable)
+					return
+				}
+			} else {
+				waClient = liveWA
 			}
 		} else {
 			if client == nil || connectionState != "connected" {
-				http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
-				return
+				liveClient, liveUserID, ok := waitForLightspeedReady(r.Context(), state, 8*time.Second)
+				if !ok || liveUserID != self {
+					http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
+					return
+				}
+				client = liveClient
 			}
 		}
 		if _, err := db.ExecContext(r.Context(), `UPDATE outbox SET state='sending' WHERE request_id=?`, command.ClientRequestID); err != nil {

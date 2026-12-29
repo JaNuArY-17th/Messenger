@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use messenger_core::l10n::{Key, Language};
 use messenger_core::model::{AuthState, ProviderId};
-use messenger_store::{NavigationPosition, NavigationTabStyle, Overlay, Route, Settings, Workspace};
+use messenger_store::{HeaderTabAlignment, NavigationPosition, NavigationTabStyle, Overlay, Route, Settings, Workspace};
 use messenger_ui::{Avatar, Glyph, Palette, glyph, palette, provider_logo};
 
 use crate::style::*;
@@ -397,6 +397,10 @@ impl NavRail {
             .when(names, |el| el.px(px(8.)).gap(px(5.)))
             .when(!names, |el| el.justify_center())
             .rounded(px(8.))
+            .border_1()
+            .border_color(transparent_black())
+            .focus_visible(|style| style.border_color(p.accent))
+            .when(!selected, |el| el.hover(|style| style.bg(p.text.opacity(if p.is_dark { 0.10 } else { 0.07 }))))
             .bg(if selected { transparent_black() } else { p.text.opacity(0.045) })
             .text_color(if selected { white() } else { p.text.opacity(0.72) })
             .role(Role::Button)
@@ -439,10 +443,12 @@ impl NavRail {
         let offset = match route { Route::Provider(provider) => self.drag_offset(provider, cx), Route::Unified => 0. };
         div().relative().flex_none().left(px(offset))
             .when(self.dragging(route), |el| el.rounded(px(8.)).bg(if selected {
-                match route {
+                let tint = match route {
                     Route::Unified => provider_tint(ProviderId::Messenger),
                     Route::Provider(provider) => provider_tint(provider),
-                }
+                };
+                let base = if p.is_dark { rgb(0x1f1f1f) } else { rgb(0xffffff) };
+                mix(tint, base.into(), 0.27)
             } else if p.is_dark { rgb(0x303030).into() } else { rgb(0xffffff).into() }).shadow_md())
             .child(item).into_any_element()
     }
@@ -474,7 +480,9 @@ impl NavRail {
             self.moves += 1;
         }
         let (from, to) = (self.from as f32, self.to as f32);
-        let selection = div().absolute().top_0().rounded(px(8.)).bg(tint).with_animation(
+        let base = if p.is_dark { rgb(0x1f1f1f) } else { rgb(0xffffff) };
+        let fill = mix(tint, base.into(), 0.27);
+        let selection = div().absolute().top_0().rounded(px(8.)).bg(fill).with_animation(
             ("header-selection", self.moves),
             Animation::new(Duration::from_millis(340)).with_easing(ease_in_out),
             move |el, t| {
@@ -494,13 +502,21 @@ impl NavRail {
         ).on_click(move |_, _, cx| {
             workspace.update(cx, |workspace, cx| workspace.open_overlay(Overlay::Settings, cx));
         });
+        let tab_area = if Settings::get(cx).header_tab_alignment == HeaderTabAlignment::Center {
+            div().flex_1().min_w_0().flex().justify_center()
+                .child(div().id("header-navigation-tabs").w(px(total_width)).min_w_0()
+                    .overflow_x_scroll().child(tab_strip)).into_any_element()
+        } else {
+            div().id("header-navigation-tabs").flex_1().min_w_0()
+                .overflow_x_scroll().child(tab_strip).into_any_element()
+        };
         h_flex()
             .w_full()
             .min_w_0()
             .gap(px(6.))
             .px(px(8.))
             .items_center()
-            .child(div().id("header-navigation-tabs").flex_1().min_w_0().overflow_x_scroll().child(tab_strip))
+            .child(tab_area)
             .children(self.add_platform(p, lang, cx))
             .child(settings)
             .child(self.footer(false, true, p, lang, cx))

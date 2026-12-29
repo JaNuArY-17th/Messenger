@@ -41,10 +41,8 @@ func registerMediaDownloadRoute(mux *http.ServeMux, state *messengerRuntime, db 
 		// Receiver-fetch stickers resolve dynamically via GraphQL before CDN download (mautrix-meta from-whatsapp.go).
 		if strings.HasPrefix(playableURL, "receiver-fetch://") {
 			receiverFetchID := strings.TrimPrefix(playableURL, "receiver-fetch://")
-			state.mu.RLock()
-			client, status := state.client, state.status
-			state.mu.RUnlock()
-			if client == nil || status != "connected" {
+			client, _, ok := waitForLightspeedReady(ctx, state, 8*time.Second)
+			if !ok {
 				http.Error(w, "Messenger is not connected", http.StatusServiceUnavailable)
 				return
 			}
@@ -79,18 +77,7 @@ func registerMediaDownloadRoute(mux *http.ServeMux, state *messengerRuntime, db 
 				}
 			}
 
-			state.mu.RLock()
-			waClient := state.waClient
-			fbClient, status, userID := state.client, state.status, state.userID
-			state.mu.RUnlock()
-			if (waClient == nil || !waClient.IsConnected()) && fbClient != nil && status == "connected" && userID > 0 {
-				state.historyMu.Lock()
-				_, _ = getOrRegisterE2EEDevice(ctx, state, fbClient, userID)
-				state.historyMu.Unlock()
-				state.mu.RLock()
-				waClient = state.waClient
-				state.mu.RUnlock()
-			}
+			waClient, _, _ := waitForE2EEReady(ctx, state, 10*time.Second)
 
 			if waClient != nil && effectiveDirectPath != "" {
 				integral := &waMediaTransport.WAMediaTransport_Integral{

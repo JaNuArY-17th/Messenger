@@ -54,6 +54,7 @@ func registerLogoutRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.DB
 		state.client, state.pendingLogin = nil, nil
 		state.waClient = nil
 		state.waClientUserID = 0
+		state.waClientOwnerClient = nil
 		state.pendingLoginStarted = false
 		state.pendingLoginStep = nil
 		state.pendingLoginCancel = nil

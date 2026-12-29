@@ -2,6 +2,7 @@ import SwiftUI
 
 struct NavigationRailView: View {
     @Environment(AppUpdateController.self) private var updates
+    @AppStorage("messenger.headerTabAlignment") private var headerTabAlignment = HeaderTabAlignment.left.rawValue
     @Bindable var store: WorkspaceStore
     @Binding var isExpanded: Bool
     let onToggleExpand: () -> Void
@@ -33,6 +34,7 @@ struct NavigationRailView: View {
     /// Mức trộn với màu nền: càng lớn càng nhạt (màu luôn đặc, không trong suốt).
     private let selectionLightenAmount: Double = 0.57
     private let badgeTextYOffset: CGFloat = -0.5
+    private let headerTabRadius: CGFloat = 8
     private var navigationRoutes: [WorkspaceRoute] { [.unified] + store.connectedProviders.map { .provider($0) } }
     private var selectionPosition: CGFloat { CGFloat(navigationRoutes.firstIndex(of: store.route) ?? 0) }
     private var railWidth: CGFloat { isExpanded ? 190 : 50 }
@@ -137,11 +139,17 @@ struct NavigationRailView: View {
 
     private var headerNavigation: some View {
         HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                headerTabs.padding(.horizontal, 2).padding(.vertical, 4)
+            GeometryReader { geometry in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    headerTabs
+                        .padding(.horizontal, 2)
+                        .padding(.vertical, 4)
+                        .frame(width: max(geometry.size.width, headerTabsWidth + 4),
+                               alignment: headerTabAlignment == HeaderTabAlignment.center.rawValue ? .center : .leading)
+                }
+                .defaultScrollAnchor(.leading)
             }
-            .defaultScrollAnchor(.leading)
-            Spacer(minLength: 0)
+            .frame(height: 40)
             if !ConnectPlatformOptions.available(store.availableProviders, connected: store.connectedProviders).isEmpty {
                 headerAction("plus", label: store.l10n.inbox.addPlatform, action: onAddProvider)
             }
@@ -184,12 +192,16 @@ struct NavigationRailView: View {
         return ceil(longest) + 22 + 12 + 18 + 25
     }
 
+    private var headerTabsWidth: CGFloat {
+        CGFloat(navigationRoutes.count) * headerTabWidth + CGFloat(max(0, navigationRoutes.count - 1)) * 4
+    }
+
     private var headerTabs: some View {
         let width = headerTabWidth
         return ZStack(alignment: .leading) {
             HeaderSelectionShape(position: selectionPosition, movingForward: store.headerMovingForward,
                                  count: navigationRoutes.count, tabWidth: width)
-                .fill(selectionColor(for: store.route))
+                .fill(selectionFill)
                 .opacity(draggingProvider == nil ? 1 : 0)
                 .animation(reduceMotion ? nil : selectionAnimation, value: store.route)
                 .allowsHitTesting(false)
@@ -264,20 +276,32 @@ struct NavigationRailView: View {
             .padding(.horizontal, showsTabNames ? 9 : 0)
             .frame(width: width, height: 30)
             .background {
-                if case .provider(let provider) = route, draggingProvider == provider {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(selected ? selectionColor(for: route) : Color.primary.opacity(0.12))
-                } else if !selected {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.primary.opacity(0.045))
-                } else if draggingProvider != nil {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(selectionColor(for: route))
+                ZStack {
+                    let shape = RoundedRectangle(cornerRadius: headerTabRadius, style: .continuous)
+                    if case .provider(let provider) = route, draggingProvider == provider {
+                        draggedItemBackground(for: route, radius: headerTabRadius)
+                    } else if selected && draggingProvider != nil {
+                        shape.fill(selectionFill)
+                    } else if !selected {
+                        Color.clear.nativeGlass(in: shape)
+                    }
+                    GeometryReader { geometry in
+                        shape.fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07))
+                            .offset(x: !selected && draggingProvider == nil && hoveredRoute == route ? 0 : geometry.size.width)
+                    }
+                    .clipShape(shape)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hoveredRoute)
                 }
+                .allowsHitTesting(false)
             }
-            .contentShape(Rectangle())
+            .contentShape(RoundedRectangle(cornerRadius: headerTabRadius, style: .continuous))
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            guard draggingProvider == nil else { hoveredRoute = nil; return }
+            if hovering { hoveredRoute = route }
+            else if hoveredRoute == route { hoveredRoute = nil }
+        }
         .help(title)
         .accessibilityLabel(title)
         .accessibilityValue(badgeCount(for: route).map(String.init) ?? "")
@@ -396,8 +420,8 @@ struct NavigationRailView: View {
         }
     }
 
-    private func draggedItemBackground(for route: WorkspaceRoute) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+    private func draggedItemBackground(for route: WorkspaceRoute, radius: CGFloat = 14) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         return Group {
             if store.route == route {
                 shape.fill(selectionFill)

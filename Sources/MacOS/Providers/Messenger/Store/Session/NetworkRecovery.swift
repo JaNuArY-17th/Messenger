@@ -40,6 +40,26 @@ enum NetworkTransition: Equatable {
     }
 }
 
+enum BackendConnectionAction: Equatable {
+    case setOnline
+    case setReconnecting
+    case refreshLocal
+    case scheduleForceSync
+}
+
+enum BackendConnectionTransition {
+    static func evaluate(previous: String, current: String, needsRecovery: Bool) -> BackendConnectionAction {
+        switch current {
+        case "connected":
+            return needsRecovery ? .refreshLocal : .setOnline
+        case "error", "disconnected":
+            return previous == current ? .setReconnecting : .scheduleForceSync
+        default:
+            return .setReconnecting
+        }
+    }
+}
+
 // Call only after the corresponding local refresh has completed.
 func committedEventCursor(previous: Int64, received: Int64, reset: Bool) -> Int64 {
     reset ? max(0, received) : max(previous, received)

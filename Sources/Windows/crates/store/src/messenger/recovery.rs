@@ -55,10 +55,23 @@ pub(super) fn observe_link(s: &mut Session, link: &str, cx: &mut Context<Session
     }
     let is_failed = matches!(s.connection, ConnectionState::Failed | ConnectionState::Expired);
     match link {
-        "connected" if live(s).needs_recovery => schedule(s, cx),
+        "connected" if live(s).needs_recovery => {
+            live_mut(s).needs_recovery = false;
+            if !is_failed {
+                s.connection = ConnectionState::Online;
+                refresh_after_transient_reconnect(s, cx);
+            }
+        }
         "connected" if !is_failed => s.connection = ConnectionState::Online,
         "connected" => {}
-        "reconnecting" | "disconnected" | "error" => {
+        "disconnected" | "error" => {
+            if previous != link && !is_failed {
+                schedule(s, cx);
+            } else if !is_failed {
+                s.connection = ConnectionState::Reconnecting;
+            }
+        }
+        "reconnecting" | "connecting" => {
             if previous == "connected" {
                 live_mut(s).needs_recovery = true;
             }
@@ -66,8 +79,24 @@ pub(super) fn observe_link(s: &mut Session, link: &str, cx: &mut Context<Session
                 s.connection = ConnectionState::Reconnecting;
             }
         }
-        _ => s.connection = ConnectionState::Reconnecting,
+        _ => {
+            if !is_failed {
+                s.connection = ConnectionState::Reconnecting;
+            }
+        }
     }
+}
+
+fn refresh_after_transient_reconnect(s: &mut Session, cx: &mut Context<Session>) {
+    if state(s).client.is_none() {
+        return;
+    }
+    let _ = spawn_job(s, cx, async move |job, cx| {
+        let _ = inbox::load(&job, cx).await;
+        if let Some(open) = job.apply(cx, |s, _| s.selected_thread_id.clone()).flatten() {
+            let _ = conversation::load_latest(&job, &open, cx).await;
+        }
+    });
 }
 
 fn schedule(s: &mut Session, cx: &mut Context<Session>) {

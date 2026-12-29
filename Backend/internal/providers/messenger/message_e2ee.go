@@ -8,6 +8,7 @@ import (
 	msgstore "messenger-native/backend/internal/providers/messenger/storage/messages"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/whatsmeow"
@@ -234,15 +235,16 @@ func applyLocalE2EEReaction(ctx context.Context, db *sql.DB, notifier *eventstor
 // e2eeSenderForActions resolves the connected E2EE (whatsmeow) client for the
 // given account, or the test override. Mirrors the guards the text-send path
 // applies before sendEncrypted (text_send.go:66).
-func (state *messengerRuntime) e2eeSenderForActions(userID int64) (e2eeActionSender, bool) {
+func (state *messengerRuntime) e2eeSenderForActions(ctx context.Context) (e2eeActionSender, int64, bool) {
 	state.mu.RLock()
-	defer state.mu.RUnlock()
-	if state.e2eeActionSenderOverride != nil {
-		return state.e2eeActionSenderOverride, true
+	override, selfUserID := state.e2eeActionSenderOverride, state.userID
+	state.mu.RUnlock()
+	if override != nil {
+		return override, selfUserID, true
 	}
-	waClient, owner := state.waClient, state.waClientUserID
-	if owner != userID || waClient == nil || !waClient.IsConnected() || !waClient.IsLoggedIn() {
-		return nil, false
+	waClient, liveUserID, ok := waitForE2EEReady(ctx, state, 10*time.Second)
+	if !ok {
+		return nil, 0, false
 	}
-	return waClient, true
+	return waClient, liveUserID, true
 }

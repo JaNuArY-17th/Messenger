@@ -41,7 +41,7 @@ func registerTextSendRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.
 		state.mu.RLock()
 		client := state.client
 		connectionState := state.status
-		waClient, self, owner := state.waClient, state.userID, state.waClientUserID
+		self := state.userID
 		state.mu.RUnlock()
 		var encrypted, group bool
 		if err := db.QueryRowContext(r.Context(), `SELECT is_e2ee OR EXISTS (SELECT 1 FROM hybrid_thread_mappings hm WHERE hm.wa_thread_jid=threads.id),is_group FROM threads WHERE id=?`, command.ThreadID).Scan(&encrypted, &group); err != nil || self <= 0 {
@@ -116,8 +116,9 @@ func registerTextSendRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.
 			}
 		}
 		if encrypted {
-			if owner == self {
-				ack = send.sendEncrypted(sendCtx, waClient, group)
+			liveWA, liveUserID, ok := waitForE2EEReady(sendCtx, state, 10*time.Second)
+			if ok && liveUserID == self {
+				ack = send.sendEncrypted(sendCtx, liveWA, group)
 			}
 			return
 		}
@@ -135,7 +136,11 @@ func registerTextSendRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.
 			task.ReplyMetaData = &socket.ReplyMetaData{ReplyMessageId: send.replyID, ReplySourceType: 1, ReplySender: send.replySender}
 		}
 		if client == nil || connectionState != "connected" {
-			return
+			liveClient, liveUserID, ok := waitForLightspeedReady(sendCtx, state, 8*time.Second)
+			if !ok || liveUserID != self {
+				return
+			}
+			client = liveClient
 		}
 		if err := client.WaitUntilCanSendMessages(sendCtx, 15*time.Second); err != nil {
 			return
@@ -188,12 +193,8 @@ func registerMediaSendRoute(mux *http.ServeMux, state *messengerRuntime, db *sql
 			http.Error(w, "thread unavailable", http.StatusBadRequest)
 			return
 		}
-		state.mu.RLock()
-		client, status := state.client, state.status
-		waClient, selfUserID, owner := state.waClient, state.userID, state.waClientUserID
-		state.mu.RUnlock()
-		if selfUserID <= 0 || (isE2EE && (waClient == nil || owner != selfUserID || !waClient.IsConnected() || !waClient.IsLoggedIn())) ||
-			(!isE2EE && (client == nil || status != "connected")) {
+		client, waClient, selfUserID, ok := waitForConversationConnection(r.Context(), state, isE2EE)
+		if !ok {
 			http.Error(w, "Messenger is not connected for this conversation", http.StatusServiceUnavailable)
 			return
 		}

@@ -36,4 +36,35 @@ final class NetworkRecoveryTests: XCTestCase {
         store.sessionService.recoveryState = .offline
         XCTAssertEqual(session.recoveryState, .offline)
     }
+
+    func testBackendConnectionTransitionsAvoidTeardownAfterTransientReconnect() {
+        XCTAssertEqual(
+            BackendConnectionTransition.evaluate(previous: "connected", current: "reconnecting", needsRecovery: false),
+            .setReconnecting
+        )
+        XCTAssertEqual(
+            BackendConnectionTransition.evaluate(previous: "reconnecting", current: "connected", needsRecovery: true),
+            .refreshLocal
+        )
+        XCTAssertEqual(
+            BackendConnectionTransition.evaluate(previous: "connected", current: "connected", needsRecovery: false),
+            .setOnline
+        )
+        XCTAssertEqual(
+            BackendConnectionTransition.evaluate(previous: "connected", current: "error", needsRecovery: false),
+            .scheduleForceSync
+        )
+        XCTAssertEqual(
+            BackendConnectionTransition.evaluate(previous: "reconnecting", current: "disconnected", needsRecovery: true),
+            .scheduleForceSync
+        )
+        XCTAssertEqual(
+            BackendConnectionTransition.evaluate(previous: "error", current: "error", needsRecovery: true),
+            .setReconnecting
+        )
+        XCTAssertEqual(
+            BackendConnectionTransition.evaluate(previous: "disconnected", current: "disconnected", needsRecovery: true),
+            .setReconnecting
+        )
+    }
 }

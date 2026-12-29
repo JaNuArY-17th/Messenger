@@ -127,6 +127,7 @@ func registerNativeLoginRoute(mux *http.ServeMux, state *messengerRuntime, db *s
 		previousE2EEClient := state.waClient
 		state.waClient = nil
 		state.waClientUserID = 0
+		state.waClientOwnerClient = nil
 		state.client = loginClient
 		state.pendingLogin = nil
 		state.pendingLoginStarted = false
@@ -240,6 +241,7 @@ func registerCookieLoginRoute(mux *http.ServeMux, state *messengerRuntime, db *s
 		previousE2EEClient := state.waClient
 		state.waClient = nil
 		state.waClientUserID = 0
+		state.waClientOwnerClient = nil
 		state.client = client
 		state.status = "connecting"
 		state.userID = account.GetFBID()

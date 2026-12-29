@@ -113,11 +113,20 @@ func recoverMessengerSync(ctx context.Context, state *messengerRuntime, source *
 	})
 	state.mu.Lock()
 	oldStatus := state.status
+	previousE2EEClient := state.waClient
+	previousE2EEUserID := state.waClientUserID
+	previousE2EEOwner := state.waClientOwnerClient
+	state.waClient = nil
+	state.waClientUserID = 0
+	state.waClientOwnerClient = nil
 	state.client, state.status = candidate, "connecting"
 	state.mu.Unlock()
 	if err := candidate.Connect(context.Background()); err != nil {
 		state.mu.Lock()
 		state.client, state.status = source, oldStatus
+		state.waClient = previousE2EEClient
+		state.waClientUserID = previousE2EEUserID
+		state.waClientOwnerClient = previousE2EEOwner
 		state.mu.Unlock()
 		return err
 	}
@@ -128,7 +137,12 @@ func recoverMessengerSync(ctx context.Context, state *messengerRuntime, source *
 	state.clientEventMu.Unlock()
 	locked = false
 	source.Disconnect()
-	// The new connection's ConnectedEvent starts the backfill and E2EE workers.
+	if previousE2EEClient != nil {
+		previousE2EEClient.Disconnect()
+	}
+	// Wait briefly for the new connection to emit ConnectedEvent so immediate
+	// follow-up actions after POST /v1/sync do not hit a transient "connecting" state.
+	_, _, _ = waitForLightspeedReady(ctx, state, 10*time.Second)
 	return nil
 }
 

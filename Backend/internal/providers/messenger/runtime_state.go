@@ -46,6 +46,7 @@ type messengerRuntime struct {
 	waStore             *sqlstore.Container
 	waClient            *whatsmeow.Client
 	waClientUserID      int64
+	waClientOwnerClient *messagix.Client
 	events              *eventstore.Notifier
 	// typingTaskExecutor/typingPresenceSender override the live clients for
 	// the typing-send route in tests; nil means use state.client/state.waClient.
@@ -81,12 +82,16 @@ type messengerRuntime struct {
 }
 
 type historyState struct {
-	previewRecoveryMu sync.Mutex
-	previewRecovery   map[string]time.Time
-	historyMu         sync.Mutex
-	historyPreviewMu  sync.Mutex
-	historyRunMu      sync.Mutex
-	historyPrefetch   historyPrefetcher
+	previewRecoveryMu    sync.Mutex
+	previewRecovery      map[string]time.Time
+	historyMu            sync.Mutex
+	historyPreviewMu     sync.Mutex
+	historyRunMu         sync.Mutex
+	historyPrefetch      historyPrefetcher
+	e2eeReconnectMu             sync.Mutex
+	e2eeReconnectRunning        bool
+	e2eeReconnectPending        bool
+	e2eeReconnectRefreshPending bool
 }
 
 type hydrationState struct {
