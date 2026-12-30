@@ -1,5 +1,6 @@
 //! Sticker and GIF pickers.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::*;
@@ -143,6 +144,7 @@ async fn request(
     thread_id: ThreadId,
     request_id: String,
     item: MediaPick,
+    staging: Option<PathBuf>,
 ) -> Result<SendResult, BackendError> {
     match item {
         MediaPick::Sticker(item) => api.send_sticker(&thread_id, &request_id, &item.sticker_id, None).await,
@@ -153,7 +155,17 @@ async fn request(
         MediaPick::RemoteGif(item) => api.send_gif(&thread_id, &request_id, &format!("giphy:{}", item.id)).await,
         MediaPick::CustomSticker(item) => {
             let path = messenger_core::custom_stickers::CustomStickerStore::default_location().asset_path(&item);
-            api.send_file(&thread_id, &request_id, &path).await
+            let staging = staging.ok_or(BackendError::StagingFailed)?;
+            let filename = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let mime_type = super::files::mime_type(&path).to_owned();
+            let file = messenger_core::api::messenger::SendFile {
+                client_request_id: request_id,
+                thread_id,
+                source: messenger_core::api::messenger::FileSource::Path(path),
+                filename,
+                mime_type,
+            };
+            api.send_file(file, staging).await
         }
     }
 }
@@ -218,6 +230,7 @@ pub(crate) fn send_media(s: &mut Session, item: MediaPick, cx: &mut Context<Sess
     if s.is_sending_file || live(s).is_sending_pick {
         return;
     }
+    let staging = if matches!(item, MediaPick::CustomSticker(_)) { state(s).process.staging_dir().ok() } else { None };
     let is_sticker = matches!(item, MediaPick::Sticker(_) | MediaPick::PackSticker(_));
     let attachment = preview(&item);
     let request_id = uuid::Uuid::new_v4().to_string();
@@ -225,7 +238,7 @@ pub(crate) fn send_media(s: &mut Session, item: MediaPick, cx: &mut Context<Sess
     let (thread, local) = (thread_id.clone(), local_id.clone());
     let task = spawn_job(s, cx, async move |job, cx| {
         let (to, id) = (thread_id.clone(), request_id.clone());
-        let result = job.call(cx, move |api| request(api, to, id, item)).await;
+        let result = job.call(cx, move |api| request(api, to, id, item, staging)).await;
         let delivery = media_delivery(&job, &request_id, result, cx).await;
         job.apply(cx, |s, _| {
             live_mut(s).is_sending_pick = false;
