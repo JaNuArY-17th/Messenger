@@ -11,7 +11,7 @@ func AvatarURLForDisplay(candidates ...string) string {
 	for _, v := range candidates {
 		v = strings.TrimSpace(v)
 		u, err := url.Parse(v)
-		if err == nil && u.Hostname() != "" && (u.Scheme == "https" || u.Scheme == "http" || u.Scheme == "messengernative-media") {
+		if err == nil && u.Hostname() != "" && (u.Scheme == "https" || u.Scheme == "messengernative-media") {
 			return v
 		}
 	}
@@ -22,7 +22,7 @@ func AvatarURLForDisplay(candidates ...string) string {
 // A group must never inherit an arbitrary participant's profile picture.
 func ResolvedAvatarSQL(hybrid bool) string {
 	valid := func(col string) string {
-		return "(" + col + " LIKE 'https://_%' OR " + col + " LIKE 'http://_%' OR " + col + " LIKE 'messengernative-media://_%')"
+		return "(" + col + " LIKE 'https://_%' OR " + col + " LIKE 'messengernative-media://_%')"
 	}
 	mapped := ""
 	if hybrid {

@@ -191,16 +191,16 @@ func registerMediaDownloadRoute(mux *http.ServeMux, state *messengerRuntime, db 
 	})
 }
 
-func registerMediaProxyRoute(mux *http.ServeMux, state *messengerRuntime) {
+func registerMediaProxyRoute(mux *http.ServeMux, _ *messengerRuntime) {
 	mux.HandleFunc("GET /v1/media/proxy", func(w http.ResponseWriter, r *http.Request) {
 		mediaURL := r.URL.Query().Get("url")
-		if _, err := validateMetaMediaURL(mediaURL); err != nil {
+		if _, err := validateProxyMediaURL(mediaURL); err != nil {
 			http.Error(w, "media URL is not allowed", http.StatusForbidden)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		defer cancel()
-		payload, mimeType, err := fetchMetaMedia(ctx, state, mediaURL, "")
+		payload, mimeType, err := downloadCDNMediaURL(ctx, mediaURL, "")
 		if err != nil {
 			http.Error(w, "Messenger media download failed", http.StatusBadGateway)
 			return

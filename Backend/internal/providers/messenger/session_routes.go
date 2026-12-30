@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
+	"messenger-native/backend/internal/providers/messenger/storage/accounts"
 )
 
 func registerHealthRoute(mux *http.ServeMux, state *messengerRuntime) {
@@ -66,6 +67,7 @@ func registerLogoutRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.DB
 		resetHeadGapState(state)
 		if state.db != nil {
 			_ = clearHistoryAndBackfillState(context.Background(), state.db)
+			_ = accounts.ClearAccountData(context.Background(), state.db)
 		}
 		state.loginMu.Unlock()
 		if client != nil {

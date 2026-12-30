@@ -320,6 +320,24 @@ func allowedMediaHost(host string) bool {
 	return false
 }
 
+func allowedProxyMediaHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	for _, domain := range []string{"fbcdn.net", "fbsbx.com", "cdninstagram.com", "whatsapp.net"} {
+		if host == domain || strings.HasSuffix(host, "."+domain) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateProxyMediaURL(raw string) (*url.URL, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || !allowedProxyMediaHost(parsed.Hostname()) {
+		return nil, errors.New("media URL is not an allowed HTTPS Meta CDN URL")
+	}
+	return parsed, nil
+}
+
 func validateMetaMediaURL(raw string) (*url.URL, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || !allowedMediaHost(parsed.Hostname()) {
@@ -328,11 +346,23 @@ func validateMetaMediaURL(raw string) (*url.URL, error) {
 	return parsed, nil
 }
 
+func sanitizeMediaContentType(mimeType string) string {
+	mt := strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0]))
+	if mt == "image/svg+xml" {
+		return "application/octet-stream"
+	}
+	if strings.HasPrefix(mt, "image/") || strings.HasPrefix(mt, "video/") || strings.HasPrefix(mt, "audio/") {
+		return mt
+	}
+	return "application/octet-stream"
+}
+
 func writeMedia(w http.ResponseWriter, payload []byte, mimeType string) {
 	if mimeType == "" {
 		mimeType = http.DetectContentType(payload)
 	}
-	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("Content-Type", sanitizeMediaContentType(mimeType))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	// The Swift Unix-socket transport consumes the HTTP body as raw bytes.
 	w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
 	w.Header().Set("Cache-Control", "private, max-age=300")

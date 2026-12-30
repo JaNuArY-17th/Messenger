@@ -43,6 +43,8 @@ func ReadJSON(resp *http.Response, target any) error {
 	return nil
 }
 
+const maxHTTPResponseBytes = 32 * 1024 * 1024
+
 func ReadBytes(resp *http.Response) ([]byte, error) {
 	body, err := DecodeResponse(resp)
 	if err != nil {
@@ -50,7 +52,14 @@ func ReadBytes(resp *http.Response) ([]byte, error) {
 	}
 	defer body.Close()
 
-	return io.ReadAll(body)
+	data, err := io.ReadAll(io.LimitReader(body, maxHTTPResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxHTTPResponseBytes {
+		return nil, fmt.Errorf("response body exceeded %d bytes", maxHTTPResponseBytes)
+	}
+	return data, nil
 }
 
 func ReadString(resp *http.Response) (string, error) {

@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"messenger-native/backend/internal/infrastructure/httpapi"
@@ -104,13 +103,14 @@ func (s *state) sqliteBackup(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if !filepath.IsAbs(in.Path) {
+	safePath, info, pathErr := s.resolveSafeUserFile(in.Path, []string{".db", ".sqlite", ".sqlite3"}, r.Method != "POST")
+	if pathErr != nil {
 		http.Error(w, "Invalid path", 400)
 		return
 	}
 	if r.Method == "POST" {
 		// Create exclusively so an existing user file can never be overwritten.
-		file, err := os.OpenFile(in.Path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		file, err := os.OpenFile(safePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
 			http.Error(w, "Cannot create backup", 409)
 			return
@@ -119,10 +119,10 @@ func (s *state) sqliteBackup(w http.ResponseWriter, r *http.Request) {
 		ok := false
 		defer func() {
 			if !ok {
-				_ = os.Remove(in.Path)
+				_ = os.Remove(safePath)
 			}
 		}()
-		db, err := sql.Open("sqlite3", archiveDSN(in.Path, "rw"))
+		db, err := sql.Open("sqlite3", archiveDSN(safePath, "rw"))
 		if err != nil {
 			http.Error(w, "Cannot open backup", 500)
 			return
@@ -160,12 +160,11 @@ func (s *state) sqliteBackup(w http.ResponseWriter, r *http.Request) {
 		httpapi.WriteJSON(w, map[string]string{"state": "exported"})
 		return
 	}
-	info, err := os.Stat(in.Path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 2<<30 {
+	if info == nil || info.Size() > 2<<30 {
 		http.Error(w, "Invalid backup", 400)
 		return
 	}
-	db, err := sql.Open("sqlite3", archiveDSN(in.Path, "ro"))
+	db, err := sql.Open("sqlite3", archiveDSN(safePath, "ro"))
 	if err != nil {
 		http.Error(w, "Invalid backup", 400)
 		return

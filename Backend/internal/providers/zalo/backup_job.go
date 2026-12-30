@@ -7,8 +7,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 
@@ -72,9 +70,8 @@ func (s *state) startBackupImport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Not signed in", 401)
 		return
 	}
-	archive := filepath.Clean(in.Path)
-	info, err := os.Stat(archive)
-	if err != nil || !info.Mode().IsRegular() || info.Size() < 512 {
+	archive, info, err := s.resolveSafeUserFile(in.Path, []string{".zip"}, true)
+	if err != nil || info.Size() < 512 {
 		http.Error(w, "Invalid backup file", 400)
 		return
 	}

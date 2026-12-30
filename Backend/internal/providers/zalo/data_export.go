@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 
 	"messenger-native/backend/internal/infrastructure/httpapi"
 )
@@ -69,11 +68,16 @@ func (s *state) exportData(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Path string `json:"path"`
 	}
-	if !decode(w, r, &in) || !filepath.IsAbs(in.Path) {
+	if !decode(w, r, &in) {
 		http.Error(w, "Invalid export path", 400)
 		return
 	}
-	file, err := os.OpenFile(in.Path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	safePath, _, pathErr := s.resolveSafeUserFile(in.Path, []string{".jsonl", ".json"}, false)
+	if pathErr != nil {
+		http.Error(w, "Invalid export path", 400)
+		return
+	}
+	file, err := os.OpenFile(safePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		http.Error(w, "Cannot create export file", 409)
 		return
@@ -81,7 +85,7 @@ func (s *state) exportData(w http.ResponseWriter, r *http.Request) {
 	err = exportHistory(r.Context(), s.db, account, file)
 	closeErr := file.Close()
 	if err != nil || closeErr != nil {
-		_ = os.Remove(in.Path)
+		_ = os.Remove(safePath)
 		http.Error(w, "Export failed", 500)
 		return
 	}

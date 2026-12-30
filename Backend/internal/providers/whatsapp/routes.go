@@ -184,6 +184,6 @@ func writeClientError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrViewOnceUnavailable):
 		http.Error(w, err.Error(), http.StatusGone)
 	default:
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		http.Error(w, "WhatsApp request failed", http.StatusBadGateway)
 	}
 }

@@ -76,9 +76,12 @@ struct UnixHTTPTransport: Sendable {
         }
         guard connectResult == 0 else { throw BackendTransportError.connectionFailed }
 
+        let allowedMethods: Set<String> = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
         let invalidHeaderChars = CharacterSet(charactersIn: "\r\n\0")
-        guard method.rangeOfCharacter(from: invalidHeaderChars) == nil,
-              path.rangeOfCharacter(from: invalidHeaderChars) == nil,
+        let invalidRequestTargetChars = CharacterSet(charactersIn: "\r\n\0 \t")
+        guard allowedMethods.contains(method),
+              path.hasPrefix("/"),
+              path.rangeOfCharacter(from: invalidRequestTargetChars) == nil,
               (accountID?.rangeOfCharacter(from: invalidHeaderChars) == nil) else {
             throw BackendTransportError.requestFailed
         }

@@ -304,12 +304,14 @@ extension MessengerStore {
                 .appendingPathComponent("Helpers", isDirectory: true)
                 .appendingPathComponent("MessengerBackend")
         )
+        #if DEBUG
         candidates.append(
             URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
                 .appendingPathComponent("build", isDirectory: true)
                 .appendingPathComponent("Messenger.app", isDirectory: true)
                 .appendingPathComponent("Contents/Helpers/MessengerBackend")
         )
+        #endif
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }
 

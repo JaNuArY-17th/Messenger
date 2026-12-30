@@ -212,7 +212,7 @@ struct SharedLibrary: View {
 
     private func open(_ a: MessageAttachment) {
         if a.kind == "link", let url = URL(string: a.url) {
-            NSWorkspace.shared.open(url)
+            SafeURLOpener.open(url)
         } else if a.kind == "image" {
             store.previewImageURL = a.url
         } else {

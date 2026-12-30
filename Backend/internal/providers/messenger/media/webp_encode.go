@@ -30,6 +30,13 @@ func ConvertToStickerWebP(data []byte) ([]byte, int64, int64, error) {
 		w, h := DetectImageDimensions(data)
 		return data, w, h, nil
 	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 2048 || cfg.Height > 2048 || int64(cfg.Width)*int64(cfg.Height) > 4_194_304 {
+		return nil, 0, 0, errors.New("image dimensions out of sticker range")
+	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, 0, 0, err

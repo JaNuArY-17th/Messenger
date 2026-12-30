@@ -35,7 +35,7 @@ func (s *runtimeState) handleAuthQRStart(w http.ResponseWriter, r *http.Request)
 	st, err := client.StartQRLogin(r.Context())
 	if err != nil {
 		s.mu.Lock()
-		s.lastError = err.Error()
+		s.lastError = "Failed to start QR login"
 		s.qrCode = ""
 		s.expiresAt = 0
 		if s.accountID == "" {
@@ -75,7 +75,7 @@ func (s *runtimeState) handleAuthQRPoll(w http.ResponseWriter, r *http.Request) 
 	st, user, err := client.PollQRLogin(r.Context())
 	if err != nil {
 		s.mu.Lock()
-		s.lastError = err.Error()
+		s.lastError = "QR login poll failed"
 		s.mu.Unlock()
 		writeClientError(w, err)
 		return

@@ -201,6 +201,11 @@ func migratePlaintextDatabase(path string, key []byte) error {
 		}
 		return errors.New("plaintext database is still in use; migration was stopped")
 	}
+	if f, openErr := os.OpenFile(tempPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600); openErr == nil {
+		_ = f.Close()
+	} else {
+		return fmt.Errorf("create encrypted migration file: %w", openErr)
+	}
 	if _, err := source.ExecContext(context.Background(), `ATTACH DATABASE ? AS encrypted KEY ?`, tempPath, "x'"+hex.EncodeToString(key)+"'"); err != nil {
 		_ = os.Remove(tempPath)
 		return fmt.Errorf("create encrypted migration database: %w", err)

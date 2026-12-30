@@ -5,7 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
+	"strings"
+	"time"
 
 	"github.com/amrakk/zcago/config"
 	"github.com/amrakk/zcago/internal/cryptox"
@@ -52,11 +56,24 @@ func requestWithRedirect(ctx context.Context, sc session.MutableContext, urlStr 
 		}(resp.Body)
 
 		nextURL := ResolveURL(urlStr, loc)
+		parsedCur, curErr := url.Parse(urlStr)
+		parsedNext, nextErr := url.Parse(nextURL)
+		if nextErr != nil || !strings.EqualFold(parsedNext.Scheme, "https") || parsedNext.Hostname() == "" {
+			return nil, fmt.Errorf("disallowed redirect target")
+		}
+		if ip := net.ParseIP(parsedNext.Hostname()); ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()) {
+			return nil, fmt.Errorf("disallowed redirect target IP")
+		}
+		sameOrigin := curErr == nil && strings.EqualFold(parsedCur.Scheme, parsedNext.Scheme) && strings.EqualFold(parsedCur.Host, parsedNext.Host)
 		nextOpt := &RequestOptions{
 			Method: http.MethodGet,
 			Headers: func() http.Header {
 				if opt != nil && !opt.Raw {
 					h := req.Header.Clone()
+					if !sameOrigin {
+						h.Del("Cookie")
+						h.Del("Authorization")
+					}
 					h.Set("Referer", "https://id.zalo.me/")
 					return h
 				}
@@ -73,14 +90,18 @@ func requestWithRedirect(ctx context.Context, sc session.MutableContext, urlStr 
 func executeRequest(sc session.MutableContext, req *http.Request, followRedirects bool) (*http.Response, error) {
 	client := sc.Client()
 	if client == nil {
-		client = http.DefaultClient
-		client.Jar = sc.CookieJar()
+		client = &http.Client{
+			Timeout: 30 * time.Second,
+			Jar:     sc.CookieJar(),
+		}
 	}
 
-	if !followRedirects {
-		client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+	if !followRedirects && client.CheckRedirect == nil {
+		clone := *client
+		clone.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		}
+		client = &clone
 	}
 
 	return client.Do(req)

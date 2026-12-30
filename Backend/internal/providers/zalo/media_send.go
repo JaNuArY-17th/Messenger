@@ -344,8 +344,13 @@ func (s *state) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if !ok || strings.TrimSpace(in.FilePath) == "" {
+	if !ok {
 		http.Error(w, "Invalid upload request", 400)
+		return
+	}
+	safePath, _, pathErr := s.resolveSafeUploadFile(in.FilePath, maxZaloPhotoBytes)
+	if pathErr != nil {
+		http.Error(w, "Invalid upload file", 400)
 		return
 	}
 	account := httpapi.AccountID(r.Context())
@@ -356,7 +361,7 @@ func (s *state) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Not signed in", 401)
 		return
 	}
-	res, err := c.UploadAttachment(r.Context(), threadID, typ, model.NewStringAttachment(in.FilePath))
+	res, err := c.UploadAttachment(r.Context(), threadID, typ, model.NewStringAttachment(safePath))
 	if err != nil {
 		http.Error(w, "Upload failed", 502)
 		return

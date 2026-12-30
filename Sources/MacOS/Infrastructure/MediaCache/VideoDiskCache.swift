@@ -191,7 +191,9 @@ public actor VideoDiskCache {
 
     private func fileURL(for key: String, fileExtension: String = "mp4") -> URL {
         let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
-        return directory.appendingPathComponent(digest).appendingPathExtension(fileExtension)
+        let cleaned = String(fileExtension.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.prefix(16))
+        let safeExt = cleaned.isEmpty ? "mp4" : cleaned
+        return directory.appendingPathComponent(digest).appendingPathExtension(safeExt)
     }
 
     private func cachedEntries() -> [(url: URL, size: Int64, modified: Date)]? {

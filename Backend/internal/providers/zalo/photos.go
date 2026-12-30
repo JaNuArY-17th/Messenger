@@ -159,20 +159,16 @@ func (s *state) sendPhoto(w http.ResponseWriter, r *http.Request) {
 		if !decode(w, r, &in) {
 			return
 		}
-		uploadPath = strings.TrimSpace(in.FilePath)
-		caption = strings.TrimSpace(in.Caption)
-		if uploadPath == "" {
-			http.Error(w, "Invalid upload request", 400)
+		safePath, info, pathErr := s.resolveSafeUploadFile(in.FilePath, maxZaloPhotoBytes)
+		if pathErr != nil {
+			http.Error(w, "Invalid photo file", 400)
 			return
 		}
+		uploadPath = safePath
+		caption = strings.TrimSpace(in.Caption)
 		ext := filepath.Ext(uploadPath)
 		if !isSupportedZaloImageExt(ext) {
 			s.sendUploadedAsyncFile(w, r, c, account, key, threadID, typ, uploadPath)
-			return
-		}
-		info, err := os.Stat(uploadPath)
-		if err != nil || info.Size() <= 0 || info.Size() > maxZaloPhotoBytes {
-			http.Error(w, "Invalid photo file", 400)
 			return
 		}
 		totalSize = info.Size()
@@ -192,7 +188,7 @@ func (s *state) sendPhoto(w http.ResponseWriter, r *http.Request) {
 	uploaded, err := c.UploadAttachment(r.Context(), threadID, typ, model.NewStringAttachment(uploadPath))
 	if err != nil {
 		log.Printf("zalo photo upload failed: %v", err)
-		http.Error(w, "Photo upload failed: "+err.Error(), 502)
+		http.Error(w, "Photo upload failed", 502)
 		return
 	}
 	if len(uploaded) == 0 || uploaded[0].Image == nil || uploaded[0].Image.PhotoID == "" || uploaded[0].Image.NormalURL == "" {
@@ -253,7 +249,7 @@ func (s *state) sendPhoto(w http.ResponseWriter, r *http.Request) {
 	rawResp, err := servicePostRequest(r.Context(), sc, "file", sendPath, payload)
 	if err != nil {
 		log.Printf("zalo photo send failed: %v", err)
-		http.Error(w, "Photo send failed: "+err.Error(), 502)
+		http.Error(w, "Photo send failed", 502)
 		return
 	}
 	var sendResp struct {
@@ -346,11 +342,15 @@ func (s *state) sendAttachmentFile(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		FilePath string `json:"filePath"`
 	}
-	if !decode(w, r, &in) || strings.TrimSpace(in.FilePath) == "" {
+	if !decode(w, r, &in) {
 		http.Error(w, "Invalid file request", 400)
 		return
 	}
-	path := strings.TrimSpace(in.FilePath)
+	path, _, pathErr := s.resolveSafeUploadFile(in.FilePath, maxZaloPhotoBytes)
+	if pathErr != nil {
+		http.Error(w, "Invalid file", 400)
+		return
+	}
 	s.sendUploadedAsyncFile(w, r, c, account, key, threadID, typ, path)
 }
 

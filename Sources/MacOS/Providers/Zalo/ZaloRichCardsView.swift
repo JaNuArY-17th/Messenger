@@ -365,7 +365,7 @@ struct ZaloLocationCardView: View {
     var body: some View {
         Button {
             if let url = URL(string: attachment.url) {
-                NSWorkspace.shared.open(url)
+                SafeURLOpener.open(url)
             }
         } label: {
             VStack(alignment: .leading, spacing: 0) {
@@ -435,7 +435,7 @@ struct ZaloBoardCardView: View {
                 ForEach(Array(parts.enumerated()), id: \.offset) { idx, part in
                     Button {
                         if let raw = part.url, let url = URL(string: raw) {
-                            NSWorkspace.shared.open(url)
+                            SafeURLOpener.open(url)
                         }
                     } label: {
                         if part.header == true || idx == 0 {
@@ -707,7 +707,7 @@ struct ZaloFileCardView: View {
         if attachment.url.hasPrefix("messengernative-media://") {
             onOpen()
         } else if let url = URL(string: attachment.url) {
-            NSWorkspace.shared.open(url)
+            SafeURLOpener.open(url)
         } else {
             onOpen()
         }

@@ -707,7 +707,7 @@ struct PhotoViewerOverlay: View {
                     }
                 }
             } else if let url = URL(string: item.url) {
-                NSWorkspace.shared.open(url)
+                SafeURLOpener.open(url)
             }
         }
     }

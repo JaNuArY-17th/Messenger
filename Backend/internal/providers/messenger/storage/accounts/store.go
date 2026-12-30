@@ -6,6 +6,78 @@ import (
 	"errors"
 )
 
+func ClearAccountDataTx(ctx context.Context, tx *sql.Tx) error {
+	staticTables := []string{
+		"conversation_themes",
+		"thread_themes",
+		"message_attachments",
+		"thread_message_ranges",
+		"thread_read_receipts",
+		"thread_delivery_receipts",
+		"thread_participants",
+		"contacts",
+		"threads",
+		"outbox",
+		"polls",
+		"poll_options",
+		"poll_votes",
+		"pinned_messages",
+		"forward_requests",
+		"hybrid_thread_mappings",
+		"thread_cutovers",
+		"typing_indicators",
+		"sync_events",
+	}
+	existing := make(map[string]bool)
+	rows, err := tx.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='table'`)
+	if err != nil {
+		return err
+	}
+	var allTables []string
+	for rows.Next() {
+		var name string
+		if scanErr := rows.Scan(&name); scanErr != nil {
+			_ = rows.Close()
+			return scanErr
+		}
+		existing[name] = true
+		allTables = append(allTables, name)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	for _, table := range staticTables {
+		if existing[table] {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM "`+table+`"`); err != nil {
+				return err
+			}
+		}
+	}
+	for _, name := range allTables {
+		if len(name) >= 10 && name[:10] == "whatsmeow_" {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM "`+name+`"`); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func ClearAccountData(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := ClearAccountDataTx(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func Prepare(ctx context.Context, db *sql.DB, userID string) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -18,10 +90,8 @@ func Prepare(ctx context.Context, db *sql.DB, userID string) error {
 		return err
 	}
 	if current != userID {
-		for _, statement := range []string{`DELETE FROM conversation_themes`, `DELETE FROM thread_themes`, `DELETE FROM message_attachments`, `DELETE FROM thread_message_ranges`, `DELETE FROM thread_read_receipts`, `DELETE FROM thread_delivery_receipts`, `DELETE FROM thread_participants`, `DELETE FROM contacts`, `DELETE FROM threads`, `DELETE FROM outbox`} {
-			if _, err := tx.ExecContext(ctx, statement); err != nil {
-				return err
-			}
+		if err := ClearAccountDataTx(ctx, tx); err != nil {
+			return err
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO backend_meta (key, value) VALUES ('messenger_user_id', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, userID); err != nil {

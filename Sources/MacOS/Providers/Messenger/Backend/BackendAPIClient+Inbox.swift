@@ -88,19 +88,23 @@ extension BackendAPIClient {
     }
 
     func markThreadRead(threadID: String) async throws -> Bool {
+        let encodedThreadID = encodedPathSegment(threadID)
+        guard !encodedThreadID.isEmpty else { throw BackendTransportError.requestFailed }
         let result: BackendMutationResult = try await request(
             "POST",
-            path: "/v1/threads/\(threadID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? threadID)/read",
+            path: "/v1/threads/\(encodedThreadID)/read",
             body: Data("{}".utf8)
         )
         return result.state == "read"
     }
 
     func setMuted(threadID: String, muted: Bool) async throws {
+        let encodedThreadID = encodedPathSegment(threadID)
+        guard !encodedThreadID.isEmpty else { throw BackendTransportError.requestFailed }
         let payload = try JSONEncoder().encode(MuteRequest(muted: muted))
         let _: BackendMuteResult = try await request(
             "POST",
-            path: "/v1/threads/\(threadID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? threadID)/mute",
+            path: "/v1/threads/\(encodedThreadID)/mute",
             body: payload
         )
     }

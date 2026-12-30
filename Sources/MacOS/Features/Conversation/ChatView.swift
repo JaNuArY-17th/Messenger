@@ -116,7 +116,7 @@ struct ChatView: View {
                 mentionedProfile = participant ?? ThreadParticipant(contactID: uid, name: uid, nickname: "", avatarURL: "", isAdmin: nil, isSelf: false)
                 return .handled
             }
-            return .systemAction
+            return SafeURLOpener.isAllowedExternalURL(url) ? .systemAction : .discarded
         })
         .appPopover(item: $mentionedProfile) { person in
             ZaloMentionProfilePopover(

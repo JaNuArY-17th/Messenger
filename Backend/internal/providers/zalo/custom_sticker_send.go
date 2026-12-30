@@ -29,19 +29,18 @@ func (s *state) sendCustomSticker(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	filePath := strings.TrimSpace(in.FilePath)
-	if !ok || filePath == "" {
+	if !ok {
 		http.Error(w, "Invalid custom sticker request", 400)
+		return
+	}
+	filePath, _, pathErr := s.resolveSafeUploadFile(in.FilePath, 10*1024*1024)
+	if pathErr != nil {
+		http.Error(w, "Sticker file unavailable or too large", 400)
 		return
 	}
 	ext := strings.ToLower(filepath.Ext(filePath))
 	if ext != ".png" && ext != ".webp" {
 		http.Error(w, "Unsupported sticker format", 400)
-		return
-	}
-	info, err := os.Stat(filePath)
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 10*1024*1024 {
-		http.Error(w, "Sticker file unavailable or too large", 400)
 		return
 	}
 	data, err := os.ReadFile(filePath)

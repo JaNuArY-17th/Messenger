@@ -65,6 +65,7 @@ type state struct {
 	importMu         sync.Mutex
 	backupJobMu      sync.Mutex
 	backupJob        *backupImportJob
+	dataDir          string
 	importMediaRoot  string
 	monitorOnly      bool
 	connection       string
@@ -163,7 +164,7 @@ func (Runtime) Run(cfg provider.Config) {
 	defer os.Remove(cfg.Socket)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	s := &state{db: db, ctx: ctx, qrState: "idle", importMediaRoot: filepath.Join(dir, "ImportedMedia"), monitorOnly: os.Getenv("MESSENGER_ZALO_MONITOR") == "1", expectedAccount: strings.TrimSpace(os.Getenv("MESSENGER_ZALO_EXPECTED_ACCOUNT"))}
+	s := &state{db: db, ctx: ctx, qrState: "idle", dataDir: dir, importMediaRoot: filepath.Join(dir, "ImportedMedia"), monitorOnly: os.Getenv("MESSENGER_ZALO_MONITOR") == "1", expectedAccount: strings.TrimSpace(os.Getenv("MESSENGER_ZALO_EXPECTED_ACCOUNT"))}
 	s.excludedAccounts = make(map[string]bool)
 	for _, account := range strings.Split(os.Getenv("MESSENGER_ZALO_EXCLUDED_ACCOUNTS"), ",") {
 		if trimmed := strings.TrimSpace(account); trimmed != "" {
@@ -305,7 +306,7 @@ func publicRequest(r *http.Request) bool {
 		return r.URL.Path == "/v1/health" || r.URL.Path == "/v1/login/status"
 	case http.MethodPost:
 		switch r.URL.Path {
-		case "/v1/login/qr", "/v1/login/password", "/v1/login/cancel", "/v1/login/restore", "/v1/logout":
+		case "/v1/login/qr", "/v1/login/password", "/v1/login/cancel", "/v1/login/restore":
 			return true
 		}
 	}

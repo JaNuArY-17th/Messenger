@@ -272,10 +272,16 @@ struct MessageAttributedTextView: NSViewRepresentable {
 
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             if let url = link as? URL {
+                guard url.scheme?.lowercased() == "zalo-mention" || SafeURLOpener.isAllowedExternalURL(url) else {
+                    return false
+                }
                 openURL(url)
                 return true
             }
             if let str = link as? String, let url = URL(string: str) {
+                guard url.scheme?.lowercased() == "zalo-mention" || SafeURLOpener.isAllowedExternalURL(url) else {
+                    return false
+                }
                 openURL(url)
                 return true
             }

@@ -41,11 +41,29 @@ final class CustomStickerStore: Sendable {
     }
 
     func assetURL(for sticker: CustomSticker) -> URL {
-        assetsURL.appendingPathComponent(sticker.filename)
+        Self.safeChildURL(parent: assetsURL, filename: sticker.filename)
+            ?? assetsURL.appendingPathComponent("invalid-\(sticker.id.uuidString.lowercased()).png")
     }
 
     func thumbURL(for sticker: CustomSticker) -> URL {
-        thumbsURL.appendingPathComponent(sticker.thumbFilename)
+        Self.safeChildURL(parent: thumbsURL, filename: sticker.thumbFilename)
+            ?? thumbsURL.appendingPathComponent("invalid-\(sticker.id.uuidString.lowercased()).png")
+    }
+
+    static func safeChildURL(parent: URL, filename: String) -> URL? {
+        guard !filename.isEmpty,
+              filename != ".",
+              filename != "..",
+              !filename.contains("/"),
+              !filename.contains("\\"),
+              !filename.contains("\0") else {
+            return nil
+        }
+        let candidate = parent.appendingPathComponent(filename, isDirectory: false)
+        let resolvedParent = parent.standardizedFileURL.path
+        let resolvedChildParent = candidate.standardizedFileURL.deletingLastPathComponent().path
+        guard resolvedChildParent == resolvedParent else { return nil }
+        return candidate
     }
 
     func loadAll() -> [CustomSticker] {
@@ -151,15 +169,23 @@ final class CustomStickerStore: Sendable {
         var index = loadIndex()
         guard let idx = index.stickers.firstIndex(where: { $0.id == id }) else { return }
         let removed = index.stickers.remove(at: idx)
-        try? FileManager.default.removeItem(at: assetURL(for: removed))
-        try? FileManager.default.removeItem(at: thumbURL(for: removed))
+        if let asset = Self.safeChildURL(parent: assetsURL, filename: removed.filename) {
+            try? FileManager.default.removeItem(at: asset)
+        }
+        if let thumb = Self.safeChildURL(parent: thumbsURL, filename: removed.thumbFilename) {
+            try? FileManager.default.removeItem(at: thumb)
+        }
         try? persistIndex(index)
     }
 
     private func loadIndex() -> CustomStickerLibraryIndex {
         guard let data = try? Data(contentsOf: indexURL),
-              let index = try? JSONDecoder().decode(CustomStickerLibraryIndex.self, from: data) else {
+              var index = try? JSONDecoder().decode(CustomStickerLibraryIndex.self, from: data) else {
             return .empty
+        }
+        index.stickers.removeAll {
+            Self.safeChildURL(parent: assetsURL, filename: $0.filename) == nil ||
+            Self.safeChildURL(parent: thumbsURL, filename: $0.thumbFilename) == nil
         }
         return index
     }

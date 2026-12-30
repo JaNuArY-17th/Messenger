@@ -1,7 +1,9 @@
 package session
 
 import (
+	"net"
 	"net/http"
+	"time"
 
 	"github.com/amrakk/zcago/config"
 	"github.com/amrakk/zcago/model"
@@ -59,15 +61,30 @@ func WithImageMetadataGetter(f ImageMetadataGetter) Option {
 	return func(o *options) { o.imageMetadataGetter = f }
 }
 
+func newDefaultHTTPClient() *http.Client {
+	transport := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   15 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 20 * time.Second,
+	}
+	return &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: transport,
+	}
+}
+
 func defaultOptions() options {
 	return options{
 		selfListen:  false,
-		checkUpdate: true,
+		checkUpdate: false,
 		logging:     true,
 		logLevel:    1, // Debug level by default
 		apiType:     config.DefaultAPIType,
 		apiVersion:  config.DefaultAPIVersion,
-		client:      http.DefaultClient,
+		client:      newDefaultHTTPClient(),
 	}
 }
 

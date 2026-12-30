@@ -17,7 +17,9 @@ extension BackendAPIClient {
 
     func messages(threadID: String, before: Int64? = nil, beforeMessageID: String? = nil, around: Int64? = nil, aroundMessageID: String? = nil, limit: Int = 50, fetchRemote: Bool = false) async throws -> BackendMessagesPage {
         guard (1...100).contains(limit) else { throw BackendTransportError.invalidResponse }
-        var path = "/v1/threads/\(threadID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? threadID)/messages?limit=\(limit)"
+        let encodedThreadID = encodedPathSegment(threadID)
+        guard !encodedThreadID.isEmpty else { throw BackendTransportError.requestFailed }
+        var path = "/v1/threads/\(encodedThreadID)/messages?limit=\(limit)"
         if let before { path += "&before=\(before)" }
         if let beforeMessageID {
             let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
@@ -50,10 +52,12 @@ extension BackendAPIClient {
     }
 
     func loadOlderMessages(threadID: String, beforeMessageID: String?) async throws -> BackendHistoryLoadResult {
+        let encodedThreadID = encodedPathSegment(threadID)
+        guard !encodedThreadID.isEmpty else { throw BackendTransportError.requestFailed }
         let payload = try JSONEncoder().encode(HistoryRequest(beforeMessageID: beforeMessageID ?? ""))
         return try await request(
             "POST",
-            path: "/v1/threads/\(threadID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? threadID)/history",
+            path: "/v1/threads/\(encodedThreadID)/history",
             body: payload
         )
     }

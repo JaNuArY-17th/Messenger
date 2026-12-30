@@ -93,18 +93,25 @@ var sendGIFFactory = apiFactory[*SendGIFResponse, SendGIFFn]()(
 				reader, fileName, fileMetadata = f.Data, f.Filename, f.Metadata
 			}
 
-			data, err := io.ReadAll(reader)
+			const maxGIFReadBytes = 25 * 1024 * 1024
+			data, err := io.ReadAll(io.LimitReader(reader, maxGIFReadBytes+1))
 			if err != nil {
 				return nil, errs.WrapZCA("failed to read attachment data", "api.SendGIF", err)
 			}
 			if closer != nil {
 				_ = closer.Close()
 			}
+			if len(data) > maxGIFReadBytes {
+				return nil, errs.WrapZCA("attachment data exceeds size limit", "api.SendGIF", nil)
+			}
 
 			if content.Thumb == nil {
 				g, err := gif.DecodeAll(bytes.NewReader(data))
 				if err != nil {
 					return nil, errs.WrapZCA("failed to decode gif for thumbnail", "api.SendGIF", err)
+				}
+				if len(g.Image) == 0 {
+					return nil, errs.WrapZCA("gif contains no frames", "api.SendGIF", nil)
 				}
 
 				first := g.Image[0]
