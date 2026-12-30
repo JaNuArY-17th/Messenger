@@ -882,7 +882,7 @@ impl TelegramApi {
     /// Downloads a relative `/v1/telegram/...` media or avatar path scoped to the active account.
     pub async fn media_url(&self, path: &str) -> Result<Vec<u8>, BackendError> {
         if !path.starts_with("/v1/telegram/") {
-            return Err(BackendError::InvalidResponse("unsupported Telegram media URL".into()));
+            return Err(BackendError::InvalidResponse);
         }
         self.client.bytes(path.to_owned()).await
     }
