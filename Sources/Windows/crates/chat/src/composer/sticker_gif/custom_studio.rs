@@ -8,8 +8,7 @@ use gpui_kit::component::{
     spinner::Spinner,
 };
 use gpui_kit::*;
-use gpui_kit::gpui_base::Disableable as _;
-use gpui_kit::gpui_component::Sizable as _;
+use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use messenger_core::custom_stickers::{
     CutoutModelStatus, CustomSticker, CustomStickerStore, CustomStickerStyle,
