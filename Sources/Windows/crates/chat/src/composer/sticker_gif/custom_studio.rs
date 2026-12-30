@@ -8,6 +8,9 @@ use gpui_kit::component::{
     spinner::Spinner,
 };
 use gpui_kit::*;
+use gpui_kit::gpui_base::Disableable as _;
+use gpui_kit::gpui_component::Sizable as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use messenger_core::custom_stickers::{
     CutoutModelStatus, CustomSticker, CustomStickerStore, CustomStickerStyle,
     DEFAULT_ONNX_MODEL_APPROX_BYTES, default_onnx_model_path, download_default_onnx_model,
@@ -17,7 +20,7 @@ use messenger_store::{MediaPick, Session};
 use messenger_ui::{glass, palette};
 
 use super::custom_render::{OnDemandOnnxCutout, render_sticker};
-use super::widgets::close_button;
+use super::super::widgets::close_button;
 
 pub(crate) struct CustomStickerStudio {
     session: Entity<Session>,
