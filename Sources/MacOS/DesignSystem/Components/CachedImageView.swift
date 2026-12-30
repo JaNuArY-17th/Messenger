@@ -92,6 +92,7 @@ struct CachedPhotoView: View {
     private var l10n: L10n { L10n(language: AppLanguage(rawValue: appLanguageRaw) ?? .system) }
     let urlString: String
     let maxWidth: CGFloat
+    var maxHeight: CGFloat? = nil
     var ratio: CGFloat? = nil
     var cornerRadius: CGFloat = 16
     var fixedFrame: CGSize? = nil
@@ -104,15 +105,15 @@ struct CachedPhotoView: View {
 
     var body: some View {
         let pixelTarget: CGFloat? = maxWidth < 800 ? maxWidth * 2 : nil
-        let maxHeight: CGFloat = maxWidth >= 800 ? 640 : 280
+        let resolvedMaxHeight: CGFloat = maxHeight ?? (maxWidth >= 800 ? 640 : 280)
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let resolvedImage = image ?? NativeMediaCache.shared.cachedImage(for: urlString, maxPixelSize: pixelTarget)
-        let placeholderWidth = fixedFrame?.width ?? min(maxWidth, (ratio ?? 1.5) * 280, ratio == nil ? 180 : maxWidth)
-        let placeholderHeight = fixedFrame?.height ?? min(280, (ratio == nil ? min(180, maxWidth) : maxWidth) / max(0.01, ratio ?? 1.5))
+        let placeholderWidth = fixedFrame?.width ?? min(maxWidth, (ratio ?? 1.5) * resolvedMaxHeight, ratio == nil ? 180 : maxWidth)
+        let placeholderHeight = fixedFrame?.height ?? min(resolvedMaxHeight, (ratio == nil ? min(180, maxWidth) : maxWidth) / max(0.01, ratio ?? 1.5))
 
         Group {
             if let resolvedImage {
-                let size = fixedFrame ?? Self.displaySize(for: resolvedImage.size, maxWidth: maxWidth, maxHeight: maxHeight)
+                let size = fixedFrame ?? Self.displaySize(for: resolvedImage.size, maxWidth: maxWidth, maxHeight: resolvedMaxHeight)
                 Image(nsImage: resolvedImage)
                     .resizable()
                     .aspectRatio(contentMode: fixedFrame == nil || cropToFill ? .fill : .fit)

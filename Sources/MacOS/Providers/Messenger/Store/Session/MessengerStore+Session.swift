@@ -106,6 +106,7 @@ extension MessengerStore {
             }
         }
         self.threads = page.threads.map { ThreadPageMerger.mapThread($0) }
+        cacheUnifiedInboxIfNeeded()
         threadGeneration &+= 1
         authState = .ready
         updateUnreadCount(titleCount: page.unreadCount)

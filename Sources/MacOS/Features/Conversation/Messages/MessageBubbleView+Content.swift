@@ -160,6 +160,7 @@ extension MessageBubbleView {
                 AnimatedStickerView(
                     urlString: attachment.url,
                     maxWidth: 96,
+                    maxHeight: 112,
                     ratio: attachment.aspectRatio.map { CGFloat($0) },
                     cornerRadius: 0,
                     playOnlyOnHover: false,

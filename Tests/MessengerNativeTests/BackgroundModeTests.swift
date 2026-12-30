@@ -86,4 +86,20 @@ struct BackgroundModeTests {
         // Once unregistered/closed (not present in windows), nil is returned so a fresh window opens.
         #expect(AppDelegate.resolveMainWindow(from: [callWindow, settingsWindow], registered: mainWindow) == nil)
     }
+
+    @Test @MainActor func applicationShouldHandleReopenReturnsFalseAndOpensMainWindowOnce() {
+        let delegate = AppDelegate()
+        var openCount = 0
+        delegate.onOpenMainWindow = {
+            openCount += 1
+        }
+
+        let shouldPerformDefaultReopen = delegate.applicationShouldHandleReopen(
+            NSApplication.shared,
+            hasVisibleWindows: false
+        )
+
+        #expect(!shouldPerformDefaultReopen)
+        #expect(openCount == 1)
+    }
 }

@@ -31,6 +31,29 @@ extension MessengerStore {
         inboxService.unifiedInboxThreads = threads
     }
 
+    func syncUnifiedInboxThread(_ updated: Conversation, in folder: InboxFolder) {
+        if selectedFolder == folder, let index = threads.firstIndex(where: { $0.id == updated.id }) {
+            threads[index] = updated
+            cacheUnifiedInboxIfNeeded()
+            threadGeneration &+= 1
+        }
+        if folder == .chats,
+           let unifiedIndex = inboxService.unifiedInboxThreads.firstIndex(where: { $0.id == updated.id }) {
+            inboxService.unifiedInboxThreads[unifiedIndex] = updated
+        }
+    }
+
+    func removeUnifiedInboxThread(id threadID: String, in folder: InboxFolder) {
+        if selectedFolder == folder {
+            threads.removeAll { $0.id == threadID }
+            cacheUnifiedInboxIfNeeded()
+            threadGeneration &+= 1
+        }
+        if folder == .chats {
+            inboxService.unifiedInboxThreads.removeAll { $0.id == threadID }
+        }
+    }
+
     // MARK: - Inbox loading
 
     func loadNativeThreads(socketPath: String) async throws {

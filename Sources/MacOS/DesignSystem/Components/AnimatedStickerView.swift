@@ -4,6 +4,7 @@ import SwiftUI
 struct AnimatedStickerView: View {
     let urlString: String
     let maxWidth: CGFloat
+    var maxHeight: CGFloat? = nil
     var ratio: CGFloat? = nil
     var cornerRadius: CGFloat = 0
     var playOnlyOnHover: Bool = false
@@ -24,8 +25,8 @@ struct AnimatedStickerView: View {
         maxWidth < 800 ? maxWidth * 2 : nil
     }
 
-    private var maxHeight: CGFloat {
-        maxWidth >= 800 ? 640 : 280
+    private var resolvedMaxHeight: CGFloat {
+        maxHeight ?? (maxWidth >= 800 ? 640 : 280)
     }
 
     private var shouldAnimate: Bool {
@@ -46,7 +47,7 @@ struct AnimatedStickerView: View {
                animated.frameCount > 1,
                currentFrameIndex < animated.frameCount {
                 let frame = animated.frames[currentFrameIndex]
-                let size = Self.displaySize(for: animated.size, maxWidth: maxWidth, maxHeight: maxHeight)
+                let size = Self.displaySize(for: animated.size, maxWidth: maxWidth, maxHeight: resolvedMaxHeight)
                 Image(decorative: frame, scale: 1.0)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
@@ -58,12 +59,14 @@ struct AnimatedStickerView: View {
                 CachedPhotoView(
                     urlString: urlString,
                     maxWidth: maxWidth,
+                    maxHeight: resolvedMaxHeight,
                     ratio: ratio,
                     cornerRadius: cornerRadius,
                     onTap: onTap
                 )
             }
         }
+        .frame(maxWidth: maxWidth, maxHeight: resolvedMaxHeight)
         .onHover { hovering in
             if playOnlyOnHover {
                 isHovering = hovering

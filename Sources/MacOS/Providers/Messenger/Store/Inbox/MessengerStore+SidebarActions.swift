@@ -56,10 +56,7 @@ extension MessengerStore {
                     let order = (UserDefaults.standard.stringArray(forKey: key) ?? []).filter { $0 != threadID }
                     UserDefaults.standard.set(order, forKey: key)
                     self.sidebarPreferenceRevision += 1
-                    if self.selectedFolder == folder {
-                        self.threads.removeAll { $0.id == threadID }
-                        self.threadGeneration &+= 1
-                    }
+                    self.removeUnifiedInboxThread(id: threadID, in: folder)
                     if case .delete = action, self.selectedThreadID == threadID {
                         self.activeThreadLoadTask?.cancel()
                         self.activeThreadSelectionGeneration &+= 1
@@ -70,10 +67,7 @@ extension MessengerStore {
                     if self.selectedFolder == folder,
                        let updated = try? await api.threads(folder: folder, ids: [threadID]).first,
                        self.selectedFolder == folder {
-                        if let index = self.threads.firstIndex(where: { $0.id == threadID }) {
-                            self.threads[index] = ThreadPageMerger.mapThread(updated)
-                            self.threadGeneration &+= 1
-                        }
+                        self.syncUnifiedInboxThread(ThreadPageMerger.mapThread(updated), in: folder)
                     }
                 default: break
                 }

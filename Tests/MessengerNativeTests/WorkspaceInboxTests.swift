@@ -304,6 +304,30 @@ final class WorkspaceInboxTests: XCTestCase {
         let workspace = WorkspaceStore(providers: [messenger, instagram, zalo], userDefaults: defaults)
         XCTAssertEqual(workspace.connectedProviders, [.zalo, .instagram, .messenger])
     }
+
+    @MainActor
+    func testMessengerMuteSyncsToUnifiedInbox() {
+        let store = MessengerStore()
+        let original = Conversation(id: "t1", href: "/t/t1", title: "Dung", snippet: "Hi", timestampText: "1m", isMuted: false)
+        let muted = Conversation(id: "t1", href: "/t/t1", title: "Dung", snippet: "Hi", timestampText: "1m", isMuted: true)
+
+        store.selectedFolder = .chats
+        store.threads = [original]
+        store.inboxService.unifiedInboxAccountID = "acc1"
+        store.inboxService.unifiedInboxThreads = [original]
+
+        store.syncUnifiedInboxThread(muted, in: .chats)
+        XCTAssertEqual(store.threads.first?.isMuted, true)
+        XCTAssertEqual(store.inboxService.unifiedInboxThreads.first?.isMuted, true)
+
+        store.syncUnifiedInboxThread(original, in: .chats)
+        XCTAssertEqual(store.threads.first?.isMuted, false)
+        XCTAssertEqual(store.inboxService.unifiedInboxThreads.first?.isMuted, false)
+
+        store.removeUnifiedInboxThread(id: "t1", in: .chats)
+        XCTAssertTrue(store.threads.isEmpty)
+        XCTAssertTrue(store.inboxService.unifiedInboxThreads.isEmpty)
+    }
 }
 
 @MainActor

@@ -97,7 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         exitBackgroundMode(openWindowIfNeeded: true)
-        return true
+        return false
     }
 
     func registerMainWindow(_ window: NSWindow) {
@@ -166,6 +166,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         NSApp.activate(ignoringOtherApps: true)
         if let window = Self.resolveMainWindow(from: NSApp.windows, registered: mainWindow) {
+            if window.isMiniaturized {
+                window.deminiaturize(nil)
+            }
             window.makeKeyAndOrderFront(nil)
         } else if openWindowIfNeeded {
             onOpenMainWindow?()

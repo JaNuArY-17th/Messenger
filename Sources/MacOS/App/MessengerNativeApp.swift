@@ -32,7 +32,7 @@ struct MessengerApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Messenger", id: "main") {
+        Window("Messenger", id: "main") {
             MainSplitView(
                 store: store,
                 appearanceColorScheme: $appearanceColorScheme,
