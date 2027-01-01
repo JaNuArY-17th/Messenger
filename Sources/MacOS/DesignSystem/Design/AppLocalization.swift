@@ -182,6 +182,7 @@ public struct L10n: Sendable {
         public func cookieSubmitting(_ provider: String) -> String { f(.authCookieSubmitting, provider) }
         public var cookieRejected: String { s(.authCookieRejected) }
         public var cookieRetry: String { s(.authCookieRetry) }
+        public var cookieBackendUnavailable: String { s(.authCookieBackendUnavailable) }
         public var connectingToMessenger: String { s(.authConnectingToMessenger) }
         public var preparingEncryptedChats: String { s(.authPreparingEncryptedChats) }
         public var connectingToInstagram: String { s(.authConnectingToInstagram) }

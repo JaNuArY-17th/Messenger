@@ -5,10 +5,14 @@ import CryptoKit
 final class ZaloMediaLoader: @unchecked Sendable {
     static let shared = ZaloMediaLoader()
     private let lock = NSLock()
+    private static let maxRegisteredPerSocket = 2000
+    private static let maxFilesPerSocket = 1000
     private var registered: Set<String> = []
     private var localFiles: Set<String> = []
     private var registeredBySocket: [String: Set<String>] = [:]
+    private var registeredOrderBySocket: [String: [String]] = [:]
     private var filesBySocket: [String: Set<String>] = [:]
+    private var fileOrderBySocket: [String: [String]] = [:]
     private var fallbacks: [String: String] = [:]
     private let session: URLSession
 
@@ -24,15 +28,40 @@ final class ZaloMediaLoader: @unchecked Sendable {
               url.port == nil || url.port == 443, let host = url.host?.lowercased() else { return false }
         return ["zadn.vn", "zdn.vn", "zaloapp.com", "zalo.me", "zalo.vn", "dlmd.me", "dlfl.vn"].contains { host == $0 || host.hasSuffix("." + $0) }
     }
+    private func recordBounded(_ value: String, socket: String, setBySocket: inout [String: Set<String>], orderBySocket: inout [String: [String]], global: inout Set<String>, limit: Int, pruneFallbacks: Bool) {
+        var set = setBySocket[socket, default: []]
+        var order = orderBySocket[socket, default: []]
+        if set.contains(value) {
+            if let idx = order.firstIndex(of: value) { order.remove(at: idx) }
+            order.append(value)
+            orderBySocket[socket] = order
+            return
+        }
+        set.insert(value)
+        order.append(value)
+        var evicted: [String] = []
+        while order.count > limit {
+            let old = order.removeFirst()
+            set.remove(old)
+            evicted.append(old)
+        }
+        setBySocket[socket] = set
+        orderBySocket[socket] = order
+        global.insert(value)
+        for old in evicted where !setBySocket.values.contains(where: { $0.contains(old) }) {
+            global.remove(old)
+        }
+        if pruneFallbacks && !evicted.isEmpty {
+            fallbacks = fallbacks.filter { global.contains($0.key) && global.contains($0.value) }
+        }
+    }
     func register(_ raw: String, fallback: String? = nil, client: BackendAPIClient) {
         guard let url = URL(string: raw), Self.accepts(url) else { return }
         let preview = fallback.flatMap { URL(string: $0) }.flatMap { Self.accepts($0) ? $0 : nil }
         lock.withLock {
-            registered.insert(url.absoluteString)
-            registeredBySocket[client.socketPath, default: []].insert(url.absoluteString)
+            recordBounded(url.absoluteString, socket: client.socketPath, setBySocket: &registeredBySocket, orderBySocket: &registeredOrderBySocket, global: &registered, limit: Self.maxRegisteredPerSocket, pruneFallbacks: true)
             if let preview, preview != url {
-                registered.insert(preview.absoluteString)
-                registeredBySocket[client.socketPath, default: []].insert(preview.absoluteString)
+                recordBounded(preview.absoluteString, socket: client.socketPath, setBySocket: &registeredBySocket, orderBySocket: &registeredOrderBySocket, global: &registered, limit: Self.maxRegisteredPerSocket, pruneFallbacks: true)
                 fallbacks[url.absoluteString] = preview.absoluteString
             }
         }
@@ -53,8 +82,7 @@ final class ZaloMediaLoader: @unchecked Sendable {
               name.count == 64, name.allSatisfy({ $0.isHexDigit }),
               (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return }
         lock.withLock {
-            localFiles.insert(url.absoluteString)
-            filesBySocket[client.socketPath, default: []].insert(url.absoluteString)
+            recordBounded(url.absoluteString, socket: client.socketPath, setBySocket: &filesBySocket, orderBySocket: &fileOrderBySocket, global: &localFiles, limit: Self.maxFilesPerSocket, pruneFallbacks: false)
         }
     }
     func isImportedFile(_ url: URL) -> Bool {
@@ -70,7 +98,9 @@ final class ZaloMediaLoader: @unchecked Sendable {
     func clear(client: BackendAPIClient) {
         lock.withLock {
             registeredBySocket.removeValue(forKey: client.socketPath)
+            registeredOrderBySocket.removeValue(forKey: client.socketPath)
             filesBySocket.removeValue(forKey: client.socketPath)
+            fileOrderBySocket.removeValue(forKey: client.socketPath)
             registered = registeredBySocket.values.reduce(into: Set<String>()) { $0.formUnion($1) }
             localFiles = filesBySocket.values.reduce(into: Set<String>()) { $0.formUnion($1) }
             fallbacks = fallbacks.filter { registered.contains($0.key) && registered.contains($0.value) }
@@ -79,7 +109,8 @@ final class ZaloMediaLoader: @unchecked Sendable {
     func clear() {
         lock.withLock {
             registered.removeAll(); fallbacks.removeAll(); localFiles.removeAll()
-            registeredBySocket.removeAll(); filesBySocket.removeAll()
+            registeredBySocket.removeAll(); registeredOrderBySocket.removeAll()
+            filesBySocket.removeAll(); fileOrderBySocket.removeAll()
         }
     }
     func clearNetworkCache() {

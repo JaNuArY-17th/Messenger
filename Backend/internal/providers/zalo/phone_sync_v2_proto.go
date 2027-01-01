@@ -166,6 +166,16 @@ func parseSyncV2Partition(buf []byte) (syncV2ProtoPartition, bool) {
 				return part, false
 			}
 			offset = n + int(length)
+		case wireType == 1:
+			if offset+8 > len(buf) {
+				return part, false
+			}
+			offset += 8
+		case wireType == 5:
+			if offset+4 > len(buf) {
+				return part, false
+			}
+			offset += 4
 		default:
 			return part, false
 		}
@@ -207,6 +217,16 @@ func parseSyncV2Chunk(buf []byte) ([]syncV2ProtoPartition, bool) {
 				return nil, false
 			}
 			offset = n + int(length)
+		case wireType == 1:
+			if offset+8 > len(buf) {
+				return nil, false
+			}
+			offset += 8
+		case wireType == 5:
+			if offset+4 > len(buf) {
+				return nil, false
+			}
+			offset += 4
 		default:
 			return nil, false
 		}

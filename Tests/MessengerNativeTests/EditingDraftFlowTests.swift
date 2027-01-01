@@ -15,6 +15,16 @@ final class EditingDraftFlowTests: XCTestCase {
         "unscoped:\(threadID)"
     }
 
+    func testPendingDraftIsNotReplacedByReload() async {
+        let store = MessengerStore()
+        let key = store.draftKey(accountID: "111", threadID: "threadA")
+        store.draftsByThread[key] = "new local draft"
+        store.composerService.dirtyDraftKeys.insert(key)
+        store.loadDraft(accountID: "111", threadID: "threadA", socketPath: "/nonexistent-messenger-test.sock")
+        await Task.yield()
+        XCTAssertEqual(store.draftsByThread[key], "new local draft")
+    }
+
     func testStartEditingPrefillsDraftAndCancelRestoresPreviousDraft() {
         let store = MessengerStore()
         store.selectedThreadID = "threadA"

@@ -197,7 +197,9 @@ var sendMessageFactory = apiFactory[*SendMessageResponse, SendMessageFn]()(
 
 			if isGroup {
 				payload["grid"] = threadID
-				payload["mentionInfo"] = jsonx.Stringify(message.Mentions)
+				if len(message.Mentions) > 0 {
+					payload["mentionInfo"] = jsonx.Stringify(message.Mentions)
+				}
 				payload["visibility"] = 0
 			} else {
 				payload["toid"] = threadID
@@ -210,7 +212,7 @@ var sendMessageFactory = apiFactory[*SendMessageResponse, SendMessageFn]()(
 				path = "/quote"
 			} else if !isGroup {
 				path = "/sms"
-			} else if payload["mentionInfo"] != nil {
+			} else if len(message.Mentions) > 0 {
 				path = "/mention"
 			}
 
@@ -365,6 +367,9 @@ func (q *SendMessageQuote) BuildAttachmentMessagePayload() any {
 	}
 
 	a := q.Content.Attachment
+	if a == nil {
+		return map[string]any{}
+	}
 	return map[string]any{
 		"title":       a.Title,
 		"description": a.Description,
@@ -428,15 +433,15 @@ func (q *SendMessageQuote) GetMessageType() int {
 		return 37
 	case "chat.recommended":
 		return 38
-	case "chat.lin:":
+	case "chat.link":
 		return 38 // don't know || if (msgType === "chat.link") return 1;
-	case "chat.video.ms":
+	case "chat.video.msg":
 		return 44 // not sure
-	case "share.fil:":
+	case "share.file":
 		return 46
 	case "chat.gif":
 		return 49
-	case "chat.location.ne":
+	case "chat.location.new":
 		return 43
 	default:
 		return 1

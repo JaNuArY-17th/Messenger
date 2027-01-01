@@ -18,7 +18,7 @@ struct ZaloPhoneSyncControls: View {
                     }
                     .disabled(store.phoneSyncBusy)
                 } else {
-                    SettingsActionPill(title: syncV2Busy ? "Starting v2…" : "Sync v2 (cmd 590)") {
+                    SettingsActionPill(title: syncV2Busy ? "Starting sync…" : "Quick sync") {
                         Task { await startSyncV2() }
                     }
                     .disabled(store.historyConnectionStatus != "connected" || syncV2Busy)
@@ -43,13 +43,13 @@ struct ZaloPhoneSyncControls: View {
     private func startSyncV2() async {
         guard let api = store.api else { return }
         syncV2Busy = true
-        syncV2Status = "Generating zproto keys and sending cmd 590…"
+        syncV2Status = "Preparing phone sync request…"
         defer { syncV2Busy = false }
         do {
             let res = try await api.startPhoneSyncV2()
-            syncV2Status = "Sync v2 requested: \(res.partitions ?? 0) threads (\(res.requests) batches). Confirm on your phone."
+            syncV2Status = "Phone sync requested for \(res.partitions ?? 0) threads. Confirm on your phone."
         } catch {
-            syncV2Status = "Sync v2 failed: \(error.localizedDescription)"
+            syncV2Status = "Phone sync failed: \(error.localizedDescription)"
         }
     }
 

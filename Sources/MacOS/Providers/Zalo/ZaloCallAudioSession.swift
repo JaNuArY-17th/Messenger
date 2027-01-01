@@ -99,6 +99,7 @@ final class ZaloCallAudioSession {
 
     private func recoverFromConfigurationChange() {
         guard running, !stopped else { return }
+        worker.pausePlaybackSync()
         let input = engine.inputNode
         input.removeTap(onBus: 0)
         let inputFormat = input.outputFormat(forBus: 0)
@@ -117,6 +118,7 @@ final class ZaloCallAudioSession {
             for node in groupPlayers.values where !node.isPlaying {
                 node.play()
             }
+            worker.setPlaying(true)
         } catch {
             // Keep session alive so the user can end cleanly rather than crashing on transient route switches.
         }
@@ -238,6 +240,7 @@ private final class ZaloCallAudioWorker: @unchecked Sendable {
         queue.async { self.groupPlayback = callback }
     }
     func setPlaying(_ value: Bool) { queue.async { self.playing = value } }
+    func pausePlaybackSync() { queue.sync { self.playing = false } }
     func selectPeer(_ peer: ZaloRelayAddress, token: UInt32) {
         queue.async { self.peer = peer; self.token = token }
     }

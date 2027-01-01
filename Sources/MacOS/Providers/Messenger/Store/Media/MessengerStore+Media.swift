@@ -551,15 +551,19 @@ extension MessengerStore {
     }
 
     func sendNativeFileRequest(sourceURL: URL, originalFilename: String, mimeType: String, threadID: String, socketPath: String, stagingDirectory: URL, requestID: String, optimisticID: String, failedPayload: FailedMediaSendPayload) async {
+        let account = BackendProcess.shared.activeAccountID
         defer {
-            isSendingFile = false
-            drainNextQueuedFile()
+            if BackendProcess.shared.activeAccountID == account {
+                isSendingFile = false
+                drainNextQueuedFile()
+            }
         }
         var previewImageData: Data?
         if mimeType.lowercased().hasPrefix("image/") {
             previewImageData = await Task.detached(priority: .userInitiated) {
                 try? Data(contentsOf: sourceURL)
             }.value
+            guard !Task.isCancelled, BackendProcess.shared.activeAccountID == account else { return }
             if let previewImageData {
                 NativeMediaCache.shared.seedImage(data: previewImageData, for: "messengernative-media://media/\(requestID)")
             }
@@ -574,7 +578,7 @@ extension MessengerStore {
             threadID: threadID
         )
         do {
-            let result = try await BackendAPIClient(socketPath: socketPath).sendFile(
+            let result = try await BackendAPIClient(socketPath: socketPath, accountID: account).sendFile(
                 threadID: threadID,
                 clientRequestID: requestID,
                 fileURL: sourceURL,
@@ -582,6 +586,7 @@ extension MessengerStore {
                 mimeType: mimeType,
                 stagingDirectory: stagingDirectory
             )
+            guard !Task.isCancelled, BackendProcess.shared.activeAccountID == account else { return }
             guard result.state == "sent" else { throw BackendAPIError.fileSendUncertain }
             if let previewImageData, let attID = result.attachmentID, !attID.isEmpty {
                 let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
@@ -589,7 +594,7 @@ extension MessengerStore {
                 NativeMediaCache.shared.seedImage(data: previewImageData, for: "messengernative-media://media/\(encoded)")
             }
             markOptimisticAsSent(id: optimisticID, in: threadID)
-            try await loadNativeMessages(threadID: threadID, socketPath: socketPath)
+            try? await loadNativeMessages(threadID: threadID, socketPath: socketPath)
             if let serverID = result.messageID, !serverID.isEmpty,
                var current = messagesByThread[threadID],
                current.contains(where: { $0.id == serverID }) {
@@ -598,8 +603,21 @@ extension MessengerStore {
             }
             fileSendErrorMessage = nil
         } catch {
-            markMessageAsFailed(id: optimisticID, in: threadID)
-            failedMediaPayloadsByMessageID["failed_\(optimisticID)"] = failedPayload
+            guard !Task.isCancelled, BackendProcess.shared.activeAccountID == account else { return }
+            let api = BackendAPIClient(socketPath: socketPath, accountID: account)
+            let status = try? await api.outboxState(requestID: requestID)
+            guard !Task.isCancelled, BackendProcess.shared.activeAccountID == account else { return }
+            if status == "sent" {
+                markOptimisticAsSent(id: optimisticID, in: threadID)
+                try? await loadNativeMessages(threadID: threadID, socketPath: socketPath)
+                return
+            }
+            if status == "failed" {
+                markMessageAsFailed(id: optimisticID, in: threadID)
+                failedMediaPayloadsByMessageID["failed_\(optimisticID)"] = failedPayload
+            } else {
+                markMessageAsUncertain(id: optimisticID, in: threadID)
+            }
             fileSendErrorMessage = error.localizedDescription
             await reloadUncertainSends(socketPath: socketPath)
         }

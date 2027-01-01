@@ -152,9 +152,20 @@ func (s *state) reserveKeywordReply(ctx context.Context, account, thread string,
 	}
 	defer tx.Rollback()
 	v, err := loadKeywordSettings(ctx, tx, account)
-	if err != nil || !validateKeywords(&v) {
+	if err != nil || v.CooldownMinutes < 5 || v.CooldownMinutes > 1440 {
 		return ""
 	}
+	// Filter to valid rules so a single legacy invalid row cannot disable all auto-replies.
+	validRules := make([]autoReplyKeywordRule, 0, len(v.Rules))
+	for _, r := range v.Rules {
+		r.Keyword = strings.TrimSpace(r.Keyword)
+		r.ReplyText = strings.TrimSpace(r.ReplyText)
+		if validQuickReplyID(r.ID) && r.Keyword != "" && utf8.RuneCountInString(r.Keyword) <= 200 && r.ReplyText != "" && utf8.RuneCountInString(r.ReplyText) <= 2000 &&
+			(r.MatchMode == "contains" || r.MatchMode == "exact" || r.MatchMode == "prefix") && (r.Scope == "all" || r.Scope == "direct" || r.Scope == "group") {
+			validRules = append(validRules, r)
+		}
+	}
+	v.Rules = validRules
 	reply := keywordMatch(v, group, text)
 	if reply == "" {
 		return ""

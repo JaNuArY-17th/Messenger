@@ -166,8 +166,13 @@ struct ZaloCallCardStyle: View {
     }
 
     static func textColor(background: Color?, scheme: ColorScheme) -> Color {
-        guard let background,
-              let rgb = NSColor(background).usingColorSpace(.deviceRGB) else { return .primary }
+        guard let background else { return .primary }
+        let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        var resolved = NSColor(background)
+        appearance?.performAsCurrentDrawingAppearance {
+            if let srgb = resolved.usingColorSpace(.sRGB) { resolved = srgb }
+        }
+        guard let rgb = resolved.usingColorSpace(.sRGB) else { return .primary }
         let luminance = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
         return luminance < 0.52 ? .white : Color(red: 0.10, green: 0.14, blue: 0.19)
     }

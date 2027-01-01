@@ -66,9 +66,11 @@ func runSyncV2Helper(ctx context.Context, dir string, args ...string) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	helperPath, err := ensureSyncV2Scripts(dir)
-	if err != nil {
-		return nil, err
+	helperPath := filepath.Join(dir, "sync_v2_helper.js")
+	if _, statErr := os.Stat(helperPath); statErr != nil {
+		if helperPath, err = ensureSyncV2Scripts(dir); err != nil {
+			return nil, err
+		}
 	}
 	cmdArgs := append([]string{helperPath}, args...)
 	cmd := exec.CommandContext(ctx, nodeBin, cmdArgs...)
@@ -132,31 +134,41 @@ func sendSyncV2WS(ctx context.Context, ln listener.Listener, syncID string, payl
 	return ln.SendWS(ctx, req, false)
 }
 
+const (
+	syncV2MaxDecompressedBytes = 128 << 20
+	syncV2MaxDecoderMemory     = 64 << 20
+)
+
 func decompressZstdIfNeeded(body []byte) []byte {
 	if len(body) >= 4 && body[0] == 0x28 && body[1] == 0xb5 && body[2] == 0x2f && body[3] == 0xfd {
-		dec, err := zstd.NewReader(nil)
+		dec, err := zstd.NewReader(bytes.NewReader(body), zstd.WithDecoderMaxMemory(syncV2MaxDecoderMemory))
 		if err != nil {
 			return body
 		}
 		defer dec.Close()
-		if plain, err := dec.DecodeAll(body, nil); err == nil {
+		plain, err := io.ReadAll(io.LimitReader(dec, syncV2MaxDecompressedBytes+1))
+		if err == nil && len(plain) <= syncV2MaxDecompressedBytes {
 			return plain
 		}
 	}
 	return body
 }
 
-func (r *syncV2Registry) resolveSyncID(syncID string) (string, *syncV2RequestEntry, bool) {
+func (r *syncV2Registry) resolveSyncID(account, syncID string) (string, *syncV2RequestEntry, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if syncID != "" {
-		if e, ok := r.requests[syncID]; ok {
+		if e, ok := r.requests[syncID]; ok && e.account == account {
 			return syncID, e, true
 		}
+		return "", nil, false
 	}
 	var newestID string
 	var newest *syncV2RequestEntry
 	for id, e := range r.requests {
+		if e.account != account {
+			continue
+		}
 		if newest == nil || e.created.After(newest.created) {
 			newestID, newest = id, e
 		}
@@ -196,7 +208,7 @@ func (s *state) handleSyncV2BatchEvent(account string, raw json.RawMessage) {
 		log.Printf("zalo sync_v2 rejected untrusted batch host=%s", safeURLHost(batchURL))
 		return
 	}
-	resolvedID, _, ok := defaultSyncV2.resolveSyncID(syncID)
+	resolvedID, _, ok := defaultSyncV2.resolveSyncID(account, syncID)
 	if !ok {
 		return
 	}
@@ -210,14 +222,20 @@ func (s *state) importSyncV2Batch(account, syncID, batchURL string, isLast bool)
 		return
 	}
 	var pending []string
+	var cleanupDir string
 	defaultSyncV2.mu.Lock()
-	if e, ok := defaultSyncV2.requests[syncID]; ok {
+	if e, ok := defaultSyncV2.requests[syncID]; ok && e.account == account {
 		if isLast {
 			e.lastSeen = true
 		}
 		if meta > 0 && len(e.pendingURLs) > 0 {
 			pending = e.pendingURLs
 			e.pendingURLs = nil
+		}
+		if e.lastSeen && len(e.pendingURLs) == 0 && e.active == 0 && e.dir != "" {
+			cleanupDir = e.dir
+			e.dir = ""
+			e.completedAt = time.Now()
 		}
 	}
 	defaultSyncV2.mu.Unlock()
@@ -226,19 +244,37 @@ func (s *state) importSyncV2Batch(account, syncID, batchURL string, isLast bool)
 			log.Printf("zalo sync_v2 replay failed sync=%s err=%v", shortSyncID(syncID), err)
 		}
 	}
+	if len(pending) > 0 {
+		defaultSyncV2.mu.Lock()
+		if e, ok := defaultSyncV2.requests[syncID]; ok && e.account == account && e.lastSeen && len(e.pendingURLs) == 0 && e.active == 0 && e.dir != "" {
+			cleanupDir = e.dir
+			e.dir = ""
+			e.completedAt = time.Now()
+		}
+		defaultSyncV2.mu.Unlock()
+	}
+	if cleanupDir != "" {
+		_ = os.RemoveAll(cleanupDir)
+	}
 }
 
 func (s *state) importOneSyncV2Batch(account, syncID, batchURL string) (int, error) {
 	defaultSyncV2.mu.Lock()
 	entry, ok := defaultSyncV2.requests[syncID]
-	if !ok {
+	if !ok || entry.account != account || entry.dir == "" {
 		defaultSyncV2.mu.Unlock()
 		return 0, errors.New("sync_request_closed")
 	}
+	entry.active++
 	dir := entry.dir
 	partsMap := entry.partitions
 	senders := entry.senders
 	defaultSyncV2.mu.Unlock()
+	defer func() {
+		defaultSyncV2.mu.Lock()
+		entry.active--
+		defaultSyncV2.mu.Unlock()
+	}()
 
 	s.mu.RLock()
 	c := s.client
@@ -272,8 +308,6 @@ func (s *state) importOneSyncV2Batch(account, syncID, batchURL string) (int, err
 	if resp.StatusCode != 200 {
 		return 0, fmt.Errorf("http_%d", resp.StatusCode)
 	}
-	_, sessionStatErr := os.Stat(filepath.Join(dir, "sync_v2_session.bin"))
-	hadSession := sessionStatErr == nil
 	inPath := filepath.Join(dir, "batch_"+randomHex(6)+".bin")
 	outPath := inPath + ".plain"
 	defer os.Remove(inPath)
@@ -287,7 +321,18 @@ func (s *state) importOneSyncV2Batch(account, syncID, batchURL string) (int, err
 	if copyErr != nil || closeErr != nil || written > 128<<20 {
 		return 0, errors.New("invalid_batch_size")
 	}
+
+	entry.mu.Lock()
+	_, sessionStatErr := os.Stat(filepath.Join(dir, "sync_v2_session.bin"))
+	hadSession := sessionStatErr == nil
 	runOut, err := runSyncV2Helper(ctx, dir, "decrypt-batch", inPath, outPath)
+	var plain []byte
+	var readErr error
+	if err == nil {
+		plain, readErr = os.ReadFile(outPath)
+	}
+	entry.mu.Unlock()
+
 	if err != nil {
 		if !hadSession {
 			defaultSyncV2.mu.Lock()
@@ -298,7 +343,9 @@ func (s *state) importOneSyncV2Batch(account, syncID, batchURL string) (int, err
 		}
 		return 0, err
 	}
-	plain, _ := os.ReadFile(outPath)
+	if readErr != nil {
+		return 0, readErr
+	}
 	records := splitSyncV2PlainRecords(plain)
 	metaCount := 0
 	for _, rec := range records {

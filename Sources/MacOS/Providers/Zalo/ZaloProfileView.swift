@@ -119,6 +119,7 @@ struct ZaloProfileView: View {
     }
 
     private func loadProfile() async {
+        profile = nil
         loading = true
         failed = false
         defer { if !Task.isCancelled { loading = false } }
@@ -198,6 +199,7 @@ private struct ZaloProfileCover: View {
         }
         .clipped()
         .task(id: rawURL) {
+            image = nil
             guard let rawURL, let url = URL(string: rawURL), ZaloMediaLoader.accepts(url) else { return }
             ZaloMediaLoader.shared.register(rawURL, client: client)
             guard let data = try? await ZaloMediaLoader.shared.data(from: url), !Task.isCancelled else { return }

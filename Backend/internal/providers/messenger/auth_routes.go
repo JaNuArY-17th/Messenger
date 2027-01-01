@@ -113,6 +113,8 @@ func registerNativeLoginRoute(mux *http.ServeMux, state *messengerRuntime, db *s
 			writeNativeLoginFailure(w, err, http.StatusBadGateway, "Messenger inbox could not be loaded after sign-in.")
 			return
 		}
+		// Retire the previous session before changing the shared account database.
+		retireMessengerAccountForSwitch(state, account.GetFBID())
 		if err := accounts.Prepare(ctx, db, strconv.FormatInt(account.GetFBID(), 10)); err != nil {
 			http.Error(w, "failed to prepare account storage", http.StatusInternalServerError)
 			return
@@ -225,6 +227,8 @@ func registerCookieLoginRoute(mux *http.ServeMux, state *messengerRuntime, db *s
 			writeCookieLoginVerificationError(w, r.Header.Get("X-Request-ID"), err, cookieNames)
 			return
 		}
+		// Retire the previous session before changing the shared account database.
+		retireMessengerAccountForSwitch(state, account.GetFBID())
 		if err := accounts.Prepare(ctx, db, strconv.FormatInt(account.GetFBID(), 10)); err != nil {
 			client.Disconnect()
 			http.Error(w, "failed to prepare account storage", http.StatusInternalServerError)
@@ -277,6 +281,8 @@ func registerCookieLoginRoute(mux *http.ServeMux, state *messengerRuntime, db *s
 
 func classifyCookieLoginError(err error) (status int, category, message string) {
 	switch {
+	case errors.Is(err, httpclient.ErrUserIDIsZero):
+		return http.StatusServiceUnavailable, "upstream_unavailable", "Session verification unavailable"
 	case errors.Is(err, httpclient.ErrTokenInvalidated):
 		return http.StatusUnauthorized, "session_expired", "Messenger login or inbox load failed"
 	case errors.Is(err, httpclient.ErrChallengeRequired):
@@ -307,4 +313,29 @@ func writeCookieLoginVerificationError(w http.ResponseWriter, requestID string, 
 	status, category, message := classifyCookieLoginError(err)
 	httpapi.LogSessionVerificationFailure(requestID, category, err, cookieNames)
 	http.Error(w, message, status)
+}
+
+// Called with loginMu held. A failed switch must leave the previous session
+// unavailable because its database may already have been replaced.
+func retireMessengerAccountForSwitch(state *messengerRuntime, next int64) {
+	state.clientEventMu.Lock()
+	state.mu.Lock()
+	if state.userID == 0 || state.userID == next {
+		state.mu.Unlock()
+		state.clientEventMu.Unlock()
+		return
+	}
+	client, encrypted := state.client, state.waClient
+	state.client, state.waClient = nil, nil
+	state.waClientUserID, state.userID = 0, 0
+	state.waClientOwnerClient = nil
+	state.status, state.name, state.avatarURL = "disconnected", "", ""
+	state.mu.Unlock()
+	state.clientEventMu.Unlock()
+	if client != nil {
+		client.Disconnect()
+	}
+	if encrypted != nil {
+		encrypted.Disconnect()
+	}
 }

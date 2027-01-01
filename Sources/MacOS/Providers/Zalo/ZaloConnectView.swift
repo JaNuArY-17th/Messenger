@@ -12,6 +12,7 @@ struct ZaloConnectView: View {
     @State private var phone = ""
     @State private var password = ""
     @State private var country = "VN"
+    @State private var decodedQRImage: NSImage?
     static let tint = Color(red: 1.0 / 255, green: 128.0 / 255, blue: 198.0 / 255)
     private func tr(_ vi: String, _ en: String) -> String {
         L10n(language: connectLanguage).text(vi, en)
@@ -26,6 +27,13 @@ struct ZaloConnectView: View {
             }
         }
         .modifier(ZaloBackupKeyPromptModifier(controller: store.backupImport, store: store))
+        .onChange(of: store.qrImage, initial: true) { _, newValue in
+            if let data = Data(base64Encoded: newValue), let image = NSImage(data: data) {
+                decodedQRImage = image
+            } else {
+                decodedQRImage = nil
+            }
+        }
         .onDisappear {
             password = ""
             cancel()
@@ -40,7 +48,7 @@ struct ZaloConnectView: View {
             ProviderMark(provider: .zalo, size: 88)
             Text(tr("Chào mừng đến Zalo", "Welcome to Zalo"))
                 .font(.googleSans(size: 23, weight: .bold))
-            if let data = Data(base64Encoded: store.qrImage), let image = NSImage(data: data) {
+            if let image = decodedQRImage {
                 Image(nsImage: image).interpolation(.none).resizable().scaledToFit()
                     .frame(width: 220, height: 220)
                     .accessibilityLabel("Zalo QR code")
@@ -68,7 +76,11 @@ struct ZaloConnectView: View {
                          passwordMode ? tr("Đăng nhập", "Sign in") : tr("Đăng nhập bằng QR", "Sign in with QR"))
                 }.frame(maxWidth: .infinity)
             }.buttonStyle(ConnectButtonStyle(tint: Self.tint, isSecondary: loginTask != nil))
-            .disabled(passwordMode && loginTask == nil && (phone.isEmpty || password.isEmpty || country.count != 2))
+            .disabled(passwordMode && loginTask == nil && (
+                phone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                password.isEmpty ||
+                country.trimmingCharacters(in: .whitespacesAndNewlines).count != 2
+            ))
             if loginTask == nil {
                 Button(passwordMode ? tr("Dùng mã QR", "Use QR code") : tr("Dùng số điện thoại và mật khẩu", "Use phone and password")) {
                     passwordMode.toggle()

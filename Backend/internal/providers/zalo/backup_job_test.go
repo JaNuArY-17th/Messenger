@@ -149,3 +149,36 @@ func TestBackupProgressReaderStopsOnCancel(t *testing.T) {
 		t.Fatalf("expected cancellation, got %v", err)
 	}
 }
+
+func TestBackupJobsScopedPerAccount(t *testing.T) {
+	s := openTestZaloState(t)
+	archive := filepath.Join(t.TempDir(), "backup.zl.zip")
+	if err := os.WriteFile(archive, make([]byte, 1024), 0600); err != nil {
+		t.Fatal(err)
+	}
+	request := func(account, method, id string, handler http.HandlerFunc, body []byte) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "/", bytes.NewReader(body))
+		r = r.WithContext(context.WithValue(r.Context(), httpapi.AccountIDKey{}, account))
+		r.SetPathValue("id", id)
+		w := httptest.NewRecorder()
+		handler(w, r)
+		return w
+	}
+	body, _ := json.Marshal(map[string]string{"path": archive, "key": "12345:test-key-value"})
+	w1 := request("acc-1", "POST", "", s.startBackupImport, body)
+	w2 := request("acc-2", "POST", "", s.startBackupImport, body)
+	if w1.Code != 200 || w2.Code != 200 {
+		t.Fatalf("expected independent account jobs, got %d and %d", w1.Code, w2.Code)
+	}
+	var j1, j2 backupJobResult
+	_ = json.Unmarshal(w1.Body.Bytes(), &j1)
+	_ = json.Unmarshal(w2.Body.Bytes(), &j2)
+	if s1 := request("acc-1", "GET", j1.ID, s.backupImportStatus, nil); s1.Code != 200 {
+		t.Fatalf("expected acc-1 job status 200, got %d", s1.Code)
+	}
+	if s2 := request("acc-2", "GET", j2.ID, s.backupImportStatus, nil); s2.Code != 200 {
+		t.Fatalf("expected acc-2 job status 200, got %d", s2.Code)
+	}
+	_ = request("acc-1", "POST", j1.ID, s.cancelBackupImport, nil)
+	_ = request("acc-2", "POST", j2.ID, s.cancelBackupImport, nil)
+}

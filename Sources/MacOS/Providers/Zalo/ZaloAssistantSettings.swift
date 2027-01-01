@@ -83,10 +83,15 @@ struct ZaloAssistantSettingsView: View {
     private enum Client { case codex, desktop, code }
 
     private func copyConfig(for client: Client) {
-        guard let socket = store.process.socketPath, let account = store.account else { return }
+        guard let socket = store.process.socketPath, let account = store.account else {
+            status = "Chưa kết nối tài khoản Zalo để tạo cấu hình."
+            return
+        }
         let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/MessengerBackend").path
         func quoted(_ value: String) -> String {
-            guard let data = try? JSONEncoder().encode(value), let text = String(data: data, encoding: .utf8) else { return "\"\"" }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .withoutEscapingSlashes
+            guard let data = try? encoder.encode(value), let text = String(data: data, encoding: .utf8) else { return "\"\"" }
             return text
         }
         let config: String

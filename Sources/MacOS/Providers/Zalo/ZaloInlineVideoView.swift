@@ -10,6 +10,12 @@ struct ZaloInlineVideoView: View {
     @State private var requested = false
     @State private var error: String?
     @State private var expanded = false
+    @State private var isVisible = false
+
+    private struct LoadKey: Equatable {
+        let requested: Bool
+        let url: String
+    }
 
     static func size(for attachment: MessageAttachment, maxWidth: CGFloat) -> CGSize {
         let ratio = min(4, max(0.25, CGFloat(attachment.aspectRatio ?? 16.0 / 9.0)))
@@ -59,7 +65,7 @@ struct ZaloInlineVideoView: View {
         }
         .frame(width: size.width, height: size.height)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .task(id: requested) {
+        .task(id: LoadKey(requested: requested, url: attachment.url)) {
             guard requested, let url = URL(string: attachment.url) else { return }
             do {
                 let isImported = ZaloMediaLoader.shared.isImportedFile(url)
@@ -87,17 +93,26 @@ struct ZaloInlineVideoView: View {
                     }
             }
         }
+        .onAppear { isVisible = true }
         .onDisappear {
-            guard !expanded else { return }
-            player?.pause()
-            player = nil
-            if let localFile, !importedFile { try? FileManager.default.removeItem(at: localFile) }
-            localFile = nil
-            importedFile = false
-            requested = false
+            isVisible = false
+            cleanupIfNeeded()
+        }
+        .onChange(of: expanded) { _, _ in
+            cleanupIfNeeded()
         }
         .onChange(of: error) { _, value in
             if value != nil { requested = false }
         }
+    }
+
+    private func cleanupIfNeeded() {
+        guard !isVisible && !expanded else { return }
+        player?.pause()
+        player = nil
+        if let localFile, !importedFile { try? FileManager.default.removeItem(at: localFile) }
+        localFile = nil
+        importedFile = false
+        requested = false
     }
 }

@@ -75,3 +75,28 @@ func TestEnqueueAndDrainVoIPControls(t *testing.T) {
 		t.Fatalf("expected queue to be drained, got %d", len(second))
 	}
 }
+
+func TestVoIPControlsIsolateAccountsAndDefaultInvalidData(t *testing.T) {
+	s := &state{}
+	s.enqueueVoIPControl("1001", listener.VoIPEvent{Action: "ring", Data: json.RawMessage(`{"callId":"1"}`)})
+	s.enqueueVoIPControl("2002", listener.VoIPEvent{Action: "end", Data: json.RawMessage(`{not-json`)})
+
+	ev1 := s.drainVoIPControls("1001")
+	ev2 := s.drainVoIPControls("2002")
+	if len(ev1) != 1 || len(ev2) != 1 {
+		t.Fatalf("expected 1 event per account, got %d and %d", len(ev1), len(ev2))
+	}
+	var parsed2 struct {
+		Act  string          `json:"act"`
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(ev2[0], &parsed2); err != nil {
+		t.Fatal(err)
+	}
+	if parsed2.Act != "end" || string(parsed2.Data) != "{}" {
+		t.Fatalf("expected invalid data to default to {}, got %+v (%s)", parsed2, string(parsed2.Data))
+	}
+	if s.voipWakeChan("1001") == s.voipWakeChan("2002") {
+		t.Fatal("expected per-account wake channels")
+	}
+}

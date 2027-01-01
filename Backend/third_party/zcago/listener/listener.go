@@ -76,6 +76,7 @@ type listener struct {
 
 	selfListen  bool
 	pingStopper *func()
+	retryTimer  *time.Timer
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -271,13 +272,10 @@ func (ln *listener) handleConnectionClose(ctx context.Context, ci websocketx.Clo
 }
 
 func (ln *listener) Stop() {
-	client := ln.getClient()
-	if client == nil {
-		return
-	}
-
 	ln.cancelActiveContext()
-	client.Close(ZaloManualClosure, "")
+	if client := ln.getClient(); client != nil {
+		client.Close(ZaloManualClosure, "")
+	}
 
 	ln.wg.Wait()
 }
@@ -302,10 +300,20 @@ func (ln *listener) reset() {
 func (ln *listener) cancelActiveContext() {
 	ln.mu.Lock()
 	defer ln.mu.Unlock()
+	if ln.retryTimer != nil {
+		ln.retryTimer.Stop()
+		ln.retryTimer = nil
+	}
 	if ln.cancel != nil {
 		ln.cancel()
 		ln.cancel = nil
 	}
+}
+
+func (ln *listener) getCipherKey() string {
+	ln.mu.RLock()
+	defer ln.mu.RUnlock()
+	return ln.cipherKey
 }
 
 func (ln *listener) getClient() websocketx.Client {

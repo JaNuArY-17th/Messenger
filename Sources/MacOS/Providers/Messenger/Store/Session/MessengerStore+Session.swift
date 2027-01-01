@@ -55,14 +55,24 @@ extension MessengerStore {
             let login: BackendLoginResult
             do {
                 login = try await api.login(cookies: session.cookies, platform: session.platform, nativeSession: session.nativeSession)
-            } catch BackendTransportError.httpFailure(401, let message) {
-                Self.logger.error("Session restore rejected with HTTP 401: \(message, privacy: .public)")
-                nativeEventTask?.cancel()
-                nativeEventTask = nil
-                sessionPersistenceTask?.cancel()
-                sessionPersistenceTask = nil
-                authState = .needsAuth(AuthPromptInfo(stage: "nativeLogin", title: "Sign in to Messenger", message: "Please sign in again."))
-                return
+            } catch BackendTransportError.httpFailure(401, let firstMessage) {
+                Self.logger.warning("Session restore got HTTP 401 (\(firstMessage, privacy: .public)); retrying once after 2s")
+                try await Task.sleep(for: .seconds(2))
+                do {
+                    login = try await api.login(cookies: session.cookies, platform: session.platform, nativeSession: session.nativeSession)
+                } catch BackendTransportError.httpFailure(401, let message) {
+                    Self.logger.error("Session restore rejected with HTTP 401 after retry: \(message, privacy: .public)")
+                    nativeEventTask?.cancel()
+                    nativeEventTask = nil
+                    sessionPersistenceTask?.cancel()
+                    sessionPersistenceTask = nil
+                    authState = .needsAuth(AuthPromptInfo(stage: "nativeLogin", title: "Sign in to Messenger", message: "Please sign in again."))
+                    return
+                } catch BackendTransportError.httpFailure(403, let message) {
+                    Self.logger.error("Session restore requires account verification (HTTP 403): \(message, privacy: .public)")
+                    authState = .needsAuth(AuthPromptInfo(stage: "startupError", title: "Account verification required", message: "Verify your Messenger account in a browser, then retry.", errorMessage: message))
+                    return
+                }
             } catch BackendTransportError.httpFailure(403, let message) {
                 Self.logger.error("Session restore requires account verification (HTTP 403): \(message, privacy: .public)")
                 authState = .needsAuth(AuthPromptInfo(stage: "startupError", title: "Account verification required", message: "Verify your Messenger account in a browser, then retry.", errorMessage: message))
@@ -86,9 +96,40 @@ extension MessengerStore {
     }
 
     func activateNativeSession(name: String, username: String, avatarURL: String? = nil, accountID: String, page: BackendThreadPage, socketPath: String, eventCursor: Int64) {
-        if BackendProcess.shared.activeAccountID != accountID {
+        if sessionService.activatedAccountID != accountID {
             NativeMediaCache.shared.clear()
+            activeThreadLoadTask?.cancel()
+            activeThreadLoadTask = nil
+            activeThreadSelectionGeneration &+= 1
+            nativeEventTask?.cancel()
+            nativeEventTask = nil
+            for task in pastedBatchTasks.values { task.cancel() }
+            pastedBatchTasks.removeAll()
+            pendingFileQueue.removeAll()
+            pastedImagesByDraft.removeAll()
+            replyingToMessage = nil
+            selectedThreadID = nil
+            activeHeader = nil
+            conversationService.themeByThread = [:]
+            messagesByThread = [:]
+            messageTimestampsByThread = [:]
+            groupingByMessageIDByThread = [:]
+            groupingGenerationByThread = [:]
+            groupingRevisionByThread = [:]
+            initialHistoryFetchedThreads.removeAll()
+            incomingSendersByThread = [:]
+            reactionDetailsByMessageID = [:]
+            remoteSearchResults = []
+            newChatSearchResults = []
+            draftsByThread = [:]
+            draftRevisionByKey = [:]
+            for task in draftSaveTasks.values { task.cancel() }
+            draftSaveTasks.removeAll()
+            composerService.dirtyDraftKeys.removeAll()
+            draftBeforeEditing = nil
+            editingMessageID = nil
         }
+        sessionService.activatedAccountID = accountID
         BackendProcess.shared.setActiveAccountID(accountID)
         outgoingTyping.reset()
         encryptedHistoryStatus = nil
@@ -404,6 +445,7 @@ extension MessengerStore {
         sessionPersistenceTask = nil
         for task in draftSaveTasks.values { task.cancel() }
         draftSaveTasks.removeAll()
+        composerService.dirtyDraftKeys.removeAll()
         draftRevisionByKey.removeAll()
         draftsByThread.removeAll()
         let socketPath = nativeBackendSocketPath
@@ -424,6 +466,7 @@ extension MessengerStore {
         isSubmittingRestore = false
         SessionCredentialStore.delete()
         nativeBackendSocketPath = nil
+        sessionService.activatedAccountID = nil
         BackendProcess.shared.setActiveAccountID(nil)
         NativeMediaCache.shared.clear()
         profileRefreshTask?.cancel()

@@ -178,7 +178,9 @@ async function decryptBatch(batchPath, outPath) {
         const session = Buffer.from(res.sessionRecord);
         const plain = Buffer.from(res.plaintext);
         res.free();
-        fs.writeFileSync(sessionPath, session, { mode: 0o600 });
+        const tmpSession = `${sessionPath}.tmp.${process.pid}`;
+        fs.writeFileSync(tmpSession, session, { mode: 0o600 });
+        fs.renameSync(tmpSession, sessionPath);
         push(1, plain); meta++;
     };
     const tryMessage = record => {
@@ -195,7 +197,7 @@ async function decryptBatch(batchPath, outPath) {
         }
         if (!done) failed++;
     }
-    fs.writeFileSync(outPath, Buffer.concat(out));
+    fs.writeFileSync(outPath, Buffer.concat(out), { mode: 0o600 });
     return { meta, messages, failed };
 }
 

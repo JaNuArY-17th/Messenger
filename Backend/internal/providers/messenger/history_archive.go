@@ -198,6 +198,10 @@ func fetchEncryptedThreadPage(ctx context.Context, state *messengerRuntime, clie
 		device = updated
 	}
 	decrypted := page.Decrypt(ctx, device, threadID, userID, isGroup)
+	expected := expectedEncryptedHistoryMessageCount(page.Messages)
+	if len(decrypted) < expected {
+		return 0, false, fmt.Errorf("encrypted history incomplete: decrypted %d of %d entries", len(decrypted), expected)
+	}
 	next, complete, err := encryptedHistoryNextCursor(page.Range, before)
 	if err != nil {
 		return 0, false, err
@@ -246,6 +250,10 @@ func backfillEncryptedThread(ctx context.Context, state *messengerRuntime, clien
 			device = updated
 		}
 		decrypted := page.Decrypt(ctx, device, threadID, userID, isGroup)
+		expected := expectedEncryptedHistoryMessageCount(page.Messages)
+		if len(decrypted) < expected {
+			return fmt.Errorf("encrypted history incomplete: decrypted %d of %d entries", len(decrypted), expected)
+		}
 		next, complete, err := encryptedHistoryNextCursor(page.Range, before)
 		if err != nil {
 			return err

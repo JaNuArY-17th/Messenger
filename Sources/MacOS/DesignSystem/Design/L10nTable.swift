@@ -94,6 +94,7 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case authCookieSubmitting = "auth.cookieSubmitting" // "%@"
     case authCookieRejected = "auth.cookieRejected"
     case authCookieRetry = "auth.cookieRetry"
+    case authCookieBackendUnavailable = "auth.cookieBackendUnavailable"
     case authConnectingToMessenger = "auth.connectingToMessenger"
     case authPreparingEncryptedChats = "auth.preparingEncryptedChats"
     case authConnectingToInstagram = "auth.connectingToInstagram"
@@ -683,6 +684,7 @@ public enum L10nTable {
         .authCookieSubmitting: "Đang xác thực phiên %@…",
         .authCookieRejected: "Không thể xác thực phiên. Hãy nhập cookie mới.",
         .authCookieRetry: "Chưa thể đăng nhập. Kiểm tra kết nối và thử lại.",
+        .authCookieBackendUnavailable: "Không thể khởi động dịch vụ Messenger nội bộ. Hãy mở lại ứng dụng và thử lại.",
         .authConnectingToMessenger: "Đang kết nối Messenger",
         .authPreparingEncryptedChats: "Đang chuẩn bị các đoạn chat mã hóa…",
         .authConnectingToInstagram: "Đang kết nối Instagram…",
@@ -1246,6 +1248,7 @@ public enum L10nTable {
         .authCookieSubmitting: "Verifying your %@ session…",
         .authCookieRejected: "Couldn’t verify this session. Enter fresh cookies.",
         .authCookieRetry: "Couldn’t sign in. Check your connection and try again.",
+        .authCookieBackendUnavailable: "Couldn’t start the local Messenger service. Restart the app and try again.",
         .authConnectingToMessenger: "Connecting to Messenger",
         .authPreparingEncryptedChats: "Preparing your encrypted conversations…",
         .authConnectingToInstagram: "Connecting to Instagram…",

@@ -275,14 +275,15 @@ struct ZaloAPI: Sendable {
         let _: BackendMutationResult = try await client.request("PUT", path: "/v1/zalo/groups/" + client.encodedPathSegment(groupID) + "/name",
             body: JSONEncoder().encode(Request(name: name)))
     }
+    private struct EmptyDecodableResponse: Decodable {}
     func createPoll(groupID: String, question: String, options: [String]) async throws {
         struct Request: Encodable { let question: String; let options: [String] }
-        let _: BackendMutationResult = try await client.request("POST", path: "/v1/zalo/groups/" + client.encodedPathSegment(groupID) + "/polls",
+        let _: EmptyDecodableResponse = try await client.request("POST", path: "/v1/zalo/groups/" + client.encodedPathSegment(groupID) + "/polls",
             body: JSONEncoder().encode(Request(question: question, options: options)))
     }
     func votePoll(pollID: Int, optionIDs: [Int]) async throws {
         struct Request: Encodable { let optionIDs: [Int] }
-        let _: BackendMutationResult = try await client.request("POST", path: "/v1/zalo/polls/\(pollID)/vote",
+        let _: EmptyDecodableResponse = try await client.request("POST", path: "/v1/zalo/polls/\(pollID)/vote",
             body: JSONEncoder().encode(Request(optionIDs: optionIDs)))
     }
     func searchHistory(_ query: String, threadID: String? = nil) async throws -> [ZaloSearchHit] {
@@ -448,11 +449,11 @@ struct ZaloAPI: Sendable {
         try await client.request("POST", path: "/v1/zalo/groups/\(client.encodedPathSegment(groupID))/link", body: Data("{}".utf8))
     }
     func disableGroupLink(groupID: String) async throws {
-        let _: BackendMutationResult = try await client.request("DELETE", path: "/v1/zalo/groups/\(client.encodedPathSegment(groupID))/link", body: Data("{}".utf8))
+        let _: String = try await client.request("DELETE", path: "/v1/zalo/groups/\(client.encodedPathSegment(groupID))/link", body: Data("{}".utf8))
     }
     func createGroupNote(groupID: String, title: String, pin: Bool) async throws {
         struct Request: Encodable { let title: String; let pin: Bool }
-        let _: BackendMutationResult = try await client.request(
+        let _: EmptyDecodableResponse = try await client.request(
             "POST",
             path: "/v1/zalo/groups/\(client.encodedPathSegment(groupID))/notes",
             body: JSONEncoder().encode(Request(title: title, pin: pin))

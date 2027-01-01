@@ -6,6 +6,7 @@ import Observation
 final class ComposerService {
     var outgoingTyping = OutgoingTypingCoordinator()
     var typingSendChain: Task<Void, Never>?
+    var dirtyDraftKeys: Set<String> = []
     var draftSaveTasks: [String: Task<Void, Never>] = [:]
     var draftRevisionByKey: [String: UInt64] = [:]
     var draftsByThread: [String: String] = [:]

@@ -149,6 +149,8 @@ func recoverMessengerSync(ctx context.Context, state *messengerRuntime, source *
 func syncFailureKind(err error) string {
 	var networkError net.Error
 	switch {
+	case errors.Is(err, httpclient.ErrUserIDIsZero):
+		return "upstream"
 	case errors.Is(err, httpclient.ErrTokenInvalidated):
 		return "session_expired"
 	case errors.Is(err, errSyncSessionChanged):
@@ -166,9 +168,20 @@ func syncFailureKind(err error) string {
 	}
 }
 
+func tokenInvalidatedDetail(err error) string {
+	switch {
+	case errors.Is(err, httpclient.ErrUserIDIsZero):
+		return "user_id_zero"
+	case errors.Is(err, httpclient.ErrTokenInvalidatedRedirect):
+		return "redirect"
+	default:
+		return "token_invalidated"
+	}
+}
+
 func logSyncFailure(requestID string, err error) {
 	// SDK errors may contain URLs with credentials. Log only the category and type.
-	log.Printf("messenger sync request_id=%s reason=%s error_type=%T", requestID, syncFailureKind(err), err)
+	log.Printf("messenger sync request_id=%s reason=%s detail=%s error_type=%T", requestID, syncFailureKind(err), tokenInvalidatedDetail(err), err)
 }
 
 func writeSyncFailure(w http.ResponseWriter, err error) {

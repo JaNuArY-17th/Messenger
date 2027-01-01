@@ -97,7 +97,8 @@ enum ZaloCallPackets {
             + big(sequence) + big(timestamp) + big(source)
         let seconds = Date().timeIntervalSince1970 + 2_208_988_800
         let whole = UInt32(truncatingIfNeeded: UInt64(seconds))
-        let fraction = UInt32((seconds - floor(seconds)) * 4_294_967_296)
+        let frac = min(max(seconds - floor(seconds), 0), 1 - 1e-12)
+        let fraction = UInt32(truncatingIfNeeded: UInt64(frac * 4_294_967_296))
         packet.append(contentsOf: [0xBE, 0xDE, 0, video ? 5 : 3])
         if video {
             let abs = (timestamp / 3) & 0x00FF_FFFF

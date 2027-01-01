@@ -111,10 +111,24 @@ func (s *state) sendCustomSticker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var parsed struct {
-		MsgID string `json:"msgId"`
+		MsgID any `json:"msgId"`
 	}
-	_ = json.Unmarshal(resp, &parsed)
-	msgID := parsed.MsgID
+	dec := json.NewDecoder(bytes.NewReader(resp))
+	dec.UseNumber()
+	_ = dec.Decode(&parsed)
+	var msgID string
+	switch v := parsed.MsgID.(type) {
+	case string:
+		msgID = strings.TrimSpace(v)
+	case json.Number:
+		if s := strings.TrimSpace(v.String()); s != "" && s != "0" {
+			msgID = s
+		}
+	case float64:
+		if v > 0 {
+			msgID = strconv.FormatInt(int64(v), 10)
+		}
+	}
 	if msgID == "" {
 		msgID = "local-custom-sticker-" + strconv.FormatInt(cid, 10)
 	}

@@ -268,6 +268,8 @@ struct CookieLoginForm<Logo: View>: View {
             l.auth.cookieRejected
         case .retry:
             l.auth.cookieRetry
+        case .backendUnavailable:
+            l.auth.cookieBackendUnavailable
         }
     }
 }

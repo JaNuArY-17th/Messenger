@@ -240,7 +240,11 @@ private struct ZaloEngineSettingsView: View {
                 let job = try await api.importLegacyHistory(path: url.path, account: account, pc: pc, key: key)
                 backupController.backupStatus = pc ? "Đang nhập lịch sử Zalo PC…" : "Đang nhập lịch sử Zalolite…"
                 backupController.cancelingBackup = false
-                backupController.backupJobID = job.id
+                backupController.startingBackup = false
+                await backupController.syncExistingJobIfNeeded(store: store)
+                if backupController.backupJobID == nil {
+                    backupController.backupJobID = job.id
+                }
             } catch { backupController.backupStatus = error.localizedDescription }
         }
     }

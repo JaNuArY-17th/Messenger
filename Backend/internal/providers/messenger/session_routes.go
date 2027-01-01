@@ -44,10 +44,33 @@ func registerSessionCredentialsRoute(mux *http.ServeMux, state *messengerRuntime
 }
 
 func registerLogoutRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.DB) {
-	mux.HandleFunc("POST /v1/logout", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("POST /v1/logout", func(w http.ResponseWriter, r *http.Request) {
+		state.mu.RLock()
+		current := state.userID
+		state.mu.RUnlock()
+		requested := r.Header.Get(accountIDHeader)
+		if requested != "" && current != 0 && requested != strconv.FormatInt(current, 10) {
+			http.Error(w, "account changed", http.StatusConflict)
+			return
+		}
 		cancelInFlightNativeLogin(state)
-		state.syncCoordinator.cancel()
 		state.loginMu.Lock()
+		defer state.loginMu.Unlock()
+		state.mu.RLock()
+		current = state.userID
+		state.mu.RUnlock()
+		if requested != "" && current != 0 && requested != strconv.FormatInt(current, 10) {
+			http.Error(w, "account changed", http.StatusConflict)
+			return
+		}
+		wipeLocal := r.URL.Query().Get("wipe") == "1"
+		if wipeLocal && requested != "" && current == 0 {
+			var stored string
+			if err := db.QueryRowContext(r.Context(), "SELECT value FROM backend_meta WHERE key='messenger_user_id'").Scan(&stored); err != nil || stored != requested {
+				http.Error(w, "stored account does not match request", http.StatusConflict)
+				return
+			}
+		}
 		state.syncCoordinator.cancel()
 		state.clientEventMu.Lock()
 		state.mu.Lock()
@@ -67,9 +90,22 @@ func registerLogoutRoute(mux *http.ServeMux, state *messengerRuntime, db *sql.DB
 		resetHeadGapState(state)
 		if state.db != nil {
 			_ = clearHistoryAndBackfillState(context.Background(), state.db)
-			_ = accounts.ClearAccountData(context.Background(), state.db)
+			if wipeLocal {
+				if err := accounts.ClearAccountData(context.Background(), state.db); err != nil {
+					if client != nil {
+						client.Disconnect()
+					}
+					if e2eeClient != nil {
+						e2eeClient.Disconnect()
+					}
+					if pending != nil && pending != client {
+						pending.Disconnect()
+					}
+					http.Error(w, "account data could not be cleared", http.StatusInternalServerError)
+					return
+				}
+			}
 		}
-		state.loginMu.Unlock()
 		if client != nil {
 			client.Disconnect()
 		}

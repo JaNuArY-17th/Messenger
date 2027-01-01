@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/amrakk/zcago/errs"
@@ -47,8 +48,11 @@ func (ln *listener) router(ctx context.Context, version, cmd, sub uint, body Bas
 	case "1_603_0", "1_604_0":
 		ln.handleControls(ctx, body)
 
-	case "1_610_1", "1_611_1":
-		ln.handleOldReactions(ctx, body)
+	case "1_610_1":
+		ln.handleOldReactions(ctx, body, model.ThreadTypeUser)
+
+	case "1_611_1":
+		ln.handleOldReactions(ctx, body, model.ThreadTypeGroup)
 
 	case "1_612_0":
 		ln.handleReactions(ctx, body)
@@ -69,12 +73,15 @@ func (ln *listener) handleCipherKey(ctx context.Context, body BaseWSMessage) {
 		return
 	}
 
+	ln.mu.Lock()
 	ln.cipherKey = key
-	ln.ch.CipherKey <- key
-
 	if ln.pingStopper != nil {
 		(*ln.pingStopper)()
+		ln.pingStopper = nil
 	}
+	ln.mu.Unlock()
+
+	emit(ctx, ln.ch.CipherKey, key)
 
 	ping := func() {
 		payload := WSPayload{
@@ -95,11 +102,21 @@ func (ln *listener) handleCipherKey(ctx context.Context, body BaseWSMessage) {
 	interval = min(max(interval, 10*time.Second), 25*time.Second)
 
 	stop := startPingLoop(ctx, interval, ping)
+	ln.mu.Lock()
+	if ctx.Err() != nil {
+		ln.mu.Unlock()
+		stop()
+		return
+	}
+	if ln.pingStopper != nil {
+		(*ln.pingStopper)()
+	}
 	ln.pingStopper = &stop
+	ln.mu.Unlock()
 }
 
 func (ln *listener) handleMessages(ctx context.Context, body BaseWSMessage) {
-	eventData, err := decodeEventData[events.MessageEventData](body, ln.cipherKey)
+	eventData, err := decodeEventData[events.MessageEventData](body, ln.getCipherKey())
 	if err != nil {
 		err = errs.WrapZCA("Failed to decode event data:", "listener.handleMessages", err)
 		ln.emitError(ctx, err)
@@ -125,7 +142,7 @@ func (ln *listener) handleMessages(ctx context.Context, body BaseWSMessage) {
 }
 
 func (ln *listener) handleOldMessages(ctx context.Context, body BaseWSMessage, threadType model.ThreadType) {
-	eventData, err := decodeEventData[events.OldMessagesEventData](body, ln.cipherKey)
+	eventData, err := decodeEventData[events.OldMessagesEventData](body, ln.getCipherKey())
 	if err != nil {
 		ln.emitError(ctx, errs.WrapZCA("Failed to decode event data:", "listener.handleOldMessages", err))
 		return
@@ -143,14 +160,19 @@ func decodeOldMessages(data events.OldMessagesEventData, uid string, threadType 
 	}
 	batch := model.NewOldMessage(make([]model.Message, 0, len(items)), threadType)
 	for _, raw := range items {
-		var m model.TMessage
-		if json.Unmarshal(raw, &m) != nil || m.MsgID == "" {
-			batch.Invalid = true
-			continue
-		}
 		if threadType == model.ThreadTypeGroup {
-			batch.Messages = append(batch.Messages, model.NewGroupMessage(uid, model.TGroupMessage{TMessage: m}))
+			var gm model.TGroupMessage
+			if json.Unmarshal(raw, &gm) != nil || gm.MsgID == "" {
+				batch.Invalid = true
+				continue
+			}
+			batch.Messages = append(batch.Messages, model.NewGroupMessage(uid, gm))
 		} else {
+			var m model.TMessage
+			if json.Unmarshal(raw, &m) != nil || m.MsgID == "" {
+				batch.Invalid = true
+				continue
+			}
 			batch.Messages = append(batch.Messages, model.NewUserMessage(uid, m))
 		}
 	}
@@ -173,7 +195,7 @@ func decodeOldMessages(data events.OldMessagesEventData, uid string, threadType 
 }
 
 func (ln *listener) handleMessagesStatus(ctx context.Context, body BaseWSMessage) {
-	eventData, err := decodeEventData[events.MessageStatusEventData](body, ln.cipherKey)
+	eventData, err := decodeEventData[events.MessageStatusEventData](body, ln.getCipherKey())
 	if err != nil {
 		err = errs.WrapZCA("Failed to decode event data:", "listener.handleMessagesStatus", err)
 		ln.emitError(ctx, err)
@@ -198,7 +220,7 @@ func (ln *listener) handleMessagesStatus(ctx context.Context, body BaseWSMessage
 }
 
 func (ln *listener) handleGroupMessages(ctx context.Context, body BaseWSMessage) {
-	eventData, err := decodeEventData[events.GroupMessageEventData](body, ln.cipherKey)
+	eventData, err := decodeEventData[events.GroupMessageEventData](body, ln.getCipherKey())
 	if err != nil {
 		err = errs.WrapZCA("Failed to decode event data:", "listener.handleGroupMessages", err)
 		ln.emitError(ctx, err)
@@ -223,7 +245,7 @@ func (ln *listener) handleGroupMessages(ctx context.Context, body BaseWSMessage)
 }
 
 func (ln *listener) handleGroupMessagesStatus(ctx context.Context, body BaseWSMessage) {
-	eventData, err := decodeEventData[events.GroupMessageStatusEventData](body, ln.cipherKey)
+	eventData, err := decodeEventData[events.GroupMessageStatusEventData](body, ln.getCipherKey())
 	if err != nil {
 		err = errs.WrapZCA("Failed to decode event data:", "listener.handleGroupMessagesStatus", err)
 		ln.emitError(ctx, err)
@@ -256,7 +278,7 @@ func (ln *listener) handleGroupMessagesStatus(ctx context.Context, body BaseWSMe
 }
 
 func (ln *listener) handleReactions(ctx context.Context, body BaseWSMessage) {
-	eventData, err := decodeEventData[events.ReactionEventData](body, ln.cipherKey)
+	eventData, err := decodeEventData[events.ReactionEventData](body, ln.getCipherKey())
 	if err != nil {
 		err = errs.WrapZCA("Failed to decode event data:", "listener.handleReaction", err)
 		ln.emitError(ctx, err)
@@ -280,8 +302,8 @@ func (ln *listener) handleReactions(ctx context.Context, body BaseWSMessage) {
 	}
 }
 
-func (ln *listener) handleOldReactions(ctx context.Context, body BaseWSMessage) {
-	eventData, err := decodeEventData[events.ReactionEventData](body, ln.cipherKey)
+func (ln *listener) handleOldReactions(ctx context.Context, body BaseWSMessage, threadType model.ThreadType) {
+	eventData, err := decodeEventData[events.ReactionEventData](body, ln.getCipherKey())
 	if err != nil {
 		err = errs.WrapZCA("Failed to decode event data", "listener.handleOldReactions", err)
 		ln.emitError(ctx, err)
@@ -290,10 +312,8 @@ func (ln *listener) handleOldReactions(ctx context.Context, body BaseWSMessage) 
 
 	reactions := make([]model.Reaction, 0, len(eventData.Data.Reactions)+len(eventData.Data.GroupReactions))
 
-	threadType := model.ThreadTypeUser
 	selected := eventData.Data.Reactions
-	if len(eventData.Data.GroupReactions) > 0 {
-		threadType = model.ThreadTypeGroup
+	if threadType == model.ThreadTypeGroup {
 		selected = eventData.Data.GroupReactions
 	}
 
@@ -307,7 +327,7 @@ func (ln *listener) handleOldReactions(ctx context.Context, body BaseWSMessage) 
 }
 
 func (ln *listener) handleActions(ctx context.Context, body BaseWSMessage) {
-	eventData, err := decodeEventData[events.ActionEventData](body, ln.cipherKey)
+	eventData, err := decodeEventData[events.ActionEventData](body, ln.getCipherKey())
 	if err != nil {
 		err = errs.WrapZCA("Failed to decode event data:", "listener.handleActions", err)
 		ln.emitError(ctx, err)
@@ -333,7 +353,7 @@ func (ln *listener) handleActions(ctx context.Context, body BaseWSMessage) {
 }
 
 func (ln *listener) handleControls(ctx context.Context, body BaseWSMessage) {
-	eventData, err := decodeEventData[events.ControlEventData](body, ln.cipherKey)
+	eventData, err := decodeEventData[events.ControlEventData](body, ln.getCipherKey())
 	if err != nil {
 		err = errs.WrapZCA("Failed to decode event data:", "listener.handleControls", err)
 		ln.emitError(ctx, err)
@@ -457,5 +477,6 @@ func startPingLoop(ctx context.Context, interval time.Duration, f func()) func()
 		}
 	}()
 
-	return func() { close(done) }
+	var once sync.Once
+	return func() { once.Do(func() { close(done) }) }
 }

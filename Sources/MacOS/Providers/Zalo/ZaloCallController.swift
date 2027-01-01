@@ -45,6 +45,7 @@ final class ZaloCallController {
     private var keepalive: Task<Void, Never>?
     private var timeout: Task<Void, Never>?
     private var generation = UUID()
+    private var pendingAnswer = false
     private var isGroup: Bool { !groupID.isEmpty }
     var activeThreadID: String {
         if !groupID.isEmpty { return "g-\(groupID)" }
@@ -95,6 +96,7 @@ final class ZaloCallController {
         let target = String(threadID.dropFirst(2))
         guard UInt64(target) != nil, UInt64(account) != nil else { return }
         operation?.cancel(); operation = nil
+        pendingAnswer = false
         callToken = UUID()
         groupID = ""; hostCall = ""; partners = []; activeMembers = []; pendingMembers = []
         self.title = title; self.avatarURL = avatar; self.connectedAt = nil
@@ -144,8 +146,13 @@ final class ZaloCallController {
                 guard self.generation == generation, self.callToken == token, !Task.isCancelled else { return }
                 guard (result["status"]?.int ?? 0) == 0 else { throw ZaloCallAudioError.unavailable }
                 zaloCallLogger.info("Zalo call 416 ok callID=\(self.callID, privacy: .public)")
-                phase = .ringing
-                scheduleTimeout()
+                if pendingAnswer {
+                    pendingAnswer = false
+                    connectAudio()
+                } else if phase == .dialing {
+                    phase = .ringing
+                    scheduleTimeout()
+                }
             } catch {
                 guard self.generation == generation, self.callToken == token, !Task.isCancelled else { return }
                 await fail(error)
@@ -158,6 +165,7 @@ final class ZaloCallController {
         let gid = String(threadID.dropFirst(2))
         guard UInt64(gid) != nil, let selfNumber = UInt64(account) else { return }
         operation?.cancel(); operation = nil
+        pendingAnswer = false
         callToken = UUID()
         partner = ""
         self.title = title; self.avatarURL = avatar; self.connectedAt = nil
@@ -231,8 +239,13 @@ final class ZaloCallController {
                     "session": .string(session), "partners": .string(idsJSON), "groupId": .string(gid)])
                 guard self.generation == generation, callToken == token, !Task.isCancelled else { return }
                 guard (result["status"]?.int ?? 0) == 0 else { throw ZaloCallAudioError.unavailable }
-                phase = .ringing
-                scheduleTimeout()
+                if pendingAnswer {
+                    pendingAnswer = false
+                    connectAudio()
+                } else if phase == .dialing {
+                    phase = .ringing
+                    scheduleTimeout()
+                }
             } catch {
                 guard self.generation == generation, callToken == token, !Task.isCancelled else { return }
                 await fail(error)
@@ -455,7 +468,13 @@ final class ZaloCallController {
             guard !incoming, phase == .ringing || phase == .dialing else { return }
             let status = (data["status"] ?? media["status"])?.int ?? 0
             guard status == 0 else { finish(); return }
-            connectAudio()
+            if audio == nil {
+                pendingAnswer = true
+                phase = .connecting
+                timeout?.cancel()
+            } else {
+                connectAudio()
+            }
         }
     }
 
@@ -534,6 +553,8 @@ final class ZaloCallController {
 
     private func connectAudio() {
         guard let audio, let api else { return }
+        operation?.cancel()
+        pendingAnswer = false
         phase = .connecting
         timeout?.cancel()
         let generation = self.generation, token = callToken
@@ -731,6 +752,7 @@ final class ZaloCallController {
     }
     private func finish() {
         callToken = UUID()
+        pendingAnswer = false
         operation?.cancel(); operation = nil
         clearMedia()
         phase = .idle; title = ""; avatarURL = ""; connectedAt = nil

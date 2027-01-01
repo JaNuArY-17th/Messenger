@@ -264,10 +264,48 @@ struct ZaloMentionProfilePopover: View {
     let name: String
     let avatarURL: String?
     let onMessage: () -> Void
-    let onAddFriend: () -> Void
+    let onAddFriend: () async -> Bool
     let onClose: () -> Void
     @State private var requested = false
+    @State private var requesting = false
     @State private var detailedProfile: DetailedZaloProfile?
+
+    init(
+        userID: String,
+        name: String,
+        avatarURL: String?,
+        onMessage: @escaping () -> Void,
+        onAddFriend: @escaping () async -> Bool,
+        onClose: @escaping () -> Void
+    ) {
+        self.userID = userID
+        self.name = name
+        self.avatarURL = avatarURL
+        self.onMessage = onMessage
+        self.onAddFriend = onAddFriend
+        self.onClose = onClose
+    }
+
+    init(
+        userID: String,
+        name: String,
+        avatarURL: String?,
+        onMessage: @escaping () -> Void,
+        onAddFriend: @escaping () -> Void,
+        onClose: @escaping () -> Void
+    ) {
+        self.init(
+            userID: userID,
+            name: name,
+            avatarURL: avatarURL,
+            onMessage: onMessage,
+            onAddFriend: {
+                onAddFriend()
+                return true
+            },
+            onClose: onClose
+        )
+    }
 
     private struct DetailedZaloProfile: Decodable {
         let userID: String
@@ -315,8 +353,13 @@ struct ZaloMentionProfilePopover: View {
             HStack(spacing: 8) {
                 if !isOfficial && !isFriend {
                     Button {
-                        requested = true
-                        onAddFriend()
+                        Task {
+                            requesting = true
+                            defer { requesting = false }
+                            if await onAddFriend() {
+                                requested = true
+                            }
+                        }
                     } label: {
                         Text(requested ? "Đã gửi lời mời" : "Kết bạn")
                             .font(.googleSans(size: 12, weight: .semibold))
@@ -324,7 +367,7 @@ struct ZaloMentionProfilePopover: View {
                             .padding(.vertical, 6)
                     }
                     .buttonStyle(LiquidGlassCompactButtonStyle())
-                    .disabled(requested)
+                    .disabled(requested || requesting)
                 }
 
                 Button {
@@ -406,6 +449,7 @@ struct ZaloBoardCardView: View {
 
     @State private var broadcastText: String?
     @State private var broadcastBanner: String?
+    @State private var parts: [Part]
 
     private struct Part: Decodable {
         let title: String?
@@ -420,7 +464,13 @@ struct ZaloBoardCardView: View {
         let bannerURL: String
     }
 
-    private var parts: [Part] {
+    init(attachment: MessageAttachment, maxWidth: CGFloat) {
+        self.attachment = attachment
+        self.maxWidth = maxWidth
+        _parts = State(initialValue: Self.decodeParts(from: attachment))
+    }
+
+    private static func decodeParts(from attachment: MessageAttachment) -> [Part] {
         guard attachment.kind == "board",
               let raw = attachment.previewDescription?.data(using: .utf8),
               let decoded = try? JSONDecoder().decode([Part].self, from: raw) else {
@@ -491,9 +541,14 @@ struct ZaloBoardCardView: View {
         }
         .frame(width: maxWidth, alignment: .leading)
         .liquidGlassSurface(cornerRadius: 12, shadowRadius: 0, shadowY: 0)
+        .onChange(of: attachment.previewDescription) { _, _ in
+            parts = Self.decodeParts(from: attachment)
+        }
         .task(id: attachment.playableURL) {
             guard let pageURL = attachment.playableURL,
-                  pageURL.contains("zinst-stc.zadn.vn"),
+                  let parsedURL = URL(string: pageURL),
+                  parsedURL.scheme?.lowercased() == "https",
+                  parsedURL.host?.lowercased() == "zinst-stc.zadn.vn",
                   let socketPath = BackendProcess.shared.socketPath else { return }
             let api = BackendAPIClient(socketPath: socketPath, accountID: BackendProcess.shared.activeAccountID)
             if let summary: ZinstantSummary = try? await api.get("/v1/zalo/zinstant?url=" + api.encodedPathSegment(pageURL)) {

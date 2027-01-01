@@ -52,6 +52,7 @@ func TestSyncFailureResponses(t *testing.T) {
 		status int
 	}{
 		{fmt.Errorf("wrapped: %w", httpclient.ErrTokenInvalidated), http.StatusUnauthorized},
+		{fmt.Errorf("wrapped: %w", httpclient.ErrUserIDIsZero), http.StatusBadGateway},
 		{errSyncSessionChanged, http.StatusConflict},
 		{fmt.Errorf("%w: disk full", errSyncStorage), http.StatusInternalServerError},
 		{context.DeadlineExceeded, http.StatusBadGateway},
@@ -73,5 +74,16 @@ func TestEventCursorAheadOfDatabaseRequiresReset(t *testing.T) {
 	mux.ServeHTTP(w, httptest.NewRequest("GET", "/v1/events?after=100", nil))
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"resetRequired":true`) || !strings.Contains(w.Body.String(), `"cursor":0`) {
 		t.Fatalf("reset response: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestClassifyCookieLoginErrorTreatsUserIDZeroAsTransient(t *testing.T) {
+	status, category, _ := classifyCookieLoginError(fmt.Errorf("inbox load: %w", httpclient.ErrUserIDIsZero))
+	if status != http.StatusServiceUnavailable || category != "upstream_unavailable" {
+		t.Fatalf("ErrUserIDIsZero: got (%d, %q), want (503, upstream_unavailable)", status, category)
+	}
+	status, category, _ = classifyCookieLoginError(fmt.Errorf("inbox load: %w", httpclient.ErrTokenInvalidated))
+	if status != http.StatusUnauthorized || category != "session_expired" {
+		t.Fatalf("ErrTokenInvalidated: got (%d, %q), want (401, session_expired)", status, category)
 	}
 }

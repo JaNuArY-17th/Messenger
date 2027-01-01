@@ -9,11 +9,17 @@ private final class ZaloFloatingPanel: NSPanel {
 @MainActor
 final class ZaloFloatingChatController {
     private var panel: ZaloFloatingPanel?
+    private var hostingView: NSHostingView<AnyView>?
+    private let menu = AppActionMenuController()
+    private let reactions = ReactionPickerController()
     private var expanded = false
 
     func update(enabled: Bool, store: WorkspaceStore, calls: CallCoordinator, liquidGlass: Bool) {
         guard enabled, store.zaloSession?.account != nil else { close(); return }
-        guard panel == nil else { return }
+        if let hostingView {
+            hostingView.rootView = makeRootView(store: store, calls: calls, liquidGlass: liquidGlass)
+            return
+        }
         let window = ZaloFloatingPanel(contentRect: NSRect(x: 0, y: 0, width: 56, height: 56),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -22,9 +28,18 @@ final class ZaloFloatingChatController {
         window.hasShadow = true
         window.level = .floating
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        let menu = AppActionMenuController()
-        let reactions = ReactionPickerController()
-        window.contentView = NSHostingView(rootView:
+        let host = NSHostingView(rootView: makeRootView(store: store, calls: calls, liquidGlass: liquidGlass))
+        window.contentView = host
+        hostingView = host
+        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
+        window.setFrameOrigin(NSPoint(x: screen.maxX - 64, y: screen.midY - 28))
+        panel = window
+        expanded = false
+        window.orderFrontRegardless()
+    }
+
+    private func makeRootView(store: WorkspaceStore, calls: CallCoordinator, liquidGlass: Bool) -> AnyView {
+        AnyView(
             ZaloFloatingChatView(store: store, onExpand: { [weak self] in self?.resize(expanded: $0) })
                 .overlay { AppActionMenuLayer(controller: menu) }
                 .overlay { ReactionPickerLayer(controller: reactions) }
@@ -34,11 +49,6 @@ final class ZaloFloatingChatController {
                 .environment(\.liquidGlassEnabled, liquidGlass)
                 .environment(\.font, .googleSans(size: 13))
         )
-        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
-        window.setFrameOrigin(NSPoint(x: screen.maxX - 64, y: screen.midY - 28))
-        panel = window
-        expanded = false
-        window.orderFrontRegardless()
     }
 
     private func resize(expanded: Bool) {
@@ -57,6 +67,7 @@ final class ZaloFloatingChatController {
         panel?.orderOut(nil)
         panel?.close()
         panel = nil
+        hostingView = nil
         expanded = false
     }
 }
@@ -69,6 +80,11 @@ private struct ZaloFloatingChatView: View {
     @State private var expanded = false
     @State private var threadID: String?
     @State private var query = ""
+
+    private var isShowingThread: Bool {
+        guard let threadID else { return false }
+        return store.activeProviderID == .zalo && store.selectedThreadID == threadID
+    }
 
     private var threads: [Conversation] {
         let all = store.zaloSession?.visibleZaloThreads ?? []
@@ -107,12 +123,12 @@ private struct ZaloFloatingChatView: View {
                 VStack(spacing: 0) {
                     HStack {
                         Button {
-                            if threadID != nil { threadID = nil }
+                            if isShowingThread { threadID = nil }
                             else { collapse() }
                         } label: {
-                            Image(systemName: threadID == nil ? "bubble.left.and.bubble.right" : "chevron.left")
+                            Image(systemName: isShowingThread ? "chevron.left" : "bubble.left.and.bubble.right")
                         }
-                        Text(threadID == nil ? "Tin nhắn Zalo" : (store.activeThread?.title ?? "Zalo"))
+                        Text(isShowingThread ? (store.activeThread?.title ?? "Zalo") : "Tin nhắn Zalo")
                             .font(.headline).lineLimit(1)
                         Spacer()
                         Button { collapse() } label: { Image(systemName: "xmark") }
@@ -120,7 +136,7 @@ private struct ZaloFloatingChatView: View {
                     .buttonStyle(.plain)
                     .padding(12)
                     Divider()
-                    if let threadID, store.activeProviderID == .zalo, store.selectedThreadID == threadID {
+                    if isShowingThread {
                         if store.showThreadInfo {
                             HStack {
                                 Text("Thông tin hội thoại").font(.headline)
@@ -165,7 +181,7 @@ private struct ZaloFloatingChatView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay {
-            if expanded, threadID != nil, let message = store.forwardingMessage {
+            if expanded, isShowingThread, let message = store.forwardingMessage {
                 ZStack {
                     Color.black.opacity(0.42)
                     ForwardMessageView(store: store, message: message) { store.forwardingMessage = nil }
@@ -174,7 +190,7 @@ private struct ZaloFloatingChatView: View {
             }
         }
         .overlay {
-            if expanded, threadID != nil, let message = store.pendingUnsendMessage {
+            if expanded, isShowingThread, let message = store.pendingUnsendMessage {
                 ZStack {
                     Color.black.opacity(0.42)
                     VStack(alignment: .leading, spacing: 12) {

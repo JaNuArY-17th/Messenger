@@ -105,6 +105,7 @@ func legacyPCSources(root, account string) ([]string, int64, error) {
 func legacyPCCipherDSN(path, key string) string {
 	q := url.Values{}
 	q.Set("mode", "ro")
+	q.Set("immutable", "1")
 	q.Set("_pragma_key", key)
 	q.Set("_pragma_cipher_page_size", "4096")
 	return (&url.URL{Scheme: "file", Path: path, RawQuery: q.Encode()}).String()

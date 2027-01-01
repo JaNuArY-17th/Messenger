@@ -175,16 +175,17 @@ struct ZaloThreadCategoryView: View {
                     }.contentShape(Rectangle()).padding(.vertical, 4)
                 }.buttonStyle(.plain)
             }
-            Toggle("Ưu tiên trong danh sách chat", isOn: Binding(get: { priority > 0 }, set: { priority = $0 ? 1 : 0 }))
-                .font(.googleSans(size: 12))
-                .onChange(of: priority) { _, value in
-                    guard let api = store.api else { return }
-                    Task {
-                        let prefs = try? await api.threadPreferences(threadID)
-                        try? await api.updateThreadCategory(threadID, category: prefs?.category ?? "", priority: value)
-                        await store.refreshInbox()
-                    }
+            Toggle("Ưu tiên trong danh sách chat", isOn: Binding(
+                get: { priority > 0 },
+                set: { newValue in
+                    let previous = priority
+                    let target = newValue ? 1 : 0
+                    priority = target
+                    updatePriority(target, revertingTo: previous)
                 }
+            ))
+            .font(.googleSans(size: 12))
+            .disabled(busy)
             if busy { ProgressView().controlSize(.small) }
             if let errorText { Text(errorText).font(.googleSans(size: 11)).foregroundStyle(.red) }
             Button("Quản lý thẻ") { store.showCategoryManagement = true }
@@ -194,10 +195,32 @@ struct ZaloThreadCategoryView: View {
                 }
         }
         .task(id: threadID) {
+            errorText = nil
             await store.refreshCategories()
             selected = Set((try? await store.api?.threadCategories(threadID).map(\.id)) ?? [])
             if selected.isEmpty { selected = Set(store.threadCategories[threadID, default: []].map(\.id)) }
             priority = (try? await store.api?.threadPreferences(threadID).priority) ?? 0
+        }
+    }
+
+    private func updatePriority(_ value: Int, revertingTo previous: Int) {
+        guard let api = store.api else {
+            priority = previous
+            errorText = "Chưa kết nối Zalo."
+            return
+        }
+        busy = true
+        errorText = nil
+        Task {
+            defer { busy = false }
+            do {
+                let prefs = try await api.threadPreferences(threadID)
+                try await api.updateThreadCategory(threadID, category: prefs.category, priority: value)
+                await store.refreshInbox()
+            } catch {
+                priority = previous
+                errorText = error.localizedDescription
+            }
         }
     }
 

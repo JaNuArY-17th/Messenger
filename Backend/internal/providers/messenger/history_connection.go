@@ -267,11 +267,13 @@ func scheduleE2EEReconnect(state *messengerRuntime, expectedClient *messagix.Cli
 			state.e2eeReconnectMu.Unlock()
 			return
 		}
-		state.e2eeReconnectMu.Unlock()
 		if !succeeded && !nextRefresh {
+			state.e2eeReconnectRunning = false
+			state.e2eeReconnectMu.Unlock()
 			// Avoid tight spinning when all retries just failed without a new refresh trigger.
 			return
 		}
+		state.e2eeReconnectMu.Unlock()
 		needRefresh = nextRefresh
 	}
 }

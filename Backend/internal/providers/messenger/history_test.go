@@ -249,7 +249,7 @@ func TestPersistEncryptedHistoryPageSkipsAdminEntriesAndStoresRelativeDirectPath
 		`INSERT INTO backend_meta (key, value) VALUES ('messenger_user_id', '200')`,
 		`CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', snippet TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 0, folder TEXT NOT NULL DEFAULT 'inbox', last_read_at INTEGER NOT NULL DEFAULT 0, is_group INTEGER NOT NULL DEFAULT 0, is_e2ee INTEGER NOT NULL DEFAULT 1)`,
 		`INSERT INTO threads (id, is_e2ee) VALUES ('9001', 1)`,
-		`CREATE TABLE messages (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, sender_id TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', timestamp INTEGER NOT NULL, outgoing INTEGER NOT NULL DEFAULT 0, reply_to_id TEXT NOT NULL DEFAULT '', reply_to_sender_id TEXT NOT NULL DEFAULT '', reply_to_snippet TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE messages (id TEXT PRIMARY KEY, unsent INTEGER NOT NULL DEFAULT 0, thread_id TEXT NOT NULL, sender_id TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', timestamp INTEGER NOT NULL, outgoing INTEGER NOT NULL DEFAULT 0, reply_to_id TEXT NOT NULL DEFAULT '', reply_to_sender_id TEXT NOT NULL DEFAULT '', reply_to_snippet TEXT NOT NULL DEFAULT '')`,
 		`CREATE TABLE reactions (message_id TEXT NOT NULL, actor_id TEXT NOT NULL, emoji TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(message_id, actor_id))`,
 		`CREATE TABLE thread_message_ranges (thread_id TEXT PRIMARY KEY, has_more_before INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
 		`CREATE TABLE thread_cutovers (e2ee_thread_id TEXT PRIMARY KEY, open_thread_id TEXT NOT NULL, show_open_history INTEGER NOT NULL DEFAULT 1, timestamp_ms INTEGER NOT NULL DEFAULT 0)`,
@@ -382,5 +382,49 @@ func TestHandleRealtimeE2EEChatPresenceAllowsEmptySenderInDM(t *testing.T) {
 	handleRealtimeE2EEChatPresence(state, 200, evt)
 	if err := db.QueryRow(`SELECT COUNT(*) FROM typing_indicators WHERE thread_id='9001'`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("expected typing indicator cleared on pause, count=%d err=%v", count, err)
+	}
+}
+
+func TestReviewArchivedRevokeRemovesCachedContent(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`
+ CREATE TABLE backend_meta(key TEXT PRIMARY KEY,value TEXT);
+ INSERT INTO backend_meta VALUES ('messenger_user_id','200');
+ CREATE TABLE threads(id TEXT PRIMARY KEY,snippet TEXT,updated_at INTEGER);
+ INSERT INTO threads VALUES ('9001','private',1000);
+ CREATE TABLE messages(id TEXT PRIMARY KEY,thread_id TEXT,body TEXT,timestamp INTEGER,unsent INTEGER);
+ INSERT INTO messages VALUES ('m','9001','private',1000,0);
+ CREATE TABLE message_attachments(attachment_id TEXT PRIMARY KEY,message_id TEXT);
+ INSERT INTO message_attachments VALUES ('a','m');
+ CREATE TABLE sync_events(sequence INTEGER PRIMARY KEY,thread_id TEXT);
+ `)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := makeTestBackupTextMessage(t, "m", "300", 1000, "private")
+	supplement := makeTestBackupTextMessage(t, "revoke", "300", 2000, "")
+	supplement.Message.Message.GetPayload().(*waArmadilloBackupMessage.BackupMessage_EncryptedTransportMessage).EncryptedTransportMessage = wrapTestConsumerMessage(t, e2eeRevokeStanza(nil))
+	base.Supplementals = map[string]*securehistory.DecryptedProtobuf{"revoke": supplement.Message}
+	err = persistEncryptedHistoryPage(t.Context(), db, 200, "9001", []*securehistory.DecryptedMessage{base}, &securehistory.Device{ID: "d"}, "cursor", encryptedBackfillCursor{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body, snippet string
+	var unsent, attachments int
+	if err = db.QueryRow("SELECT body,unsent FROM messages WHERE id='m'").Scan(&body, &unsent); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.QueryRow("SELECT snippet FROM threads WHERE id='9001'").Scan(&snippet); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.QueryRow("SELECT COUNT(*) FROM message_attachments").Scan(&attachments); err != nil {
+		t.Fatal(err)
+	}
+	if body != "" || unsent != 1 || attachments != 0 || snippet == "private" {
+		t.Fatalf("revocation not applied: unsent=%d attachments=%d", unsent, attachments)
 	}
 }

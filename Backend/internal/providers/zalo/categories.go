@@ -135,6 +135,18 @@ func (s *state) saveCategory(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	if r.Method == http.MethodPut {
+		pathID := strings.TrimSpace(r.PathValue("id"))
+		if pathID == "" {
+			http.Error(w, "Invalid category", 400)
+			return
+		}
+		if in.ID != "" && in.ID != pathID {
+			http.Error(w, "Category ID mismatch", 400)
+			return
+		}
+		in.ID = pathID
+	}
 	in.Name = strings.TrimSpace(in.Name)
 	in.Color = strings.ToUpper(strings.TrimSpace(in.Color))
 	if len([]rune(in.Name)) == 0 || len([]rune(in.Name)) > 40 || !categoryColorPattern.MatchString(in.Color) || in.Position < 0 || in.Position > 10000 {
@@ -325,15 +337,28 @@ func hydrateStrangerFlags(db *sql.DB, account string, threads []thread) error {
 	if !complete {
 		return nil
 	}
+	rows, err := db.Query(`SELECT user_id FROM zalo_friend_ids WHERE account=?`, account)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	friends := make(map[string]bool)
+	for rows.Next() {
+		var uid string
+		if scanErr := rows.Scan(&uid); scanErr != nil {
+			return scanErr
+		}
+		friends[uid] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	for i := range threads {
 		if threads[i].IsGroup {
 			continue
 		}
-		var friend bool
-		if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM zalo_friend_ids WHERE account=? AND user_id=substr(?,3))`, account, threads[i].ID).Scan(&friend); err != nil {
-			return err
-		}
-		isStranger := !friend
+		uid := strings.TrimPrefix(threads[i].ID, "u-")
+		isStranger := !friends[uid]
 		threads[i].IsStranger = &isStranger
 	}
 	return nil

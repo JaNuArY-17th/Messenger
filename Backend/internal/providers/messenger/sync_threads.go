@@ -158,7 +158,7 @@ func persistSyncThreads(ctx context.Context, tx *sql.Tx, batch *table.LSTable, s
 			watermark = receipt.ReadActionTimestampMs
 		}
 		if selfUserID != 0 && receipt.ContactId == selfUserID {
-			if _, err = tx.ExecContext(ctx, `UPDATE threads SET unread=0, last_read_at=MAX(last_read_at, ?) WHERE id=?`, watermark, threadID); err != nil {
+			if _, err = tx.ExecContext(ctx, `UPDATE threads SET unread=CASE WHEN updated_at<=? OR (? >= 1000000000000 AND ?/1000 >= updated_at/1000) THEN 0 ELSE unread END, last_read_at=MAX(last_read_at, ?) WHERE id=?`, watermark, watermark, watermark, watermark, threadID); err != nil {
 				return err
 			}
 		} else if watermark > 0 {

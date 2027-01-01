@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/amrakk/zcago/model"
 	"messenger-native/backend/internal/domain"
 	"messenger-native/backend/internal/infrastructure/httpapi"
 )
@@ -208,6 +209,8 @@ func (s *state) importZlZipBackupContext(ctx context.Context, archivePath, keySt
 		SendDttm  json.RawMessage `json:"sendDttm"`
 		Message   json.RawMessage `json:"message"`
 		DName     json.RawMessage `json:"dName"`
+		Quote     json.RawMessage `json:"quote"`
+		QuoteMsg  json.RawMessage `json:"quoteMsg"`
 	}
 	rawStr := func(r json.RawMessage) string {
 		s := strings.TrimSpace(string(r))
@@ -335,6 +338,8 @@ func (s *state) importZlZipBackupContext(ctx context.Context, archivePath, keySt
 		if err != nil {
 			return imported, skipped, err
 		}
+		var ftsCount int
+		hasFTS := tx.QueryRow("SELECT count(*) FROM sqlite_master WHERE name='zalo_messages_fts'").Scan(&ftsCount) == nil && ftsCount > 0
 		inBatch := 0
 		for {
 			raw, oversized, readErr := readBackupLine(rows)
@@ -426,8 +431,24 @@ func (s *state) importZlZipBackupContext(ctx context.Context, archivePath, keySt
 				dname = fromUID
 			}
 			outgoing := fromUID == account || fromUID == "0"
+			var parsedReply *reply
+			rawQuote := row.Quote
+			if len(rawQuote) == 0 || string(rawQuote) == "null" {
+				rawQuote = row.QuoteMsg
+			}
+			if len(rawQuote) > 0 && string(rawQuote) != "null" {
+				var q model.TQuote
+				if json.Unmarshal(rawQuote, &q) == nil {
+					parsedReply = replyFromQuote(&q, account)
+				}
+			}
 			res, execErr := tx.Exec("INSERT OR IGNORE INTO zalo_messages(account,thread,id,sender,name,body,ts,outgoing,recalled) VALUES(?,?,?,?,?,?,?,?,0)", account, key, msgID, fromUID, dname, body, ts, outgoing)
 			if execErr == nil {
+				if parsedReply != nil {
+					if rawRep, err := json.Marshal(parsedReply); err == nil {
+						_, _ = tx.Exec("INSERT OR IGNORE INTO zalo_message_replies VALUES(?,?,?,?)", account, key, msgID, string(rawRep))
+					}
+				}
 				if n, _ := res.RowsAffected(); n > 0 {
 					if stickerAtt != nil {
 						if rawAtt, err := json.Marshal([]attachment{*stickerAtt}); err == nil {
@@ -435,9 +456,16 @@ func (s *state) importZlZipBackupContext(ctx context.Context, archivePath, keySt
 						}
 						body = "[Sticker]"
 					} else {
-						if _, e := repairRichMessage(tx, account, key, msgID, body); e != nil {
+						repaired, e := repairRichMessage(tx, account, key, msgID, body)
+						if e != nil {
 							tx.Rollback()
 							return imported, skipped, e
+						}
+						if !repaired && hasFTS && strings.TrimSpace(body) != "" {
+							if _, e := tx.Exec("INSERT INTO zalo_messages_fts(account,thread,id,body) VALUES(?,?,?,?)", account, key, msgID, body); e != nil {
+								tx.Rollback()
+								return imported, skipped, e
+							}
 						}
 						if title, cards, ok := parseZaloRich(body); ok {
 							body = title

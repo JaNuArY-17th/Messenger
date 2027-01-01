@@ -12,6 +12,7 @@ final class SessionService {
     var recoveryAttempt = UUID()
     var needsRecovery = false
     @ObservationIgnored let networkMonitor = NetworkAvailabilityMonitor()
+    var activatedAccountID: String?
     var nativeBackendSocketPath: String?
     var nativeEventTask: Task<Void, Never>?
     var nativeEventCursor: Int64 = 0

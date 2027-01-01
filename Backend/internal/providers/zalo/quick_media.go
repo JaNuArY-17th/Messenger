@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"messenger-native/backend/internal/infrastructure/httpapi"
@@ -68,8 +69,9 @@ func (s *state) sendQuickMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sent := 0
+	stageDir := s.stagingDir()
 	for _, raw := range urls {
-		path, err := downloadStagedPhoto(r.Context(), raw)
+		path, err := downloadStagedPhotoInDir(r.Context(), raw, stageDir)
 		if err != nil {
 			continue
 		}
@@ -106,9 +108,24 @@ func (w *quickPhotoResponse) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
+func (s *state) stagingDir() string {
+	if s == nil || s.dataDir == "" {
+		return ""
+	}
+	dir := filepath.Join(s.dataDir, "staging")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return ""
+	}
+	return dir
+}
+
 // Peek without consuming the signature. The extra byte distinguishes a
 // complete file at the limit from a truncated oversized response.
 func stageQuickImage(src io.Reader, limit int64) (string, error) {
+	return stageQuickImageInDir("", src, limit)
+}
+
+func stageQuickImageInDir(dir string, src io.Reader, limit int64) (string, error) {
 	r := bufio.NewReader(io.LimitReader(src, limit+1))
 	data, err := r.Peek(512)
 	if err != nil && err != io.EOF {
@@ -119,7 +136,7 @@ func stageQuickImage(src io.Reader, limit int64) (string, error) {
 	if ext == "" {
 		return "", errors.New("unsupported quick image")
 	}
-	file, err := os.CreateTemp("", "zalo-quick-*"+ext)
+	file, err := os.CreateTemp(dir, "zalo-quick-*"+ext)
 	if err != nil {
 		return "", err
 	}

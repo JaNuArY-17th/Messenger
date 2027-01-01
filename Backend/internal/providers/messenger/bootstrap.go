@@ -99,6 +99,9 @@ func Run(args []string, socketPath, databasePath string) {
 	if err := recoverInterruptedOutbox(context.Background(), db); err != nil {
 		log.Fatalf("recover interrupted outgoing messages: %v", err)
 	}
+	if err := repairWhatsmeowSchemaIfVersionMissing(context.Background(), db); err != nil {
+		log.Fatalf("repair E2EE device storage schema: %v", err)
+	}
 	waStore := sqlstore.NewWithDB(db, "sqlite3", nil)
 	if err := waStore.Upgrade(context.Background()); err != nil {
 		log.Fatalf("upgrade E2EE device storage: %v", err)
@@ -148,4 +151,130 @@ func Run(args []string, socketPath, databasePath string) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// repairWhatsmeowSchemaIfVersionMissing recovers databases where an earlier
+// account switch cleared whatsmeow_version along with the empty whatsmeow_*
+// tables. When whatsmeow_version has no rows and whatsmeow_device is empty,
+// dropping the whatsmeow_* tables lets waStore.Upgrade recreate them cleanly
+// at the current schema version.
+func repairWhatsmeowSchemaIfVersionMissing(ctx context.Context, db *sql.DB) error {
+	hasDevice, err := schema.TableExists(ctx, db, "whatsmeow_device")
+	if err != nil || !hasDevice {
+		return err
+	}
+	hasVersion, err := schema.TableExists(ctx, db, "whatsmeow_version")
+	if err != nil {
+		return err
+	}
+	if hasVersion {
+		var versionRows int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM whatsmeow_version`).Scan(&versionRows); err != nil {
+			return err
+		}
+		if versionRows > 0 {
+			return nil
+		}
+	}
+	var deviceRows int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM whatsmeow_device`).Scan(&deviceRows); err != nil {
+		return err
+	}
+	if deviceRows > 0 {
+		// Only recover the version when every existing table matches the
+		// schema produced by the installed whatsmeow migrator.
+		reference, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")
+		if err != nil {
+			return err
+		}
+		defer reference.Close()
+		if err = sqlstore.NewWithDB(reference, "sqlite3", nil).Upgrade(ctx); err != nil {
+			return err
+		}
+		rows, err := db.QueryContext(ctx, `SELECT name, sql FROM sqlite_master WHERE type='table' AND name GLOB 'whatsmeow_*' AND name!='whatsmeow_version'`)
+		if err != nil {
+			return err
+		}
+		type tableDefinition struct{ name, ddl string }
+		var definitions []tableDefinition
+		for rows.Next() {
+			var item tableDefinition
+			if err = rows.Scan(&item.name, &item.ddl); err != nil {
+				rows.Close()
+				return err
+			}
+			definitions = append(definitions, item)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		var expectedTables int
+		if err = reference.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name GLOB 'whatsmeow_*' AND name!='whatsmeow_version'`).Scan(&expectedTables); err != nil {
+			return err
+		}
+		if len(definitions) != expectedTables {
+			return fmt.Errorf("cannot safely recover incomplete whatsmeow schema")
+		}
+		for _, item := range definitions {
+			var ddl string
+			if err = reference.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type='table' AND name=?`, item.name).Scan(&ddl); err != nil || ddl != item.ddl {
+				return fmt.Errorf("cannot safely recover whatsmeow schema for %s", item.name)
+			}
+		}
+		var version int
+		var compat sql.NullInt64
+		if err = reference.QueryRowContext(ctx, "SELECT version, compat FROM whatsmeow_version LIMIT 1").Scan(&version, &compat); err != nil {
+			return err
+		}
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err = tx.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS whatsmeow_version (version INTEGER, compat INTEGER)"); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT INTO whatsmeow_version (version, compat) VALUES (?, ?)", version, compat); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	rows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'whatsmeow_%'`)
+	if err != nil {
+		return err
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		tables = append(tables, name)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	var foreignKeys int
+	_ = db.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&foreignKeys)
+	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+		return err
+	}
+	defer func() {
+		if foreignKeys != 0 {
+			_, _ = db.ExecContext(ctx, `PRAGMA foreign_keys = ON`)
+		}
+	}()
+	for _, name := range tables {
+		if _, err := db.ExecContext(ctx, `DROP TABLE IF EXISTS "`+name+`"`); err != nil {
+			return err
+		}
+	}
+	log.Printf("repaired empty whatsmeow_version by dropping %d empty whatsmeow_* tables", len(tables))
+	return nil
 }

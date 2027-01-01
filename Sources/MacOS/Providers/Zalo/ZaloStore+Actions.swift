@@ -195,15 +195,19 @@ extension ZaloStore {
     }
     func addThreadParticipant(_ contactID: String) {
         guard let api, let threadID = selectedThreadID else { return }
+        let current = generation
         Task {
             try? await api.manageGroupMembers(groupID: threadID, action: "add", members: [contactID])
+            guard generation == current, selectedThreadID == threadID else { return }
             loadZaloThreadParticipants(threadID: threadID)
         }
     }
     func removeThreadParticipant(_ contactID: String) {
         guard let api, let threadID = selectedThreadID else { return }
+        let current = generation
         Task {
             try? await api.manageGroupMembers(groupID: threadID, action: "remove", members: [contactID])
+            guard generation == current, selectedThreadID == threadID else { return }
             loadZaloThreadParticipants(threadID: threadID)
         }
     }
@@ -213,32 +217,40 @@ extension ZaloStore {
     }
     func searchThreadParticipantsToAdd(_ query: String) {
         participantSearchQuery = query
+        participantSearchTask?.cancel()
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 2, let api else {
+            participantSearchTask = nil
             participantSearchResults = []
             return
         }
         let current = generation
-        Task {
+        participantSearchTask = Task {
             do {
                 try await Task.sleep(for: .milliseconds(250))
                 let users = try await api.search(trimmed)
-                guard generation == current, participantSearchQuery == query else { return }
+                guard !Task.isCancelled, generation == current, participantSearchQuery == query else { return }
                 let existing = Set(threadParticipants.map(\.contactID))
                 participantSearchResults = users.enumerated().compactMap { idx, user in
                     guard !existing.contains(user.userID) else { return nil }
                     return RemoteSearchResult(index: idx, title: user.title, avatarURL: user.avatarURL, nativeUserID: user.userID)
                 }
+            } catch is CancellationError {
+                return
             } catch {
-                if generation == current { participantSearchResults = [] }
+                if !Task.isCancelled, generation == current, participantSearchQuery == query {
+                    participantSearchResults = []
+                }
             }
         }
     }
     func updateThreadParticipantAdmin(_ contactID: String, isAdmin: Bool) {
         guard let api, let threadID = selectedThreadID else { return }
         let action = isAdmin ? "add_deputy" : "remove_deputy"
+        let current = generation
         Task {
             try? await api.manageGroupMembers(groupID: threadID, action: action, members: [contactID])
+            guard generation == current, selectedThreadID == threadID else { return }
             loadZaloThreadParticipants(threadID: threadID)
         }
     }
@@ -382,7 +394,7 @@ extension ZaloStore {
         Task {
             try? await api.deleteThread(threadID: threadID)
             if generation == current {
-                if selectedThreadID == threadID { selectedThreadID = nil }
+                if selectedThreadID == threadID { clearSelectedThreadState() }
                 await refreshInbox()
             }
         }
@@ -496,7 +508,7 @@ extension ZaloStore {
         let current = generation
         Task {
             do {
-                let result = try await api.send(item.body, thread: item.threadID, requestID: item.clientRequestID)
+                let result = try await api.send(item.body, thread: item.threadID, requestID: UUID().uuidString)
                 guard result.state == "sent" else { throw ZaloError.uncertain }
                 try? await api.resolve(item.clientRequestID, delivered: true)
                 guard generation == current else { return }

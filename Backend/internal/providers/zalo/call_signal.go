@@ -96,11 +96,12 @@ func buildCallSignal(command int, input map[string]json.RawMessage, imei string)
 		}
 		return "/request", out, nil
 	case 402:
-		for _, k := range []string{"callerId", "callId", "status", "codec", "rtcpAddress", "rtpAddress", "imei"} {
+		for _, k := range []string{"callerId", "callId", "status", "codec", "rtcpAddress", "rtpAddress"} {
 			if v, ok := input[k]; ok && string(v) != "null" {
 				out[k] = v
 			}
 		}
+		out["imei"] = imeiJSON
 		if v, ok := input["session_id"]; ok && string(v) != "null" && string(v) != `""` {
 			out["session_id"] = v
 		} else if v := input["session"]; len(v) > 0 && string(v) != "null" && string(v) != `""` {

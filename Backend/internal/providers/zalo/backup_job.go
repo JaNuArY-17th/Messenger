@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"messenger-native/backend/internal/infrastructure/httpapi"
@@ -52,6 +53,29 @@ type backupJobResult struct {
 	Total       int64  `json:"total"`
 }
 
+var backupJobsStore sync.Map // *state -> map[string]*backupImportJob
+
+func (s *state) accountBackupJobsLocked() map[string]*backupImportJob {
+	if raw, ok := backupJobsStore.Load(s); ok {
+		return raw.(map[string]*backupImportJob)
+	}
+	m := make(map[string]*backupImportJob)
+	actual, _ := backupJobsStore.LoadOrStore(s, m)
+	return actual.(map[string]*backupImportJob)
+}
+
+func (s *state) getAccountBackupJobLocked(account string) *backupImportJob {
+	if account == "" {
+		return nil
+	}
+	return s.accountBackupJobsLocked()[account]
+}
+
+func (s *state) setAccountBackupJobLocked(account string, job *backupImportJob) {
+	s.accountBackupJobsLocked()[account] = job
+	s.backupJob = job
+}
+
 func (j *backupImportJob) snapshot() backupJobResult {
 	return backupJobResult{j.id, j.state, j.message, j.keySource, j.imported, j.skipped, j.linked, j.progress.bytes.Load(), j.progress.total}
 }
@@ -81,7 +105,7 @@ func (s *state) startBackupImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.backupJobMu.Lock()
-	if s.backupJob != nil && (s.backupJob.state == "running" || s.backupJob.state == "canceling") {
+	if cur := s.getAccountBackupJobLocked(account); cur != nil && (cur.state == "running" || cur.state == "canceling") {
 		s.backupJobMu.Unlock()
 		http.Error(w, "A backup import is already running", 409)
 		return
@@ -93,7 +117,7 @@ func (s *state) startBackupImport(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(parent)
 	job := &backupImportJob{id: hex.EncodeToString(token[:]), account: account, state: "running", cancel: cancel}
 	job.progress.total = info.Size()
-	s.backupJob = job
+	s.setAccountBackupJobLocked(account, job)
 	result := job.snapshot()
 	s.backupJobMu.Unlock()
 	go func() {
@@ -147,7 +171,7 @@ func (s *state) startBackupImport(w http.ResponseWriter, r *http.Request) {
 			job.message = "Could not auto-detect backup key"
 		case importErr != nil:
 			job.state = "failed"
-			job.message = importErr.Error()
+			job.message = "Could not import the selected backup file"
 		default:
 			job.state = "completed"
 		}
@@ -156,10 +180,11 @@ func (s *state) startBackupImport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *state) backupImportStatus(w http.ResponseWriter, r *http.Request) {
+	account := httpapi.AccountID(r.Context())
 	s.backupJobMu.Lock()
 	defer s.backupJobMu.Unlock()
-	job := s.backupJob
-	if job == nil || job.account != httpapi.AccountID(r.Context()) || job.id != r.PathValue("id") {
+	job := s.getAccountBackupJobLocked(account)
+	if job == nil || job.account != account || job.id != r.PathValue("id") {
 		http.Error(w, "Import not found", 404)
 		return
 	}
@@ -167,20 +192,22 @@ func (s *state) backupImportStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *state) currentBackupImport(w http.ResponseWriter, r *http.Request) {
+	account := httpapi.AccountID(r.Context())
 	s.backupJobMu.Lock()
 	defer s.backupJobMu.Unlock()
-	job := s.backupJob
-	if job == nil || job.account != httpapi.AccountID(r.Context()) {
+	job := s.getAccountBackupJobLocked(account)
+	if job == nil || job.account != account {
 		http.Error(w, "Import not found", 404)
 		return
 	}
 	httpapi.WriteJSON(w, job.snapshot())
 }
 func (s *state) cancelBackupImport(w http.ResponseWriter, r *http.Request) {
+	account := httpapi.AccountID(r.Context())
 	s.backupJobMu.Lock()
 	defer s.backupJobMu.Unlock()
-	job := s.backupJob
-	if job == nil || job.account != httpapi.AccountID(r.Context()) || job.id != r.PathValue("id") {
+	job := s.getAccountBackupJobLocked(account)
+	if job == nil || job.account != account || job.id != r.PathValue("id") {
 		http.Error(w, "Import not found", 404)
 		return
 	}

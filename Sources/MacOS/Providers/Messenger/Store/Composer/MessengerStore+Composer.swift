@@ -23,7 +23,10 @@ extension MessengerStore {
                     await MainActor.run {
                         // The edit was applied: bring back whatever draft the
                         // user had before entering edit mode (instead of blank).
-                        self?.restoreDraftBeforeEditing()
+                        if let self, (self.selectedThreadID ?? self.activeHeader?.threadId) == tid,
+                           self.currentDraft.isEmpty, self.editingMessageID == nil {
+                            self.restoreDraftBeforeEditing()
+                        }
                         guard var list = self?.messagesByThread[tid] else { return }
                         if let idx = list.firstIndex(where: { $0.id == editingID }) {
                             list[idx] = Message(
@@ -183,19 +186,17 @@ extension MessengerStore {
                         self.removeOptimisticPaste(optimisticID, threadID: tid)
                         continue
                     }
-                    self.markMessageAsFailed(id: optimisticID, in: tid)
-                    self.failedMediaPayloadsByMessageID["failed_\(optimisticID)"] = .data(
-                        data: image.data,
-                        filename: image.filename,
-                        mimeType: image.mimeType,
-                        threadID: tid
-                    )
                     if state == "failed" || (error as? BackendTransportError).map({ error in
                         if case .connectionFailed = error { return true }
                         return false
                     }) == true {
+                        self.markMessageAsFailed(id: optimisticID, in: tid)
+                        self.failedMediaPayloadsByMessageID["failed_\(optimisticID)"] = .data(
+                            data: image.data, filename: image.filename, mimeType: image.mimeType, threadID: tid
+                        )
                         self.fileSendErrorMessage = self.l10n.errors.imageSendFailedRetry
                     } else {
+                        self.markMessageAsUncertain(id: optimisticID, in: tid)
                         self.fileSendErrorMessage = self.l10n.errors.checkUnconfirmedImage
                         await self.reloadUncertainSends(socketPath: socketPath)
                     }

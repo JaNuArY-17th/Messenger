@@ -419,6 +419,47 @@ func importZaloliteSQLite(ctx context.Context, path string, b *legacyBatch) erro
 	return rows.Err()
 }
 
+func (s *state) resolveSafeLegacyPath(rawPath string) (string, error) {
+	invalid := errors.New("Invalid history source")
+	clean := filepath.Clean(strings.TrimSpace(rawPath))
+	if clean == "" || clean == "." || strings.ContainsRune(rawPath, 0) || !filepath.IsAbs(clean) {
+		return "", invalid
+	}
+	linfo, err := os.Lstat(clean)
+	if err != nil || linfo.Mode()&os.ModeSymlink != 0 || (!linfo.IsDir() && !linfo.Mode().IsRegular()) {
+		return "", invalid
+	}
+	resolvedTarget, err := filepath.EvalSymlinks(clean)
+	if err != nil {
+		return "", invalid
+	}
+	for _, root := range s.allowedUploadRoots() {
+		if isWithinDir(root, resolvedTarget) {
+			return resolvedTarget, nil
+		}
+	}
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		resolvedHome := home
+		if r, err := filepath.EvalSymlinks(home); err == nil {
+			resolvedHome = r
+		}
+		if isWithinDir(resolvedHome, resolvedTarget) && !isForbiddenHomeSubpath(resolvedHome, resolvedTarget) {
+			return resolvedTarget, nil
+		}
+	}
+	if tmpDir := os.TempDir(); tmpDir != "" {
+		resolvedTmp := tmpDir
+		if r, err := filepath.EvalSymlinks(tmpDir); err == nil {
+			resolvedTmp = r
+		}
+		if isWithinDir(resolvedTmp, resolvedTarget) {
+			return resolvedTarget, nil
+		}
+	}
+	return "", invalid
+}
+
 func (s *state) startLegacyImport(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Path           string `json:"path"`
@@ -434,9 +475,13 @@ func (s *state) startLegacyImport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Confirm the destination account", 400)
 		return
 	}
+	safePath, err := s.resolveSafeLegacyPath(in.Path)
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
 	var paths []string
 	var total int64
-	var err error
 	key := ""
 	if in.Format == "zalo-pc" {
 		key = strings.TrimSpace(in.Key)
@@ -447,9 +492,9 @@ func (s *state) startLegacyImport(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Invalid key", 400)
 			return
 		}
-		paths, total, err = legacyPCSources(filepath.Clean(in.Path), account)
+		paths, total, err = legacyPCSources(safePath, account)
 	} else if in.Format == "" {
-		paths, total, err = legacySources(filepath.Clean(in.Path), account)
+		paths, total, err = legacySources(safePath, account)
 	} else {
 		http.Error(w, "Unsupported format", 400)
 		return
@@ -464,7 +509,7 @@ func (s *state) startLegacyImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.backupJobMu.Lock()
-	if s.backupJob != nil && (s.backupJob.state == "running" || s.backupJob.state == "canceling") {
+	if cur := s.getAccountBackupJobLocked(account); cur != nil && (cur.state == "running" || cur.state == "canceling") {
 		s.backupJobMu.Unlock()
 		http.Error(w, "A backup import is already running", 409)
 		return
@@ -476,7 +521,7 @@ func (s *state) startLegacyImport(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(parent)
 	job := &backupImportJob{id: hex.EncodeToString(token[:]), account: account, state: "running", keySource: "legacy", cancel: cancel}
 	job.progress.total = total
-	s.backupJob = job
+	s.setAccountBackupJobLocked(account, job)
 	result := job.snapshot()
 	s.backupJobMu.Unlock()
 	go func() {

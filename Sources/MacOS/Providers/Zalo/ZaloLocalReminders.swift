@@ -26,7 +26,10 @@ struct ZaloLocalRemindersView: View {
                     Button {
                         var updated = item
                         updated.completed.toggle()
-                        Task { await save(updated) }
+                        Task {
+                            do { try await save(updated) }
+                            catch { status = error.localizedDescription }
+                        }
                     } label: {
                         Image(systemName: item.completed ? "checkmark.circle.fill" : "circle")
                     }.buttonStyle(.plain)
@@ -34,7 +37,7 @@ struct ZaloLocalRemindersView: View {
                         Text(item.title)
                             .font(.googleSans(size: 12.5, weight: .medium))
                             .strikethrough(item.completed)
-                        Text(Date(timeIntervalSince1970: Double(item.remindAt) / 1000), style: .date)
+                        Text(Date(timeIntervalSince1970: Double(item.remindAt) / 1000).formatted(date: .abbreviated, time: .shortened))
                             .font(.googleSans(size: 11.5)).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -52,7 +55,7 @@ struct ZaloLocalRemindersView: View {
         .buttonStyle(LiquidGlassCompactButtonStyle())
         .task(id: threadID) { await reload() }
         .sheet(item: $editing) { item in
-            ZaloLocalReminderEditor(item: item) { value in await save(value) }
+            ZaloLocalReminderEditor(item: item) { value in try await save(value) }
         }
         .confirmationDialog("Xóa nhắc hẹn trên máy?", isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }
@@ -77,25 +80,24 @@ struct ZaloLocalRemindersView: View {
         catch { status = error.localizedDescription }
     }
 
-    private func save(_ item: ZaloLocalReminder) async {
-        do {
-            let saved = try await api.saveLocalReminder(item)
-            if let account = api.client.accountID {
-                do {
-                    let scheduled = try await NotificationManager.shared.scheduleZaloReminder(saved, account: account)
-                    status = saved.completed || scheduled ? nil : "Đã lưu. Thông báo chưa được lên lịch."
-                } catch { status = "Đã lưu nhưng không lên lịch được thông báo." }
-            }
-            await reload()
-        } catch { status = error.localizedDescription }
+    private func save(_ item: ZaloLocalReminder) async throws {
+        let saved = try await api.saveLocalReminder(item)
+        if let account = api.client.accountID {
+            do {
+                let scheduled = try await NotificationManager.shared.scheduleZaloReminder(saved, account: account)
+                status = saved.completed || scheduled ? nil : "Đã lưu. Thông báo chưa được lên lịch."
+            } catch { status = "Đã lưu nhưng không lên lịch được thông báo." }
+        }
+        await reload()
     }
 }
 
 private struct ZaloLocalReminderEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var item: ZaloLocalReminder
-    let save: (ZaloLocalReminder) async -> Void
+    let save: (ZaloLocalReminder) async throws -> Void
     @State private var busy = false
+    @State private var errorText: String?
     private var date: Binding<Date> {
         Binding(get: { Date(timeIntervalSince1970: Double(item.remindAt) / 1000) },
                 set: { item.remindAt = Int64($0.timeIntervalSince1970 * 1000) })
@@ -107,11 +109,24 @@ private struct ZaloLocalReminderEditor: View {
                 .textFieldStyle(LiquidGlassTextFieldStyle())
             DatePicker("Thời gian", selection: date)
             Toggle("Đã hoàn thành", isOn: $item.completed)
+            if let errorText {
+                Text(errorText).font(.caption).foregroundStyle(.red)
+            }
             HStack {
                 Button("Hủy") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Lưu") {
-                    Task { busy = true; await save(item); busy = false; dismiss() }
+                    Task {
+                        busy = true
+                        errorText = nil
+                        defer { busy = false }
+                        do {
+                            try await save(item)
+                            dismiss()
+                        } catch {
+                            errorText = error.localizedDescription
+                        }
+                    }
                 }.keyboardShortcut(.defaultAction)
                 .disabled(busy || item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                           (!item.completed && Double(item.remindAt) / 1000 <= Date().timeIntervalSince1970))

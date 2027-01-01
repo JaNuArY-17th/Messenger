@@ -78,6 +78,8 @@ final class ZaloStore: MessagingSession {
     @ObservationIgnored var historyExhausted: Set<String> = []
     @ObservationIgnored var searchTask: Task<Void, Never>?
     @ObservationIgnored var remoteSearchTask: Task<Void, Never>?
+    @ObservationIgnored var participantSearchTask: Task<Void, Never>?
+    @ObservationIgnored var suppressTypingOnDraftChange = false
     @ObservationIgnored var draftThreads: Set<String> = []
     @ObservationIgnored var drafts: [String: String] = [:]
     @ObservationIgnored var logoutTask: Task<Void, Never>?
@@ -104,13 +106,18 @@ final class ZaloStore: MessagingSession {
             if let thread = selectedThreadID {
                 drafts[thread] = currentDraft
             }
-            guard !currentDraft.isEmpty, let thread = selectedThreadID, let api else { return }
+            guard !suppressTypingOnDraftChange, !currentDraft.isEmpty, let thread = selectedThreadID, let api else { return }
             let now = Date()
             guard lastTypingThread != thread || lastTypingSentAt.map({ now.timeIntervalSince($0) >= 4 }) != false else { return }
             lastTypingThread = thread
             lastTypingSentAt = now
             Task { await api.sendTyping(thread: thread) }
         }
+    }
+    func setCurrentDraftProgrammatically(_ text: String) {
+        suppressTypingOnDraftChange = true
+        currentDraft = text
+        suppressTypingOnDraftChange = false
     }
     var editingMessageID: String? = nil
     var fileSendErrorMessage: String? = nil

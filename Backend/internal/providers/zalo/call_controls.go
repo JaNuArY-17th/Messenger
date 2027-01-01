@@ -1,6 +1,7 @@
 package zalo
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/amrakk/zcago/session"
@@ -198,20 +200,48 @@ func pollCallControls(ctx context.Context, sc session.Context, cursor zaloContro
 	return data, nil
 }
 
-func (s *state) voipWakeChan() chan struct{} {
+type voipAccountQueue struct {
+	queue []json.RawMessage
+	wake  chan struct{}
+}
+
+var voipQueuesStore sync.Map // *state -> map[string]*voipAccountQueue
+
+func (s *state) voipAccountStateLocked(account string) *voipAccountQueue {
+	var accounts map[string]*voipAccountQueue
+	if raw, ok := voipQueuesStore.Load(s); ok {
+		accounts = raw.(map[string]*voipAccountQueue)
+	} else {
+		m := make(map[string]*voipAccountQueue)
+		actual, _ := voipQueuesStore.LoadOrStore(s, m)
+		accounts = actual.(map[string]*voipAccountQueue)
+	}
+	q := accounts[account]
+	if q == nil {
+		q = &voipAccountQueue{wake: make(chan struct{}, 1)}
+		accounts[account] = q
+	}
+	if q.wake == nil {
+		q.wake = make(chan struct{}, 1)
+	}
+	return q
+}
+
+func (s *state) voipWakeChan(account string) chan struct{} {
 	s.voipMu.Lock()
 	defer s.voipMu.Unlock()
-	if s.voipWake == nil {
-		s.voipWake = make(chan struct{}, 1)
-	}
-	return s.voipWake
+	return s.voipAccountStateLocked(account).wake
 }
 
 func (s *state) enqueueVoIPControl(account string, event listener.VoIPEvent) {
+	data := json.RawMessage(bytes.TrimSpace(event.Data))
+	if len(data) == 0 || !json.Valid(data) {
+		data = json.RawMessage("{}")
+	}
 	payload := map[string]any{
 		"act_type": "voip",
 		"act":      event.Action,
-		"data":     json.RawMessage(event.Data),
+		"data":     data,
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -219,18 +249,12 @@ func (s *state) enqueueVoIPControl(account string, event listener.VoIPEvent) {
 	}
 	log.Printf("zalo ws voip control: act=%s", event.Action)
 	s.voipMu.Lock()
-	if s.voipAccount != account {
-		s.voipAccount = account
-		s.voipQueue = nil
+	q := s.voipAccountStateLocked(account)
+	if len(q.queue) >= 64 {
+		q.queue = append([]json.RawMessage(nil), q.queue[1:]...)
 	}
-	if len(s.voipQueue) >= 64 {
-		s.voipQueue = append([]json.RawMessage(nil), s.voipQueue[1:]...)
-	}
-	s.voipQueue = append(s.voipQueue, encoded)
-	if s.voipWake == nil {
-		s.voipWake = make(chan struct{}, 1)
-	}
-	wake := s.voipWake
+	q.queue = append(q.queue, encoded)
+	wake := q.wake
 	s.voipMu.Unlock()
 	select {
 	case wake <- struct{}{}:
@@ -241,11 +265,16 @@ func (s *state) enqueueVoIPControl(account string, event listener.VoIPEvent) {
 func (s *state) drainVoIPControls(account string) []json.RawMessage {
 	s.voipMu.Lock()
 	defer s.voipMu.Unlock()
-	if s.voipAccount != account || len(s.voipQueue) == 0 {
+	raw, ok := voipQueuesStore.Load(s)
+	if !ok {
 		return nil
 	}
-	out := s.voipQueue
-	s.voipQueue = nil
+	q := raw.(map[string]*voipAccountQueue)[account]
+	if q == nil || len(q.queue) == 0 {
+		return nil
+	}
+	out := q.queue
+	q.queue = nil
 	return out
 }
 
@@ -292,7 +321,7 @@ func (s *state) callControlPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if hasListener {
-		wake := s.voipWakeChan()
+		wake := s.voipWakeChan(account)
 		timer := time.NewTimer(20 * time.Second)
 		defer timer.Stop()
 		select {

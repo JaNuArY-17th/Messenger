@@ -10,6 +10,7 @@ func ClearAccountDataTx(ctx context.Context, tx *sql.Tx) error {
 	staticTables := []string{
 		"conversation_themes",
 		"thread_themes",
+		"messages",
 		"message_attachments",
 		"thread_message_ranges",
 		"thread_read_receipts",
@@ -56,11 +57,21 @@ func ClearAccountDataTx(ctx context.Context, tx *sql.Tx) error {
 			}
 		}
 	}
+	if existing["drafts"] && existing["backend_meta"] {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM drafts WHERE account_id=(SELECT value FROM backend_meta WHERE key='messenger_user_id')`); err != nil {
+			return err
+		}
+	}
 	for _, name := range allTables {
-		if len(name) >= 10 && name[:10] == "whatsmeow_" {
+		if len(name) >= 10 && name[:10] == "whatsmeow_" && name != "whatsmeow_version" {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM "`+name+`"`); err != nil {
 				return err
 			}
+		}
+	}
+	if existing["backend_meta"] {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM backend_meta WHERE key LIKE 'secure_history_backfill:%' OR key LIKE 'secure_history_device:%' OR key LIKE 'whatsmeow_device_id:%' OR key LIKE 'history_device_%' OR key LIKE 'encrypted_backfill_%' OR key LIKE 'thread_backfill_%'`); err != nil {
+			return err
 		}
 	}
 	return nil

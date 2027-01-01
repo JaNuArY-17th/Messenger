@@ -252,7 +252,7 @@ func sendE2EEMediaMessage(ctx context.Context, db *sql.DB, notifier *eventstore.
 	if sentSnippet == "" {
 		sentSnippet = "[Attachment]"
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE threads SET snippet=?, unread=CASE WHEN updated_at<=? OR (? >= 1000000000000 AND ?/1000 >= updated_at/1000) THEN 0 ELSE unread END, last_read_at=MAX(last_read_at, ?, CASE WHEN ? >= 1000000000000 AND ?/1000 >= updated_at/1000 THEN updated_at ELSE 0 END), updated_at=MAX(updated_at, ?) WHERE id=?`, sentSnippet, ts, ts, ts, ts, ts, ts, ts, threadID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE threads SET snippet=CASE WHEN updated_at<=? OR (? >= 1000000000000 AND ?/1000 >= updated_at/1000) OR snippet='' THEN ? ELSE snippet END, unread=CASE WHEN updated_at<=? OR (? >= 1000000000000 AND ?/1000 >= updated_at/1000) THEN 0 ELSE unread END, last_read_at=MAX(last_read_at, ?, CASE WHEN ? >= 1000000000000 AND ?/1000 >= updated_at/1000 THEN updated_at ELSE 0 END), updated_at=MAX(updated_at, ?) WHERE id=?`, ts, ts, ts, sentSnippet, ts, ts, ts, ts, ts, ts, ts, threadID); err != nil {
 		return "", "", fmt.Errorf("attachment acknowledged; local thread unavailable: %w", err)
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID); err != nil {
@@ -295,7 +295,7 @@ func ensureSentLightspeedMediaPersisted(ctx context.Context, db *sql.DB, notifie
 	if sentSnippet == "" {
 		sentSnippet = "[Attachment]"
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE threads SET snippet=?, unread=CASE WHEN updated_at<=? THEN 0 ELSE unread END, last_read_at=MAX(last_read_at, ?), updated_at=MAX(updated_at, ?) WHERE id=?`, sentSnippet, ts, ts, ts, threadID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE threads SET snippet=CASE WHEN updated_at<=? OR (? >= 1000000000000 AND ?/1000 >= updated_at/1000) OR snippet='' THEN ? ELSE snippet END, unread=CASE WHEN updated_at<=? THEN 0 ELSE unread END, last_read_at=MAX(last_read_at, ?), updated_at=MAX(updated_at, ?) WHERE id=?`, ts, ts, ts, sentSnippet, ts, ts, ts, threadID); err != nil {
 		return "", err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO sync_events (thread_id) VALUES (?)`, threadID); err != nil {

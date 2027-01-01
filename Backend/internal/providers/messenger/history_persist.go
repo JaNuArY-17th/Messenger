@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"log"
+	"fmt"
 	"messenger-native/backend/internal/domain"
 	eventstore "messenger-native/backend/internal/providers/messenger/storage/events"
 	"messenger-native/backend/internal/providers/messenger/storage/schema"
@@ -60,13 +60,11 @@ func persistEncryptedHistoryPage(ctx context.Context, db *sql.DB, userID int64, 
 		backup := decrypted.Message.Message
 		metadata := backup.GetMetadata()
 		if metadata == nil || metadata.GetMessageID() == "" || metadata.GetSenderID() == "" {
-			log.Printf("skipping encrypted history entry missing required metadata (id=%q)", decrypted.ID)
-			continue
+			return fmt.Errorf("encrypted history entry %q missing required metadata", decrypted.ID)
 		}
 		decoded, err := decodeEncryptedBackupMessage(backup)
 		if err != nil {
-			log.Printf("skipping undecodable encrypted history message %s: %v", metadata.GetMessageID(), err)
-			continue
+			return fmt.Errorf("decode encrypted history message %s: %w", metadata.GetMessageID(), err)
 		}
 		if decoded == nil {
 			continue
@@ -98,7 +96,10 @@ func persistEncryptedHistoryPage(ctx context.Context, db *sql.DB, userID int64, 
 				continue
 			}
 			supplementMessage, decodeErr := decodeEncryptedBackupMessage(supplemental.Message)
-			if decodeErr != nil || supplementMessage == nil || supplementMessage.GetConsumerApplication() == nil {
+			if decodeErr != nil {
+				return fmt.Errorf("decode encrypted history supplemental for %s: %w", messageID, decodeErr)
+			}
+			if supplementMessage == nil || supplementMessage.GetConsumerApplication() == nil {
 				continue
 			}
 			if appData := supplementMessage.GetConsumerApplication().GetPayload().GetApplicationData(); appData != nil {
@@ -124,6 +125,13 @@ func persistEncryptedHistoryPage(ctx context.Context, db *sql.DB, userID int64, 
 			}
 		}
 		if revoked {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM message_attachments WHERE message_id=?`, messageID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE messages SET body='',unsent=1 WHERE id=? AND thread_id=?`, messageID, threadID); err != nil {
+				return err
+			}
+			inserted = true
 			continue
 		}
 		if latestEditTimestamp > 0 {
@@ -138,7 +146,7 @@ func persistEncryptedHistoryPage(ctx context.Context, db *sql.DB, userID int64, 
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     sender_id=excluded.sender_id,
-                    body=CASE WHEN excluded.body='' THEN messages.body ELSE excluded.body END,
+                    body=CASE WHEN messages.unsent=1 OR excluded.body='' THEN messages.body ELSE excluded.body END,
                     timestamp=excluded.timestamp,
                     outgoing=excluded.outgoing,
                     reply_to_id=COALESCE(NULLIF(excluded.reply_to_id,''),messages.reply_to_id),
@@ -160,6 +168,9 @@ func persistEncryptedHistoryPage(ctx context.Context, db *sql.DB, userID int64, 
 			return err
 		}
 		if latestEditTimestamp > 0 {
+			if _, err := tx.ExecContext(ctx, `UPDATE messages SET is_edited=1 WHERE id=?`, messageID); err != nil {
+				return err
+			}
 			if err := syncdata.ReplaceMessageMentions(ctx, tx, messageID, mentionsJSON); err != nil {
 				return err
 			}

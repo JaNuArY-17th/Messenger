@@ -211,24 +211,98 @@ func mapMessage(m model.Message, group bool, account string) (string, message, b
 			out.MsgType = "chat.system"
 		}
 	}
-	if d.Quote != nil {
-		name := d.Quote.FromD
-		if name == "" {
-			name = d.Quote.OwnerID
-		}
-		target := ""
-		if d.Quote.GlobalMsgID > 0 {
-			target = strconv.FormatInt(d.Quote.GlobalMsgID, 10)
-		}
-		snippet := d.Quote.Msg
-		if strings.TrimSpace(snippet) == "" {
-			snippet = quotedAttachmentLabel(d.Quote.Attach)
-		} else if _, ok := parseStrictStickerJSON(snippet); ok {
-			snippet = "[Sticker]"
-		}
-		out.ReplyTo = &reply{SenderName: name, Snippet: snippet, TargetID: target}
+	if r := replyFromQuote(d.Quote, account); r != nil {
+		out.ReplyTo = r
 	}
 	return threadKey(id, group), out, true
+}
+
+func replyFromQuote(q *model.TQuote, account string) *reply {
+	if !q.HasData() {
+		return nil
+	}
+	name := strings.TrimSpace(q.FromD)
+	ownerID := strings.TrimSpace(q.OwnerID)
+	if ownerID != "" && account != "" && ownerID == account {
+		name = "You"
+	} else if name == "" {
+		name = ownerID
+	}
+	target := ""
+	if q.GlobalMsgID > 0 {
+		target = strconv.FormatInt(q.GlobalMsgID, 10)
+	} else if q.CliMsgID > 0 {
+		target = strconv.FormatInt(q.CliMsgID, 10)
+	}
+	snippet := q.Msg
+	if strings.TrimSpace(snippet) == "" {
+		snippet = quotedAttachmentLabel(q.Attach)
+	} else if _, ok := parseStrictStickerJSON(snippet); ok {
+		snippet = "[Sticker]"
+	}
+	return &reply{
+		SenderName: name,
+		Snippet:    snippet,
+		TargetID:   target,
+		Attachment: quotedAttachmentPreview(q.Attach, target),
+	}
+}
+
+func quotedAttachmentPreview(attach, targetID string) *attachment {
+	trimmed := strings.TrimSpace(attach)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
+		return nil
+	}
+	var m map[string]any
+	if json.Unmarshal([]byte(trimmed), &m) != nil || len(m) == 0 {
+		return nil
+	}
+	if hasStrictStickerFields(m) {
+		return nil
+	}
+	href := richString(m["href"])
+	if isZaloVoiceHost(href) || isZaloVideoURL(href) {
+		return nil
+	}
+	pickTrusted := func(candidates ...string) string {
+		for _, raw := range candidates {
+			raw = strings.TrimSpace(raw)
+			if raw == "" {
+				continue
+			}
+			if u, err := url.Parse(raw); err == nil && trustedCDN(u) {
+				return raw
+			}
+		}
+		return ""
+	}
+	thumb := pickTrusted(richString(m["thumb"]), richString(m["thumbUrl"]))
+	full := pickTrusted(richString(m["hdUrl"]), richString(m["oriUrl"]), richString(m["normalUrl"]), thumb)
+	if full == "" {
+		return nil
+	}
+	id := targetID
+	if id == "" {
+		id = "quote-media"
+	}
+	return &attachment{
+		ID:         id,
+		Kind:       "image",
+		URL:        full,
+		PreviewURL: thumb,
+	}
+}
+
+func isNumericZaloID(s string) bool {
+	if len(s) < 3 || len(s) > 32 {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 func outgoingZalo(m model.Message, d model.TMessage, account string) bool {
 	return d.UIDFrom == account || m.IsSelf()
@@ -422,80 +496,118 @@ func (s *state) saveMessage(account string, m model.Message, group bool, histori
 func (s *state) hydrateReplyAttachments(ctx context.Context, account, thread string, messages []message) error {
 	ids := make(map[string]bool)
 	args := []any{account, thread}
-	for _, m := range messages {
-		if m.ReplyTo != nil && m.ReplyTo.TargetID != "" && !ids[m.ReplyTo.TargetID] {
-			ids[m.ReplyTo.TargetID] = true
-			args = append(args, m.ReplyTo.TargetID)
+	contactIDs := make(map[string]bool)
+	contactArgs := []any{account}
+	for i := range messages {
+		q := messages[i].ReplyTo
+		if q == nil {
+			continue
+		}
+		if q.TargetID != "" && !ids[q.TargetID] {
+			ids[q.TargetID] = true
+			args = append(args, q.TargetID)
+		}
+		if q.SenderName != "" && q.SenderName == account {
+			q.SenderName = "You"
+		} else if isNumericZaloID(q.SenderName) && !contactIDs[q.SenderName] {
+			contactIDs[q.SenderName] = true
+			contactArgs = append(contactArgs, q.SenderName)
 		}
 	}
-	if len(ids) == 0 {
-		return nil
-	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-	rows, err := s.db.QueryContext(ctx, `SELECT m.id,m.recalled,coalesce(v.attachments,'[]'),m.body,coalesce(meta.data,'null') FROM zalo_messages m
+	media := make(map[string]*attachment)
+	recalled := make(map[string]bool)
+	targetSenders := make(map[string]string)
+	if len(ids) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+		rows, err := s.db.QueryContext(ctx, `SELECT m.id,m.recalled,m.sender,COALESCE(NULLIF(c.title,''),NULLIF(m.name,''),m.sender),m.outgoing,coalesce(v.attachments,'[]'),m.body,coalesce(meta.data,'null') FROM zalo_messages m
+      LEFT JOIN zalo_contacts c ON c.account=m.account AND c.id=m.sender
       LEFT JOIN zalo_message_media v ON v.account=m.account AND v.thread=m.thread AND v.message=m.id
       LEFT JOIN zalo_message_meta meta ON meta.account=m.account AND meta.thread=m.thread AND meta.message=m.id
       WHERE m.account=? AND m.thread=? AND m.id IN (`+placeholders+`)`, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	media := make(map[string]*attachment)
-	recalled := make(map[string]bool)
-	type stickerSource struct{ id, body, meta string }
-	var candidates []stickerSource
-	for rows.Next() {
-		var id, raw, body, meta string
-		var deleted bool
-		if err := rows.Scan(&id, &deleted, &raw, &body, &meta); err != nil {
+		if err != nil {
 			return err
 		}
-		recalled[id] = deleted
-		if deleted {
-			continue
-		}
-		var items []attachment
-		if json.Unmarshal([]byte(raw), &items) != nil {
-			continue
-		}
-		for _, a := range items {
-			if (a.Kind == "image" || a.Kind == "sticker" || a.Kind == "link") && a.URL != "" {
-				copy := a
-				media[id] = &copy
-				break
+		defer rows.Close()
+		type stickerSource struct{ id, body, meta string }
+		var candidates []stickerSource
+		for rows.Next() {
+			var id, sender, resolvedName, raw, body, meta string
+			var deleted, outgoing bool
+			if err := rows.Scan(&id, &deleted, &sender, &resolvedName, &outgoing, &raw, &body, &meta); err != nil {
+				return err
+			}
+			if outgoing || (sender != "" && sender == account) {
+				targetSenders[id] = "You"
+			} else if resolvedName != "" {
+				targetSenders[id] = resolvedName
+			}
+			recalled[id] = deleted
+			if deleted {
+				continue
+			}
+			var items []attachment
+			if json.Unmarshal([]byte(raw), &items) != nil {
+				continue
+			}
+			for _, a := range items {
+				if (a.Kind == "image" || a.Kind == "sticker" || a.Kind == "link") && a.URL != "" {
+					copy := a
+					media[id] = &copy
+					break
+				}
+			}
+			if media[id] == nil {
+				candidates = append(candidates, stickerSource{id, body, meta})
 			}
 		}
-		if media[id] == nil {
-			candidates = append(candidates, stickerSource{id, body, meta})
+		if err := rows.Err(); err != nil {
+			return err
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	rows.Close()
-	for _, source := range candidates {
-		var original model.TGroupMessage
-		_ = json.Unmarshal([]byte(source.meta), &original)
-		body := source.body
-		if original.Content.String != nil {
-			body = *original.Content.String
-		}
-		params := ""
-		if original.Content.Attachment != nil {
-			params = original.Content.Attachment.Params
-		}
-		if info, ok := parseZaloSticker(body, original.Content.Other, params); ok {
-			info = s.enrichStickerInfo(ctx, info)
-			a := stickerAttachment(source.id, info)
-			if a.URL != "" {
-				media[source.id] = &a
+		rows.Close()
+		for _, source := range candidates {
+			var original model.TGroupMessage
+			_ = json.Unmarshal([]byte(source.meta), &original)
+			body := source.body
+			if original.Content.String != nil {
+				body = *original.Content.String
 			}
+			params := ""
+			if original.Content.Attachment != nil {
+				params = original.Content.Attachment.Params
+			}
+			if info, ok := parseZaloSticker(body, original.Content.Other, params); ok {
+				info = s.enrichStickerInfo(ctx, info)
+				a := stickerAttachment(source.id, info)
+				if a.URL != "" {
+					media[source.id] = &a
+				}
+			}
+		}
+	}
+	contactNames := make(map[string]string)
+	if len(contactIDs) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(contactIDs)), ",")
+		if cRows, err := s.db.QueryContext(ctx, "SELECT id, title FROM zalo_contacts WHERE account=? AND id IN ("+placeholders+")", contactArgs...); err == nil {
+			for cRows.Next() {
+				var cid, title string
+				if cRows.Scan(&cid, &title) == nil && strings.TrimSpace(title) != "" {
+					contactNames[cid] = strings.TrimSpace(title)
+				}
+			}
+			cRows.Close()
 		}
 	}
 	for i := range messages {
 		q := messages[i].ReplyTo
 		if q == nil {
 			continue
+		}
+		if q.SenderName == "" || isNumericZaloID(q.SenderName) {
+			if name := contactNames[q.SenderName]; name != "" {
+				q.SenderName = name
+			} else if name := targetSenders[q.TargetID]; name != "" {
+				q.SenderName = name
+			}
 		}
 		if recalled[q.TargetID] {
 			q.Snippet = "[Message unsent]"

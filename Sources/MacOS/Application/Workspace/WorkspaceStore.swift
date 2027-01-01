@@ -499,7 +499,7 @@ final class WorkspaceStore {
                 }
                 zalo.selectConnectedAccountIfNeeded()
             } else if provider.session.recoveryState == .expired {
-                provider.session.signOut()
+                provider.session.promptReauthentication()
             }
         }
     }

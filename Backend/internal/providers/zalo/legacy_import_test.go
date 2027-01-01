@@ -177,3 +177,26 @@ func TestLegacyImportJobCompletes(t *testing.T) {
 		t.Fatalf("job %+v", result)
 	}
 }
+
+func TestStartLegacyImportRejectsSymlinkAndOutsideRoot(t *testing.T) {
+	s := openTestZaloState(t)
+	dir := t.TempDir()
+	realFile := filepath.Join(dir, "real.json")
+	if err := os.WriteFile(realFile, []byte(`[]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	linkFile := filepath.Join(dir, "link.json")
+	if err := os.Symlink(realFile, linkFile); err != nil {
+		t.Skip("symlinks not supported")
+	}
+	for _, bad := range []string{linkFile, "/etc/passwd"} {
+		payload, _ := json.Marshal(map[string]string{"path": bad, "confirmAccount": "42"})
+		req := httptest.NewRequest("POST", "/", bytes.NewReader(payload))
+		req = req.WithContext(context.WithValue(req.Context(), httpapi.AccountIDKey{}, "42"))
+		w := httptest.NewRecorder()
+		s.startLegacyImport(w, req)
+		if w.Code != 400 {
+			t.Fatalf("expected 400 for %q, got %d", bad, w.Code)
+		}
+	}
+}

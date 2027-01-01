@@ -33,7 +33,7 @@ func TestLegacyZaloPCEncryptedImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "g123.db")
-	dsn := strings.Replace(legacyPCCipherDSN(path, legacyPCDefaultKey), "mode=ro", "mode=rwc", 1)
+	dsn := strings.Replace(strings.Replace(legacyPCCipherDSN(path, legacyPCDefaultKey), "mode=ro", "mode=rwc", 1), "immutable=1", "immutable=0", 1)
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +54,7 @@ func TestLegacyZaloPCEncryptedImport(t *testing.T) {
 	}
 	db.Close()
 	indexPath := filepath.Join(root, "Database", "_production", "42", "Core", "Index.db")
-	index, err := sql.Open("sqlite3", strings.Replace(legacyPCCipherDSN(indexPath, legacyPCDefaultKey), "mode=ro", "mode=rwc", 1))
+	index, err := sql.Open("sqlite3", strings.Replace(strings.Replace(legacyPCCipherDSN(indexPath, legacyPCDefaultKey), "mode=ro", "mode=rwc", 1), "immutable=1", "immutable=0", 1))
 	if err != nil {
 		t.Fatal(err)
 	}

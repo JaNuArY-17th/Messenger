@@ -446,7 +446,7 @@ struct ZaloRemindersView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.title).font(.googleSans(size: 12.5, weight: .medium))
-                        Text(Date(timeIntervalSince1970: Double(item.startTime) / 1000), style: .date)
+                        Text(Date(timeIntervalSince1970: Double(item.startTime) / 1000).formatted(date: .abbreviated, time: .shortened))
                             .font(.googleSans(size: 11.5)).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -501,7 +501,7 @@ struct ZaloScheduledMessagesView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.body).font(.googleSans(size: 12.5, weight: .medium)).lineLimit(2)
-                        Text(Date(timeIntervalSince1970: Double(item.sendAt) / 1000), style: .date)
+                        Text(Date(timeIntervalSince1970: Double(item.sendAt) / 1000).formatted(date: .abbreviated, time: .shortened))
                             .font(.googleSans(size: 11.5)).foregroundStyle(.secondary)
                         Text(item.state).font(.googleSans(size: 11)).foregroundStyle(.secondary)
                     }
@@ -581,12 +581,14 @@ struct ZaloPhoneLookupAndRequestsView: View {
                         CachedAvatarView(urlString: req.avatar, title: name, size: 28)
                         Text(name).font(.googleSans(size: 12.5)).lineLimit(1)
                         Spacer()
-                        Button("Đồng ý") {
-                            performAction(req.id, action: "accept")
-                        }
-                        .buttonStyle(LiquidGlassCompactButtonStyle())
-                        Button("Từ chối") { performAction(req.id, action: "reject") }
+                        if let uid = req.userId, !uid.isEmpty {
+                            Button("Đồng ý") {
+                                performAction(uid, action: "accept")
+                            }
                             .buttonStyle(LiquidGlassCompactButtonStyle())
+                            Button("Từ chối") { performAction(uid, action: "reject") }
+                                .buttonStyle(LiquidGlassCompactButtonStyle())
+                        }
                     }
                 }
             }
@@ -598,10 +600,12 @@ struct ZaloPhoneLookupAndRequestsView: View {
                         CachedAvatarView(urlString: req.avatar, title: name, size: 28)
                         Text(name).font(.googleSans(size: 12.5)).lineLimit(1)
                         Spacer()
-                        Button("Thu hồi") {
-                            performAction(req.id, action: "undo")
+                        if let uid = req.userId, !uid.isEmpty {
+                            Button("Thu hồi") {
+                                performAction(uid, action: "undo")
+                            }
+                            .buttonStyle(LiquidGlassCompactButtonStyle())
                         }
-                        .buttonStyle(LiquidGlassCompactButtonStyle())
                     }
                 }
             }
@@ -654,6 +658,7 @@ struct ZaloGroupToolsView: View {
     @State private var linkResult: ZaloGroupLinkResult?
     @State private var noteTitle = ""
     @State private var statusText: String?
+    @State private var busy = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -668,19 +673,37 @@ struct ZaloGroupToolsView: View {
                         statusText = "Đã sao chép liên kết"
                     }
                     Button("Tắt") {
+                        guard !busy else { return }
+                        busy = true
+                        statusText = nil
                         Task {
-                            try? await api.disableGroupLink(groupID: groupID)
-                            linkResult = try? await api.groupLinkDetail(groupID: groupID)
+                            defer { busy = false }
+                            do {
+                                try await api.disableGroupLink(groupID: groupID)
+                                linkResult = try await api.groupLinkDetail(groupID: groupID)
+                            } catch {
+                                statusText = error.localizedDescription
+                            }
                         }
                     }
+                    .disabled(busy)
                 } else {
                     Text("Liên kết chưa bật").font(.googleSans(size: 12)).foregroundStyle(.secondary)
                     Spacer()
                     Button("Bật liên kết") {
+                        guard !busy else { return }
+                        busy = true
+                        statusText = nil
                         Task {
-                            linkResult = try? await api.enableGroupLink(groupID: groupID)
+                            defer { busy = false }
+                            do {
+                                linkResult = try await api.enableGroupLink(groupID: groupID)
+                            } catch {
+                                statusText = error.localizedDescription
+                            }
                         }
                     }
+                    .disabled(busy)
                 }
             }
 
@@ -690,14 +713,21 @@ struct ZaloGroupToolsView: View {
                     .textFieldStyle(LiquidGlassTextFieldStyle())
                 Button("Đăng") {
                     let trimmed = noteTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return }
+                    guard !trimmed.isEmpty, !busy else { return }
+                    busy = true
+                    statusText = nil
                     Task {
-                        try? await api.createGroupNote(groupID: groupID, title: trimmed, pin: false)
-                        noteTitle = ""
-                        statusText = "Đã đăng ghi chú"
+                        defer { busy = false }
+                        do {
+                            try await api.createGroupNote(groupID: groupID, title: trimmed, pin: false)
+                            noteTitle = ""
+                            statusText = "Đã đăng ghi chú"
+                        } catch {
+                            statusText = error.localizedDescription
+                        }
                     }
                 }
-                .disabled(noteTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(busy || noteTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             if let statusText {
                 Text(statusText).font(.googleSans(size: 11)).foregroundStyle(.secondary)
@@ -705,7 +735,11 @@ struct ZaloGroupToolsView: View {
         }
         .buttonStyle(LiquidGlassCompactButtonStyle())
         .task(id: groupID) {
-            linkResult = try? await api.groupLinkDetail(groupID: groupID)
+            do {
+                linkResult = try await api.groupLinkDetail(groupID: groupID)
+            } catch {
+                statusText = error.localizedDescription
+            }
         }
     }
 }
@@ -784,7 +818,7 @@ struct ZaloBatchForwardView: View {
                     }
                 }
             }
-            result = "Đã chuyển tiếp \\(succeeded)/\\(ids.count * destinations.count) lượt. Kiểm tra hội thoại nhận trước khi thử lại."
+            result = "Đã chuyển tiếp \(succeeded)/\(ids.count * destinations.count) lượt. Kiểm tra hội thoại nhận trước khi thử lại."
             sending = false
         }
     }

@@ -130,17 +130,21 @@ rm -rf "$ICONSET_DIR"
 TMPDIR=/tmp "$ROOT_DIR/scripts/verify/smoke_backend_bundle.sh" "$APP_BUNDLE"
 
 SIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
-echo "==> Code signing $APP_BUNDLE (identity: $SIGN_IDENTITY, hardened runtime)..."
+SIGN_OPTS=(--force)
+if [[ "$SIGN_IDENTITY" != "-" ]]; then
+    SIGN_OPTS+=(--options runtime)
+fi
+echo "==> Code signing $APP_BUNDLE (identity: $SIGN_IDENTITY)..."
 if [[ -f "$APP_BUNDLE/Contents/Helpers/MessengerBackend" ]]; then
-    codesign --force --options runtime --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/Helpers/MessengerBackend"
+    codesign "${SIGN_OPTS[@]}" --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/Helpers/MessengerBackend"
 fi
 if [[ -d "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework" ]]; then
     find "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework" -type f \( -perm +111 -o -name "*.dylib" \) | while read -r bin; do
-        codesign --force --options runtime --sign "$SIGN_IDENTITY" "$bin"
+        codesign "${SIGN_OPTS[@]}" --sign "$SIGN_IDENTITY" "$bin"
     done
-    codesign --force --options runtime --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework"
+    codesign "${SIGN_OPTS[@]}" --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework"
 fi
-codesign --force --options runtime --sign "$SIGN_IDENTITY" --entitlements "$ROOT_DIR/scripts/macos/call-media.entitlements" "$APP_BUNDLE"
+codesign "${SIGN_OPTS[@]}" --sign "$SIGN_IDENTITY" --entitlements "$ROOT_DIR/scripts/macos/call-media.entitlements" "$APP_BUNDLE"
 
 echo "==> Verifying bundle..."
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"

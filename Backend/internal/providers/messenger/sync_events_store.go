@@ -62,7 +62,7 @@ func persistLocalReadState(ctx context.Context, db *sql.DB, notifier *eventstore
 			err    error
 		)
 		if schema.TxColumnExists(ctx, tx, "threads", "updated_at") {
-			result, err = tx.ExecContext(ctx, `UPDATE threads SET unread=0, last_read_at=MAX(last_read_at, ?, CASE WHEN ? >= 1000000000000 AND ?/1000 >= updated_at/1000 THEN updated_at ELSE 0 END) WHERE id=?`, watermark, watermark, watermark, threadID)
+			result, err = tx.ExecContext(ctx, `UPDATE threads SET unread=CASE WHEN updated_at<=? OR (? >= 1000000000000 AND ?/1000 >= updated_at/1000) THEN 0 ELSE unread END, last_read_at=MAX(last_read_at, ?, CASE WHEN ? >= 1000000000000 AND ?/1000 >= updated_at/1000 THEN updated_at ELSE 0 END) WHERE id=?`, watermark, watermark, watermark, watermark, watermark, watermark, threadID)
 		} else {
 			result, err = tx.ExecContext(ctx, `UPDATE threads SET unread=0, last_read_at=MAX(last_read_at, ?) WHERE id=?`, watermark, threadID)
 		}

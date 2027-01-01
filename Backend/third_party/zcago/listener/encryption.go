@@ -136,6 +136,8 @@ func decryptAESGCM(encryptedData []byte, cipherKey string) ([]byte, error) {
 	return plaintext, nil
 }
 
+const maxDecompressedWSBytes = 16 << 20
+
 func decompressGzip(compressed []byte) ([]byte, error) {
 	reader, err := gzip.NewReader(bytes.NewReader(compressed))
 	if err != nil {
@@ -145,9 +147,11 @@ func decompressGzip(compressed []byte) ([]byte, error) {
 
 	var output bytes.Buffer
 
-	// #nosec G110 — enhance later if needed
-	if _, err := io.Copy(&output, reader); err != nil {
+	if _, err := io.Copy(&output, io.LimitReader(reader, maxDecompressedWSBytes+1)); err != nil {
 		return nil, errs.WrapZCA("failed to decompress gzip data", "listener.decompressGzip", err)
+	}
+	if int64(output.Len()) > maxDecompressedWSBytes {
+		return nil, errs.NewZCA("decompressed payload exceeds size limit", "listener.decompressGzip")
 	}
 
 	return output.Bytes(), nil

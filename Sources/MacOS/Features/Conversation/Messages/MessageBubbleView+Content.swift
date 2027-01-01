@@ -56,7 +56,7 @@ extension MessageBubbleView {
         case "[Sticker]": l10n.chat.mediaSticker
         case "[Video]": l10n.chat.mediaVideo
         case "[GIF]": "GIF"
-        case "[Audio]": l10n.chat.mediaAudio
+        case "[Audio]", "[Voice]": l10n.chat.mediaAudio
         case "[File]": l10n.chat.mediaFile
         case "[Message unsent]": l10n.chat.mediaUnsent
         case "": l10n.chat.quoteUnavailable

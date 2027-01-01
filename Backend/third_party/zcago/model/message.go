@@ -1,8 +1,10 @@
 package model
 
 import (
+	"bytes"
 	"encoding/json"
 	"strconv"
+	"strings"
 
 	"github.com/amrakk/zcago/config"
 	"github.com/amrakk/zcago/errs"
@@ -138,8 +140,52 @@ func (m *TMessage) UnmarshalJSON(data []byte) error {
 	for _, key := range []string{"status", "ttl", "cmd", "st", "at"} {
 		var v string
 		if json.Unmarshal(fields[key], &v) == nil {
-			if _, err := strconv.ParseInt(v, 10, 64); err == nil {
+			v = strings.TrimSpace(v)
+			if v == "" {
+				delete(fields, key)
+			} else if _, err := strconv.ParseInt(v, 10, 64); err == nil {
 				fields[key] = json.RawMessage(v)
+			} else {
+				delete(fields, key)
+			}
+		}
+	}
+	for _, key := range []string{"propertyExt", "paramsExt"} {
+		raw := bytes.TrimSpace(fields[key])
+		if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+			delete(fields, key)
+			continue
+		}
+		if raw[0] == '"' {
+			var s string
+			if json.Unmarshal(raw, &s) == nil {
+				trimmed := strings.TrimSpace(s)
+				if strings.HasPrefix(trimmed, "{") && json.Valid([]byte(trimmed)) {
+					fields[key] = json.RawMessage(trimmed)
+				} else {
+					delete(fields, key)
+				}
+			} else {
+				delete(fields, key)
+			}
+		}
+	}
+	if raw := bytes.TrimSpace(fields["quote"]); len(raw) > 0 {
+		if bytes.Equal(raw, []byte("null")) || bytes.Equal(raw, []byte("{}")) {
+			delete(fields, "quote")
+		} else if raw[0] == '"' {
+			var s string
+			if json.Unmarshal(raw, &s) == nil {
+				trimmed := strings.TrimSpace(s)
+				if trimmed == "" || trimmed == "null" || trimmed == "{}" {
+					delete(fields, "quote")
+				} else if strings.HasPrefix(trimmed, "{") && json.Valid([]byte(trimmed)) {
+					fields["quote"] = json.RawMessage(trimmed)
+				} else {
+					delete(fields, "quote")
+				}
+			} else {
+				delete(fields, "quote")
 			}
 		}
 	}
@@ -148,12 +194,32 @@ func (m *TMessage) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	type plain TMessage
-	return json.Unmarshal(normalized, (*plain)(m))
+	if err := json.Unmarshal(normalized, (*plain)(m)); err != nil {
+		return err
+	}
+	if m.Quote != nil && !m.Quote.HasData() {
+		m.Quote = nil
+	}
+	return nil
 }
 
 type TGroupMessage struct {
 	TMessage
 	Mentions []*TMention `json:"mentions,omitempty"`
+}
+
+func (m *TGroupMessage) UnmarshalJSON(data []byte) error {
+	if err := m.TMessage.UnmarshalJSON(data); err != nil {
+		return err
+	}
+	var extra struct {
+		Mentions []*TMention `json:"mentions,omitempty"`
+	}
+	if err := json.Unmarshal(data, &extra); err != nil {
+		return err
+	}
+	m.Mentions = extra.Mentions
+	return nil
 }
 
 type PropertyExt struct {
@@ -182,28 +248,95 @@ type TQuote struct {
 	TTL         uint   `json:"ttl"`
 }
 
-func (tq *TQuote) UnmarshalJSON(data []byte) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
+func (tq *TQuote) HasData() bool {
+	if tq == nil {
+		return false
 	}
-	if v := fields["ownerId"]; len(v) > 0 && v[0] != '"' && string(v) != "null" {
-		fields["ownerId"], _ = json.Marshal(string(v))
+	return strings.TrimSpace(tq.OwnerID) != "" ||
+		strings.TrimSpace(tq.FromD) != "" ||
+		strings.TrimSpace(tq.Msg) != "" ||
+		strings.TrimSpace(tq.Attach) != "" ||
+		tq.GlobalMsgID > 0 ||
+		tq.CliMsgID > 0
+}
+
+func quoteJSONString(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
 	}
-	for _, key := range []string{"cliMsgId", "globalMsgId", "cliMsgType", "ts", "ttl"} {
-		var v string
-		if json.Unmarshal(fields[key], &v) == nil {
-			if _, err := strconv.ParseUint(v, 10, 64); err == nil {
-				fields[key] = json.RawMessage(v)
-			}
+	if trimmed[0] == '"' {
+		var s string
+		if json.Unmarshal(trimmed, &s) == nil {
+			return s
 		}
 	}
-	normalized, err := json.Marshal(fields)
-	if err != nil {
-		return err
+	return string(trimmed)
+}
+
+func quoteJSONInt64(raw json.RawMessage) int64 {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0
 	}
-	type plain TQuote
-	return json.Unmarshal(normalized, (*plain)(tq))
+	s := string(trimmed)
+	if trimmed[0] == '"' {
+		var unquoted string
+		if json.Unmarshal(trimmed, &unquoted) != nil {
+			return 0
+		}
+		s = strings.TrimSpace(unquoted)
+	}
+	if s == "" {
+		return 0
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return n
+	}
+	if f, err := strconv.ParseFloat(s, 64); err == nil {
+		return int64(f)
+	}
+	return 0
+}
+
+func quoteJSONUint(raw json.RawMessage) uint {
+	if n := quoteJSONInt64(raw); n > 0 {
+		return uint(n)
+	}
+	return 0
+}
+
+func (tq *TQuote) UnmarshalJSON(data []byte) error {
+	*tq = TQuote{}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if json.Unmarshal(trimmed, &s) != nil {
+			return nil
+		}
+		s = strings.TrimSpace(s)
+		if s == "" || s == "null" || !strings.HasPrefix(s, "{") {
+			return nil
+		}
+		trimmed = []byte(s)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &fields); err != nil || fields == nil {
+		return nil
+	}
+	tq.OwnerID = quoteJSONString(fields["ownerId"])
+	tq.CliMsgID = quoteJSONInt64(fields["cliMsgId"])
+	tq.GlobalMsgID = quoteJSONInt64(fields["globalMsgId"])
+	tq.CliMsgType = int(quoteJSONInt64(fields["cliMsgType"]))
+	tq.Timestamp = quoteJSONInt64(fields["ts"])
+	tq.Msg = quoteJSONString(fields["msg"])
+	tq.Attach = quoteJSONString(fields["attach"])
+	tq.FromD = quoteJSONString(fields["fromD"])
+	tq.TTL = quoteJSONUint(fields["ttl"])
+	return nil
 }
 
 type TAttachmentContent struct {
@@ -278,10 +411,12 @@ func (c *Content) UnmarshalJSON(data []byte) error {
 	if len(data) > 0 && data[0] == '{' {
 		// Keep the complete object. Photo payloads can contain a title and
 		// additional URL fields that TAttachmentContent does not represent.
+		// Preserve raw JSON as well so 64-bit integer IDs remain exact.
 		var other TOtherContent
 		if err := json.Unmarshal(data, &other); err != nil {
 			return err
 		}
+		c.Raw = append(json.RawMessage(nil), data...)
 		c.Other = other
 		var attach TAttachmentContent
 		if err := json.Unmarshal(data, &attach); err == nil && attach.Title != "" {

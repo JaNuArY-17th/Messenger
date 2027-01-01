@@ -55,12 +55,14 @@ func (s *state) send(w http.ResponseWriter, r *http.Request) {
 			}
 			content := d.Content
 			if content.String == nil && content.Attachment == nil {
-				fallback := "[Attachment]"
+				fallback := quoteFallbackSnippet(msgType)
 				content.String = &fallback
 			}
 			quote = &api.SendMessageQuote{MsgID: d.MsgID, CliMsgID: d.CliMsgID, MsgType: msgType, UIDFrom: d.UIDFrom, Content: content, PropertyExt: d.PropertyExt, TS: d.TS, TTL: d.TTL}
 			quoteName = d.DName
-			if quoteName == "" {
+			if d.UIDFrom == account {
+				quoteName = "You"
+			} else if quoteName == "" {
 				quoteName = d.UIDFrom
 			}
 		} else {
@@ -91,7 +93,9 @@ func (s *state) send(w http.ResponseWriter, r *http.Request) {
 				TS:      strconv.FormatInt(ts, 10),
 			}
 			quoteName = name
-			if quoteName == "" {
+			if sender == account {
+				quoteName = "You"
+			} else if quoteName == "" {
 				quoteName = sender
 			}
 		}
@@ -156,8 +160,10 @@ func (s *state) send(w http.ResponseWriter, r *http.Request) {
 			} else if quote.Content.Attachment != nil {
 				quoteSnippet = quote.Content.Attachment.Title
 				if quoteSnippet == "" {
-					quoteSnippet = "[Attachment]"
+					quoteSnippet = quoteFallbackSnippet(quote.MsgType)
 				}
+			} else {
+				quoteSnippet = quoteFallbackSnippet(quote.MsgType)
 			}
 			d.Quote = &model.TQuote{OwnerID: quote.UIDFrom, GlobalMsgID: n, FromD: quoteName, Msg: quoteSnippet}
 		}
@@ -174,4 +180,23 @@ func (s *state) send(w http.ResponseWriter, r *http.Request) {
 	}
 	s.revision.Add(1)
 	httpapi.WriteJSON(w, map[string]string{"state": state, "messageID": msgID})
+}
+
+func quoteFallbackSnippet(msgType string) string {
+	switch {
+	case strings.HasPrefix(msgType, "chat.photo"):
+		return "[Photo]"
+	case strings.HasPrefix(msgType, "chat.video"):
+		return "[Video]"
+	case strings.HasPrefix(msgType, "chat.sticker"):
+		return "[Sticker]"
+	case strings.HasPrefix(msgType, "chat.voice"):
+		return "[Voice]"
+	case strings.HasPrefix(msgType, "chat.gif"):
+		return "[GIF]"
+	case msgType == "share.file", msgType == "share.fil:", msgType == "chat.file", msgType == "chat.share.file":
+		return "[File]"
+	default:
+		return "[Attachment]"
+	}
 }

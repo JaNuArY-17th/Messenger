@@ -154,9 +154,6 @@ func fetchMetaMedia(ctx context.Context, state *messengerRuntime, rawURL, mimeHi
 	addMediaCDNHeaders(headers, mimeHint)
 	for redirectCount := 0; redirectCount <= 5; redirectCount++ {
 		response, body, requestErr := client.GetHTTP().MakeRequestOnceNoRedirect(ctx, parsedURL.String(), http.MethodGet, headers, nil, types.NONE)
-		if response != nil {
-			client.GetCookies().UpdateFromResponse(response)
-		}
 		if requestErr != nil || response == nil {
 			return nil, "", err
 		}

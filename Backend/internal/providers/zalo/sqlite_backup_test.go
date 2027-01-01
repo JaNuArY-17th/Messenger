@@ -66,4 +66,10 @@ func TestSQLiteBackupScopesAccountAndMerges(t *testing.T) {
 	if err = s.db.QueryRow("SELECT count(*) FROM zalo_messages WHERE account='42'").Scan(&n); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
+	if dsn := archiveDSN(path, "ro"); !strings.Contains(dsn, "immutable=1") {
+		t.Fatalf("expected immutable=1 in read-only DSN, got %q", dsn)
+	}
+	if dsn := legacyPCCipherDSN(path, "k"); !strings.Contains(dsn, "immutable=1") {
+		t.Fatalf("expected immutable=1 in legacy PC read-only DSN, got %q", dsn)
+	}
 }

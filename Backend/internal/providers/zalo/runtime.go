@@ -87,6 +87,10 @@ type state struct {
 	account          string
 	expectedAccount  string
 	excludedAccounts map[string]bool
+	friendPhoneMu    sync.Mutex
+	friendPhoneAcct  string
+	friendPhones     map[string]string
+	friendPhoneReady bool
 	name             string
 	avatar           string
 	revision         atomic.Int64
@@ -194,6 +198,7 @@ func (Runtime) Run(cfg provider.Config) {
 func (s *state) activeAccount() string { s.mu.RLock(); defer s.mu.RUnlock(); return s.account }
 func (s *state) disconnect() {
 	s.mu.Lock()
+	account := s.account
 	cancel, qrCancel := s.cancel, s.qrCancel
 	phone := s.phone
 	s.phone = nil
@@ -208,12 +213,6 @@ func (s *state) disconnect() {
 	s.syncStatus = ""
 	s.mobileTempKey = ""
 	s.hydrated.Clear()
-	s.aliasMu.Lock()
-	s.aliasAccount = ""
-	s.aliasCache = nil
-	s.aliasComplete = false
-	s.aliasAt = time.Time{}
-	s.aliasMu.Unlock()
 	s.typing = nil
 	s.client = nil
 	s.account = ""
@@ -224,11 +223,25 @@ func (s *state) disconnect() {
 	s.qrState = "idle"
 	s.authFailure = ""
 	s.mu.Unlock()
+	s.aliasMu.Lock()
+	s.aliasAccount = ""
+	s.aliasCache = nil
+	s.aliasComplete = false
+	s.aliasAt = time.Time{}
+	s.aliasMu.Unlock()
+	s.friendPhoneMu.Lock()
+	s.friendPhoneAcct = ""
+	s.friendPhones = nil
+	s.friendPhoneReady = false
+	s.friendPhoneMu.Unlock()
 	s.voipMu.Lock()
 	s.voipAccount = ""
 	s.voipQueue = nil
 	s.voipWake = nil
 	s.voipMu.Unlock()
+	if account != "" {
+		s.clearAccountSyncV2(account)
+	}
 	if phone != nil {
 		phone.cancel()
 	}

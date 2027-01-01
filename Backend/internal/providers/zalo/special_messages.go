@@ -329,33 +329,49 @@ func quotedAttachmentLabel(attach string) string {
 
 func recallTargets(rawBody string, other map[string]any) []string {
 	var targets []string
+	seen := make(map[string]struct{}, 4)
 	add := func(v any) {
+		var s string
 		switch t := v.(type) {
+		case json.Number:
+			n := strings.TrimSpace(t.String())
+			if n != "" && n != "0" {
+				s = n
+			}
 		case float64:
 			if int64(t) > 0 {
-				targets = append(targets, strconv.FormatInt(int64(t), 10))
+				s = strconv.FormatInt(int64(t), 10)
 			}
 		case int64:
 			if t > 0 {
-				targets = append(targets, strconv.FormatInt(t, 10))
+				s = strconv.FormatInt(t, 10)
 			}
 		case string:
-			s := strings.TrimSpace(t)
-			if s != "" && s != "0" {
+			trimmed := strings.TrimSpace(t)
+			if trimmed != "" && trimmed != "0" {
+				s = trimmed
+			}
+		}
+		if s != "" {
+			if _, ok := seen[s]; !ok {
+				seen[s] = struct{}{}
 				targets = append(targets, s)
 			}
+		}
+	}
+	trimmed := strings.TrimSpace(rawBody)
+	if strings.HasPrefix(trimmed, "{") {
+		var m map[string]any
+		dec := json.NewDecoder(strings.NewReader(trimmed))
+		dec.UseNumber()
+		if dec.Decode(&m) == nil && m != nil {
+			add(m["globalMsgId"])
+			add(m["cliMsgId"])
 		}
 	}
 	if len(other) > 0 {
 		add(other["globalMsgId"])
 		add(other["cliMsgId"])
-	}
-	trimmed := strings.TrimSpace(rawBody)
-	if strings.HasPrefix(trimmed, "{") {
-		if m := richObject(trimmed); m != nil {
-			add(m["globalMsgId"])
-			add(m["cliMsgId"])
-		}
 	}
 	return targets
 }

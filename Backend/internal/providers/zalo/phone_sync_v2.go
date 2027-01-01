@@ -83,6 +83,8 @@ type syncV2RequestState struct {
 }
 
 type syncV2RequestEntry struct {
+	mu           sync.Mutex
+	account      string
 	dir          string
 	ussidx       int
 	partitions   map[string]syncV2PlannedPartition
@@ -91,19 +93,28 @@ type syncV2RequestEntry struct {
 	created      time.Time
 	batches      int
 	imported     int
+	active       int
 	lastActivity time.Time
+	completedAt  time.Time
 	lastSeen     bool
 }
+
+const (
+	syncV2EntryTTL       = 30 * time.Minute
+	syncV2CompletedGrace = 2 * time.Minute
+)
 
 type syncV2Registry struct {
 	mu          sync.Mutex
 	requests    map[string]*syncV2RequestEntry
-	ownGlobalID string
-	tempKey     string
+	ownGlobalID map[string]string
 }
 
 func newSyncV2Registry() *syncV2Registry {
-	return &syncV2Registry{requests: make(map[string]*syncV2RequestEntry)}
+	return &syncV2Registry{
+		requests:    make(map[string]*syncV2RequestEntry),
+		ownGlobalID: make(map[string]string),
+	}
 }
 
 var defaultSyncV2 = newSyncV2Registry()
@@ -212,6 +223,30 @@ type syncV2StoredRow struct {
 	RawContent string
 	TS         int64
 	Outgoing   bool
+	Reply      *reply
+}
+
+func extractSyncV2Quote(rawContent, account string) *reply {
+	trimmed := strings.TrimSpace(rawContent)
+	if !strings.HasPrefix(trimmed, "{") {
+		return nil
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal([]byte(trimmed), &obj) != nil || len(obj) == 0 {
+		return nil
+	}
+	rawQuote := obj["quote"]
+	if len(rawQuote) == 0 || string(rawQuote) == "null" {
+		rawQuote = obj["quoteMsg"]
+	}
+	if len(rawQuote) == 0 || string(rawQuote) == "null" {
+		return nil
+	}
+	var q model.TQuote
+	if json.Unmarshal(rawQuote, &q) != nil {
+		return nil
+	}
+	return replyFromQuote(&q, account)
 }
 
 func (r *syncV2Registry) toStoredRows(threadID string, isGroup bool, partnerGlobalID string, msgs []syncV2ProtoMsg, senders map[string]string, uin, myName string) []syncV2StoredRow {
@@ -219,8 +254,11 @@ func (r *syncV2Registry) toStoredRows(threadID string, isGroup bool, partnerGlob
 		for _, m := range msgs {
 			if m.SenderID != "" && m.SenderID != partnerGlobalID {
 				r.mu.Lock()
-				if r.ownGlobalID == "" {
-					r.ownGlobalID = m.SenderID
+				if r.ownGlobalID == nil {
+					r.ownGlobalID = make(map[string]string)
+				}
+				if r.ownGlobalID[uin] == "" {
+					r.ownGlobalID[uin] = m.SenderID
 				}
 				r.mu.Unlock()
 				break
@@ -228,7 +266,7 @@ func (r *syncV2Registry) toStoredRows(threadID string, isGroup bool, partnerGlob
 		}
 	}
 	r.mu.Lock()
-	own := r.ownGlobalID
+	own := r.ownGlobalID[uin]
 	r.mu.Unlock()
 
 	key := threadKey(plainSyncV2GroupID(threadID), isGroup)
@@ -273,31 +311,83 @@ func (r *syncV2Registry) toStoredRows(threadID string, isGroup bool, partnerGlob
 			RawContent: m.Content,
 			TS:         int64(m.Timestamp),
 			Outgoing:   outgoing,
+			Reply:      extractSyncV2Quote(m.Content, uin),
 		})
 	}
 	return out
 }
 
-func (r *syncV2Registry) register(syncID, dir string, ussidx int, chunk []syncV2PlannedPartition, senders map[string]string) {
+func (r *syncV2Registry) register(account, syncID, dir string, ussidx int, chunk []syncV2PlannedPartition, senders map[string]string) {
 	parts := make(map[string]syncV2PlannedPartition, len(chunk))
 	for _, p := range chunk {
 		parts[p.Partition] = p
 	}
+	now := time.Now()
+	var staleDirs []string
 	r.mu.Lock()
+	staleDirs = r.reapExpiredLocked(now)
 	r.requests[syncID] = &syncV2RequestEntry{
-		dir:        dir,
-		ussidx:     ussidx,
-		partitions: parts,
-		senders:    senders,
-		created:    time.Now(),
+		account:      account,
+		dir:          dir,
+		ussidx:       ussidx,
+		partitions:   parts,
+		senders:      senders,
+		created:      now,
+		lastActivity: now,
 	}
 	r.mu.Unlock()
+	for _, d := range staleDirs {
+		_ = os.RemoveAll(d)
+	}
+}
+
+func (r *syncV2Registry) reapExpiredLocked(now time.Time) []string {
+	var dirs []string
+	for id, e := range r.requests {
+		if e.active > 0 {
+			continue
+		}
+		expired := !e.completedAt.IsZero() && now.Sub(e.completedAt) > syncV2CompletedGrace
+		if !expired {
+			ref := e.lastActivity
+			if ref.IsZero() {
+				ref = e.created
+			}
+			expired = now.Sub(ref) > syncV2EntryTTL
+		}
+		if expired {
+			if e.dir != "" {
+				dirs = append(dirs, e.dir)
+			}
+			delete(r.requests, id)
+		}
+	}
+	return dirs
+}
+
+func (r *syncV2Registry) finishAccount(account string) {
+	var dirs []string
+	r.mu.Lock()
+	for id, e := range r.requests {
+		if e.account == account {
+			if e.dir != "" {
+				dirs = append(dirs, e.dir)
+			}
+			delete(r.requests, id)
+		}
+	}
+	delete(r.ownGlobalID, account)
+	r.mu.Unlock()
+	for _, d := range dirs {
+		_ = os.RemoveAll(d)
+	}
 }
 
 func (r *syncV2Registry) finishAll() {
 	r.mu.Lock()
 	entries := r.requests
 	r.requests = make(map[string]*syncV2RequestEntry)
+	r.ownGlobalID = make(map[string]string)
 	r.mu.Unlock()
 	for _, e := range entries {
 		if e.dir != "" {
@@ -306,11 +396,14 @@ func (r *syncV2Registry) finishAll() {
 	}
 }
 
-func (r *syncV2Registry) states() []syncV2RequestState {
+func (r *syncV2Registry) states(account string) []syncV2RequestState {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	staleDirs := r.reapExpiredLocked(time.Now())
 	out := make([]syncV2RequestState, 0, len(r.requests))
 	for id, e := range r.requests {
+		if e.account != account {
+			continue
+		}
 		out = append(out, syncV2RequestState{
 			SyncID:       shortSyncID(id),
 			UssIdx:       e.ussidx,
@@ -321,7 +414,18 @@ func (r *syncV2Registry) states() []syncV2RequestState {
 			LastActivity: e.lastActivity,
 		})
 	}
+	r.mu.Unlock()
+	for _, d := range staleDirs {
+		_ = os.RemoveAll(d)
+	}
 	return out
+}
+
+func (s *state) clearAccountSyncV2(account string) {
+	if account == "" {
+		return
+	}
+	defaultSyncV2.finishAccount(account)
 }
 
 func shortSyncID(id string) string {
@@ -392,7 +496,6 @@ func (s *state) buildSyncV2Plan(ctx context.Context, account string) (syncV2Plan
 	if err != nil {
 		return syncV2Plan{}, err
 	}
-	defer rows.Close()
 	var threads []syncV2ThreadRef
 	var groupIDs []string
 	for rows.Next() {
@@ -405,6 +508,11 @@ func (s *state) buildSyncV2Plan(ctx context.Context, account string) (syncV2Plan
 				groupIDs = append(groupIDs, plainSyncV2GroupID(clean))
 			}
 		}
+	}
+	rowsErr := rows.Err()
+	_ = rows.Close()
+	if rowsErr != nil {
+		return syncV2Plan{}, rowsErr
 	}
 	friends, _ := s.extractFriendGlobalIDs(ctx)
 	groups := s.extractGroupGlobalIDs(ctx, groupIDs)
@@ -466,6 +574,23 @@ func (s *state) syncV2StartHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	baseDir := filepath.Join(syncV2Root, account)
 	var requestIDs []string
+	var createdIDs []string
+	cleanupCreated := func() {
+		var dirs []string
+		defaultSyncV2.mu.Lock()
+		for _, id := range createdIDs {
+			if e, ok := defaultSyncV2.requests[id]; ok {
+				if e.dir != "" {
+					dirs = append(dirs, e.dir)
+				}
+				delete(defaultSyncV2.requests, id)
+			}
+		}
+		defaultSyncV2.mu.Unlock()
+		for _, d := range dirs {
+			_ = os.RemoveAll(d)
+		}
+	}
 	ussidx := 0
 	for i := 0; i < len(plan.Partitions); i += syncV2PartitionsPerRequest {
 		end := min(i+syncV2PartitionsPerRequest, len(plan.Partitions))
@@ -473,22 +598,28 @@ func (s *state) syncV2StartHandler(w http.ResponseWriter, r *http.Request) {
 		syncID := randomHex(16)
 		dir := filepath.Join(baseDir, syncID)
 		if err := os.MkdirAll(dir, 0700); err != nil {
+			cleanupCreated()
 			http.Error(w, "Could not create sync directory", 500)
+			return
+		}
+		if _, err := ensureSyncV2Scripts(dir); err != nil {
+			_ = os.RemoveAll(dir)
+			cleanupCreated()
+			http.Error(w, "Could not prepare sync helper scripts", 500)
 			return
 		}
 		keys, err := syncV2GenerateKeys(r.Context(), dir)
 		if err != nil {
 			_ = os.RemoveAll(dir)
+			cleanupCreated()
 			http.Error(w, "Could not generate zproto keys: "+err.Error(), 502)
 			return
 		}
-		defaultSyncV2.register(syncID, dir, ussidx, chunk, plan.Senders)
+		defaultSyncV2.register(account, syncID, dir, ussidx, chunk, plan.Senders)
+		createdIDs = append(createdIDs, syncID)
 		payload := buildSyncV2RequestPayload(syncID, keys.IKPub, keys.EKPub, tempKey, pcName, chunk, ussidx)
 		if err := sendSyncV2WS(r.Context(), ln, syncID, payload); err != nil {
-			defaultSyncV2.mu.Lock()
-			delete(defaultSyncV2.requests, syncID)
-			defaultSyncV2.mu.Unlock()
-			_ = os.RemoveAll(dir)
+			cleanupCreated()
 			http.Error(w, "Could not send cmd 590 request: "+err.Error(), 502)
 			return
 		}
@@ -505,13 +636,15 @@ func (s *state) syncV2StartHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *state) syncV2StatusHandler(w http.ResponseWriter, r *http.Request) {
+	account := httpapi.AccountID(r.Context())
 	httpapi.WriteJSON(w, map[string]any{
-		"requests": defaultSyncV2.states(),
+		"requests": defaultSyncV2.states(account),
 	})
 }
 
 func (s *state) syncV2CancelHandler(w http.ResponseWriter, r *http.Request) {
-	defaultSyncV2.finishAll()
+	account := httpapi.AccountID(r.Context())
+	defaultSyncV2.finishAccount(account)
 	httpapi.WriteJSON(w, map[string]string{"state": "canceled"})
 }
 
@@ -524,20 +657,63 @@ func (s *state) storeSyncV2Rows(ctx context.Context, account string, rows []sync
 		return 0, err
 	}
 	defer tx.Rollback()
+	var fts int
+	hasFTS := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE name='zalo_messages_fts'").Scan(&fts) == nil && fts > 0
+	type threadAgg struct {
+		isGroup bool
+		title   string
+		snippet string
+		updated int64
+	}
+	threadsAgg := make(map[string]*threadAgg)
 	imported := 0
 	for _, row := range rows {
-		if _, _, ok := parseThread(row.ThreadKey); !ok || row.MsgID == "" {
+		rawID, threadType, ok := parseThread(row.ThreadKey)
+		if !ok || row.MsgID == "" {
 			continue
 		}
+		isGroup := threadType == model.ThreadTypeGroup
 		res, execErr := tx.ExecContext(ctx, "INSERT OR IGNORE INTO zalo_messages(account,thread,id,sender,name,body,ts,outgoing,recalled) VALUES(?,?,?,?,?,?,?,?,0)",
 			account, row.ThreadKey, row.MsgID, row.SenderID, row.SenderName, row.Body, row.TS, row.Outgoing)
-		if execErr == nil {
-			if n, _ := res.RowsAffected(); n > 0 {
-				if _, e := repairRichMessage(tx, account, row.ThreadKey, row.MsgID, row.RawContent); e != nil {
+		if execErr != nil {
+			return 0, execErr
+		}
+		if row.Reply != nil {
+			if rawRep, err := json.Marshal(row.Reply); err == nil {
+				_, _ = tx.ExecContext(ctx, "INSERT OR IGNORE INTO zalo_message_replies VALUES(?,?,?,?)", account, row.ThreadKey, row.MsgID, string(rawRep))
+			}
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			repaired, e := repairRichMessage(tx, account, row.ThreadKey, row.MsgID, row.RawContent)
+			if e != nil {
+				return 0, e
+			}
+			if !repaired && hasFTS && strings.TrimSpace(row.Body) != "" {
+				if _, e := tx.ExecContext(ctx, "INSERT INTO zalo_messages_fts(account,thread,id,body) VALUES(?,?,?,?)", account, row.ThreadKey, row.MsgID, row.Body); e != nil {
 					return 0, e
 				}
-				imported++
 			}
+			imported++
+			if row.TS > 0 {
+				agg := threadsAgg[row.ThreadKey]
+				if agg == nil {
+					agg = &threadAgg{isGroup: isGroup, title: rawID}
+					threadsAgg[row.ThreadKey] = agg
+				}
+				if row.TS >= agg.updated {
+					agg.updated = row.TS
+					agg.snippet = row.Body
+				}
+			}
+		}
+	}
+	for key, agg := range threadsAgg {
+		if _, e := tx.ExecContext(ctx, `INSERT INTO zalo_threads(account,id,title,avatar,snippet,updated,unread,is_group) VALUES(?,?,?,'',?,?,0,?)
+ ON CONFLICT(account,id) DO UPDATE SET
+  title=CASE WHEN zalo_threads.title='' OR zalo_threads.title=substr(zalo_threads.id,3) THEN excluded.title ELSE zalo_threads.title END,
+  snippet=CASE WHEN excluded.updated>=zalo_threads.updated THEN excluded.snippet ELSE zalo_threads.snippet END,
+  updated=max(zalo_threads.updated,excluded.updated)`, account, key, agg.title, agg.snippet, agg.updated, agg.isGroup); e != nil {
+			return 0, e
 		}
 	}
 	if err := tx.Commit(); err != nil {

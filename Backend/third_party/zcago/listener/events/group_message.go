@@ -26,6 +26,19 @@ func (m *groupMessageOrUndo) UnmarshalJSON(data []byte) error {
 		m.Message = &tm
 		return nil
 	}
+	// Fallback: strip optional auxiliary metadata if a schema change caused decode failure.
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) == nil && fields != nil {
+		delete(fields, "propertyExt")
+		delete(fields, "paramsExt")
+		if stripped, err := json.Marshal(fields); err == nil {
+			var fallback model.TGroupMessage
+			if json.Unmarshal(stripped, &fallback) == nil && fallback.MsgID != "" {
+				m.Message = &fallback
+				return nil
+			}
+		}
+	}
 
 	return nil
 }

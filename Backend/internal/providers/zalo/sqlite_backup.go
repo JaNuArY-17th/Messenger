@@ -88,7 +88,12 @@ func copyBackupRows(ctx *http.Request, source backupReader, dest *sql.Tx, accoun
 }
 
 func archiveDSN(path, mode string) string {
-	return (&url.URL{Scheme: "file", Path: path, RawQuery: "mode=" + mode}).String()
+	q := url.Values{}
+	q.Set("mode", mode)
+	if mode == "ro" {
+		q.Set("immutable", "1")
+	}
+	return (&url.URL{Scheme: "file", Path: path, RawQuery: q.Encode()}).String()
 }
 
 func (s *state) sqliteBackup(w http.ResponseWriter, r *http.Request) {

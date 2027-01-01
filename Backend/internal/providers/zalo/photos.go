@@ -50,6 +50,10 @@ var photoCDNClient = &http.Client{
 
 // The caller owns the staged file. Close the response before starting an upload.
 func downloadStagedPhoto(ctx context.Context, raw string) (string, error) {
+	return downloadStagedPhotoInDir(ctx, raw, "")
+}
+
+func downloadStagedPhotoInDir(ctx context.Context, raw, dir string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || !trustedCDN(u) {
 		return "", fmt.Errorf("invalid Zalo photo URL")
@@ -66,7 +70,7 @@ func downloadStagedPhoto(ctx context.Context, raw string) (string, error) {
 	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxZaloPhotoBytes {
 		return "", fmt.Errorf("invalid Zalo photo response")
 	}
-	return stageQuickImage(resp.Body, maxZaloPhotoBytes)
+	return stageQuickImageInDir(dir, resp.Body, maxZaloPhotoBytes)
 }
 
 func photoDimensions(path string) (int, int) {
@@ -111,10 +115,16 @@ func (s *state) sendPhoto(w http.ResponseWriter, r *http.Request) {
 	)
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
 	if strings.HasPrefix(ct, "multipart/form-data") {
+		r.Body = http.MaxBytesReader(w, r.Body, maxZaloPhotoBytes+(1<<20))
 		if err := r.ParseMultipartForm(4 << 20); err != nil {
 			http.Error(w, "Invalid multipart photo", 400)
 			return
 		}
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+		}()
 		file, hdr, err := r.FormFile("file")
 		if err != nil {
 			http.Error(w, "Missing photo file", 400)
@@ -343,7 +353,6 @@ func (s *state) sendAttachmentFile(w http.ResponseWriter, r *http.Request) {
 		FilePath string `json:"filePath"`
 	}
 	if !decode(w, r, &in) {
-		http.Error(w, "Invalid file request", 400)
 		return
 	}
 	path, _, pathErr := s.resolveSafeUploadFile(in.FilePath, maxZaloPhotoBytes)

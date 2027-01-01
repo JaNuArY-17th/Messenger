@@ -23,7 +23,7 @@ extension MessengerStore {
                 self.sessionService.recoveryTask = nil
                 self.sessionService.recoveryState = .offline
             case .recovered:
-                self.scheduleRecovery()
+                self.scheduleRecovery(initialDelay: .seconds(2))
             case .unchanged:
                 break
             }
@@ -87,7 +87,7 @@ extension MessengerStore {
         }
     }
 
-    func scheduleRecovery(ignorePathMonitor: Bool = false) {
+    func scheduleRecovery(ignorePathMonitor: Bool = false, initialDelay: Duration = .zero) {
         guard let socketPath = nativeBackendSocketPath,
               let accountID = BackendProcess.shared.activeAccountID else { return }
         sessionService.needsRecovery = true
@@ -99,16 +99,20 @@ extension MessengerStore {
         let generation = sessionService.recoveryGeneration
         let attempt = UUID()
         sessionService.recoveryAttempt = attempt
-        sessionService.recoveryState = .syncing
+        sessionService.recoveryState = initialDelay > .zero ? .reconnecting : .syncing
         sessionService.recoveryTask = Task { [weak self] in
             guard let self else { return }
             var backoff = RetryBackoff()
             var snapshotLoaded = false
+            var verifiedKeychainAfter401 = false
             defer {
                 if self.sessionService.recoveryGeneration == generation,
                    self.sessionService.recoveryAttempt == attempt {
                     self.sessionService.recoveryTask = nil
                 }
+            }
+            if initialDelay > .zero {
+                do { try await Task.sleep(for: initialDelay) } catch { return }
             }
             while !Task.isCancelled, self.sessionService.recoveryGeneration == generation,
                   self.nativeBackendSocketPath == socketPath,
@@ -135,6 +139,38 @@ extension MessengerStore {
                     return
                 } catch {
                     guard !Task.isCancelled, self.sessionService.recoveryGeneration == generation else { return }
+                    if RecoveryRetryPolicy.isExpired(error), !verifiedKeychainAfter401 {
+                        verifiedKeychainAfter401 = true
+                        self.sessionService.recoveryState = .reconnecting
+                        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                        guard !Task.isCancelled, self.sessionService.recoveryGeneration == generation,
+                              self.nativeBackendSocketPath == socketPath,
+                              BackendProcess.shared.activeAccountID == accountID,
+                              (ignorePathMonitor || self.sessionService.networkAvailable != false) else { return }
+                        let restored = await self.reloginFromKeychainIfPossible(socketPath: socketPath, expectedAccountID: accountID)
+                        guard !Task.isCancelled, self.sessionService.recoveryGeneration == generation,
+                              self.nativeBackendSocketPath == socketPath,
+                              BackendProcess.shared.activeAccountID == accountID else { return }
+                        switch restored {
+                        case .restored:
+                            snapshotLoaded = true
+                            continue
+                        case .retryable:
+                            verifiedKeychainAfter401 = false
+                            self.sessionService.recoveryState = .reconnecting
+                            let delay = recoveryDelay(&backoff, jitter: Double.random(in: 0...1))
+                            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                            continue
+                        case .expired:
+                            self.sessionService.recoveryState = .expired
+                            self.sessionService.needsRecovery = false
+                            return
+                        case .failed:
+                            self.sessionService.recoveryState = .failed
+                            self.sessionService.needsRecovery = false
+                            return
+                        }
+                    }
                     if !RecoveryRetryPolicy.isTransient(error) {
                         self.sessionService.recoveryState = RecoveryRetryPolicy.isExpired(error) ? .expired : .failed
                         self.sessionService.needsRecovery = false
@@ -149,6 +185,36 @@ extension MessengerStore {
                     do { try await Task.sleep(for: .seconds(delay)) } catch { return }
                 }
             }
+        }
+    }
+
+    private enum KeychainReloginOutcome {
+        case restored
+        case retryable
+        case expired
+        case failed
+    }
+
+    private func reloginFromKeychainIfPossible(socketPath: String, expectedAccountID: String) async -> KeychainReloginOutcome {
+        guard let stored = try? SessionCredentialStore.loadChecked(),
+              !stored.cookies.isEmpty,
+              stored.accountID == nil || stored.accountID == expectedAccountID else {
+            return .expired
+        }
+        do {
+            let login = try await BackendAPIClient(socketPath: socketPath).login(
+                cookies: stored.cookies,
+                platform: stored.platform,
+                nativeSession: stored.nativeSession
+            )
+            guard String(login.userID) == expectedAccountID else {
+                return .failed
+            }
+            return .restored
+        } catch BackendTransportError.httpFailure(401, _) {
+            return .expired
+        } catch {
+            return RecoveryRetryPolicy.isTransient(error) ? .retryable : .failed
         }
     }
 }

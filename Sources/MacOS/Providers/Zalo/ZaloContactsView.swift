@@ -912,36 +912,52 @@ struct ZaloContactsDetailView: View {
             .padding(.vertical, 36)
     }
 
-    private func relativeTimeText(_ rawTime: Int64) -> String {
-        let seconds = rawTime > 10_000_000_000 ? Double(rawTime) / 1000.0 : Double(rawTime)
-        let date = Date(timeIntervalSince1970: seconds)
+    private static let relativeDateFormatter: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
         formatter.locale = Locale(identifier: "vi_VN")
         formatter.unitsStyle = .short
-        return formatter.localizedString(for: date, relativeTo: Date())
+        return formatter
+    }()
+
+    private func relativeTimeText(_ rawTime: Int64) -> String {
+        let seconds = rawTime > 10_000_000_000 ? Double(rawTime) / 1000.0 : Double(rawTime)
+        let date = Date(timeIntervalSince1970: seconds)
+        return Self.relativeDateFormatter.localizedString(for: date, relativeTo: Date())
     }
 
     // MARK: - Data Loading & Actions
 
     @MainActor
     private func loadCurrentSection(refresh: Bool) async {
-        guard let api = store.api, !isLoading else { return }
+        guard let api = store.api else { return }
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer { if !Task.isCancelled { isLoading = false } }
         do {
             switch store.selectedContactsSection {
             case .friends:
-                friends = try await api.contacts(refresh: refresh)
+                let loaded = try await api.contacts(refresh: refresh)
+                guard !Task.isCancelled else { return }
+                friends = loaded
             case .groups:
-                groups = try await api.groups(refresh: refresh)
+                let loaded = try await api.groups(refresh: refresh)
+                guard !Task.isCancelled else { return }
+                groups = loaded
             case .friendRequests:
-                requests = try await api.friendRequests()
+                let loaded = try await api.friendRequests()
+                guard !Task.isCancelled else { return }
+                requests = loaded
             case .groupInvitations:
-                groupInvitations = try await api.groupInvitations().items
+                let loaded = try await api.groupInvitations().items
+                guard !Task.isCancelled else { return }
+                groupInvitations = loaded
             }
+        } catch is CancellationError {
+            return
         } catch {
-            errorMessage = error.localizedDescription
+            if !Task.isCancelled {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 

@@ -84,9 +84,30 @@ func (s *state) deleteThread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.db != nil {
-		_, _ = s.db.ExecContext(r.Context(), "DELETE FROM zalo_messages WHERE account=? AND thread=?", account, key)
-		_, _ = s.db.ExecContext(r.Context(), "DELETE FROM zalo_message_media WHERE account=? AND thread=?", account, key)
-		_, _ = s.db.ExecContext(r.Context(), "DELETE FROM zalo_threads WHERE account=? AND id=?", account, key)
+		if tx, txErr := s.db.BeginTx(r.Context(), nil); txErr == nil {
+			for _, q := range []string{
+				"DELETE FROM zalo_messages WHERE account=? AND thread=?",
+				"DELETE FROM zalo_message_media WHERE account=? AND thread=?",
+				"DELETE FROM zalo_messages_fts WHERE account=? AND thread=?",
+				"DELETE FROM zalo_message_meta WHERE account=? AND thread=?",
+				"DELETE FROM zalo_message_replies WHERE account=? AND thread=?",
+				"DELETE FROM zalo_message_reactions WHERE account=? AND thread=?",
+				"DELETE FROM zalo_message_flags WHERE account=? AND thread=?",
+				"DELETE FROM zalo_read_receipts WHERE account=? AND thread=?",
+				"DELETE FROM zalo_rich_source WHERE account=? AND thread=?",
+				"DELETE FROM zalo_thread_categories WHERE account=? AND thread=?",
+			} {
+				_, _ = tx.ExecContext(r.Context(), q, account, key)
+			}
+			for _, q := range []string{
+				"DELETE FROM zalo_flags WHERE account=? AND id=?",
+				"DELETE FROM zalo_thread_prefs WHERE account=? AND id=?",
+				"DELETE FROM zalo_threads WHERE account=? AND id=?",
+			} {
+				_, _ = tx.ExecContext(r.Context(), q, account, key)
+			}
+			_ = tx.Commit()
+		}
 	}
 	s.revision.Add(1)
 	httpapi.WriteJSON(w, map[string]string{"state": "deleted"})

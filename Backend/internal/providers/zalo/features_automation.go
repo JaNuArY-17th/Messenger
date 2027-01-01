@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 	"time"
 
 	"github.com/amrakk/zcago/api"
@@ -42,13 +43,15 @@ func (s *state) saveKeywordRule(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if strings.TrimSpace(in.Pattern) == "" || strings.TrimSpace(in.ReplyText) == "" {
+	in.Pattern = strings.TrimSpace(in.Pattern)
+	in.ReplyText = strings.TrimSpace(in.ReplyText)
+	if in.Pattern == "" || utf8.RuneCountInString(in.Pattern) > 200 || in.ReplyText == "" || utf8.RuneCountInString(in.ReplyText) > 2000 {
 		http.Error(w, "Pattern and reply text required", 400)
 		return
 	}
 	if in.ID == "" {
 		in.ID = randomID()
-	} else if len(in.ID) > 128 {
+	} else if !validQuickReplyID(in.ID) {
 		http.Error(w, "Invalid rule ID", 400)
 		return
 	}
@@ -65,9 +68,18 @@ func (s *state) saveKeywordRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	account := httpapi.AccountID(r.Context())
+	var count int
+	if err := s.db.QueryRowContext(r.Context(), "SELECT count(*) FROM zalo_keyword_rules WHERE account=? AND id<>?", account, in.ID).Scan(&count); err != nil {
+		http.Error(w, "Database unavailable", 500)
+		return
+	}
+	if count >= 50 {
+		http.Error(w, "Too many keyword rules", 400)
+		return
+	}
 	_, err := s.db.ExecContext(r.Context(), `INSERT INTO zalo_keyword_rules(account,id,pattern,match_mode,reply_text,scope,enabled) VALUES(?,?,?,?,?,?,?)
  ON CONFLICT(account,id) DO UPDATE SET pattern=excluded.pattern, match_mode=excluded.match_mode, reply_text=excluded.reply_text, scope=excluded.scope, enabled=excluded.enabled`,
-		account, in.ID, strings.TrimSpace(in.Pattern), in.MatchMode, strings.TrimSpace(in.ReplyText), in.Scope, in.Enabled)
+		account, in.ID, in.Pattern, in.MatchMode, in.ReplyText, in.Scope, in.Enabled)
 	if err != nil {
 		http.Error(w, "Database unavailable", 500)
 		return

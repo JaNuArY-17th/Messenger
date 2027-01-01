@@ -83,38 +83,4 @@ extension ZaloStore {
             UserDefaults.standard.set(data, forKey: Self.slotsKey)
         }
     }
-
-    func switchAccountSlot(_ id: String? = nil) async {
-        guard !switchingAccount else { return }
-        let target = id ?? UUID().uuidString
-        guard target != selectedAccountSlot,
-              id == nil || accountSlots.contains(where: { $0.id == target }) else { return }
-        let directory: URL?
-        do { directory = target == "default" ? nil : try accountDirectory(target) }
-        catch { fileSendErrorMessage = error.localizedDescription; return }
-        switchingAccount = true
-        defer { switchingAccount = false }
-        await stopAccountMonitoring()
-        await process.stopAndWait()
-        stop()
-        typingExpiryTask?.cancel()
-        ZaloMediaLoader.shared.clear()
-        account = nil; profile = nil; threads = []; draftThreads = []; messageCache = [:]; groupIDs = []
-        groupingByThread = [:]; groupingRevisionByThread = [:]; groupingGenerationByThread = [:]
-        selectedThreadID = nil; currentDraft = ""; replyingToMessage = nil; drafts = [:]; uncertainSends = []
-        pastedImagesByThread = [:]; pendingDraftMentions = []; threadParticipants = []; groupDraftSelections = []
-        pinnedThreadIDs = []; blockedThreads = [:]; stickerCatalog = []; historyExhausted = []
-        unreadTotalCount = 0; showThreadInfo = false; phoneSyncStatus = nil; phoneSyncError = nil
-        isOtherTyping = false; lastTypingThread = nil; lastTypingSentAt = nil
-        hiddenThreadsUnlocked = false; hiddenZaloThreads = []; visibleZaloThreads = []
-        categories = []; threadCategories = [:]; selectedZaloCategoryIDs = []
-        strangerFilterAvailable = false; strangerFilterEnabled = false; strangerThreadIDs = []
-        if id == nil { accountSlots.append(ZaloAccountSlot(id: target, name: "Zalo mới")) }
-        selectedAccountSlot = target
-        inactiveUnreadCounts.removeValue(forKey: target)
-        persistAccountSlots()
-        process = BackendProcess(provider: .zalo, supportDirectory: directory)
-        authState = .needsAuth(AuthPromptInfo(stage: "zalo", title: "Sign in to Zalo", message: ""))
-        await start()
-    }
 }

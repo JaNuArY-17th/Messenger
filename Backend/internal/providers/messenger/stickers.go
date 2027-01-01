@@ -380,7 +380,12 @@ func registerStickerRoutes(mux *http.ServeMux, state *messengerRuntime) {
 			return
 		}
 		var isE2EE, isGroup bool
-		_ = db.QueryRowContext(ctx, `SELECT is_e2ee, is_group FROM threads WHERE id=?`, r.PathValue("threadID")).Scan(&isE2EE, &isGroup)
+		isGroup, isE2EE, err = loadThreadRoutingFlags(ctx, db, r.PathValue("threadID"))
+		if err != nil {
+			_, _ = db.ExecContext(context.Background(), `UPDATE outbox SET state='failed' WHERE request_id=?`, command.ClientRequestID)
+			http.Error(w, "thread unavailable", http.StatusBadRequest)
+			return
+		}
 		state.mu.RLock()
 		waClient, selfUserID := state.waClient, state.userID
 		state.mu.RUnlock()

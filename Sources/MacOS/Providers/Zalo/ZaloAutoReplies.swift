@@ -20,7 +20,7 @@ struct ZaloKeywordDelivery: Decodable, Sendable {
 }
 
 // Zalo may return numeric or string IDs. Preserve their original type for updates.
-enum ZaloBusinessReplyID: Codable, Sendable, Equatable {
+enum ZaloBusinessReplyID: Codable, Sendable, Equatable, Hashable {
     case number(Int64), string(String)
     init(from decoder: Decoder) throws {
         let value = try decoder.singleValueContainer()
@@ -152,7 +152,7 @@ struct ZaloAutoReplySettings: View {
                     Text("Quy tắc trên máy chủ có thể chạy khi ứng dụng đóng và cần tài khoản Zalo Business.")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("Tải quy tắc máy chủ") { Task { await loadBusiness() } }
-                    ForEach(Array(business.enumerated()), id: \.offset) { _, reply in
+                    ForEach(business, id: \.id) { reply in
                         HStack {
                             Text(reply.content).lineLimit(2)
                             Spacer()
@@ -228,7 +228,8 @@ private struct ZaloBusinessReplyEditor: View {
                 TextField("ID bạn bè, cách nhau bằng dấu phẩy", text: $uidText)
                     .textFieldStyle(LiquidGlassTextFieldStyle())
             }
-            TextField("RRULE, mỗi dòng một lịch lặp", text: $recurrenceText)
+            TextField("RRULE, mỗi dòng một lịch lặp", text: $recurrenceText, axis: .vertical)
+                .lineLimit(2...5)
                 .textFieldStyle(LiquidGlassTextFieldStyle())
             if let error { Text(error).foregroundStyle(.red) }
             HStack {

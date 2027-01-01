@@ -330,12 +330,19 @@ func (s *state) backupThreadMapping(job *phoneSync, entries []zdbEntry) map[stri
 	client := s.client
 	s.mu.RUnlock()
 	if client != nil {
-		if fr, err := client.GetAllFriends(job.ctx, model.OffsetPaginationOptions{Count: 200, Page: 1}); err == nil && fr != nil {
+		for page := 1; page <= 20; page++ {
+			fr, err := client.GetAllFriends(job.ctx, model.OffsetPaginationOptions{Count: 200, Page: page})
+			if err != nil || fr == nil || len(*fr) == 0 {
+				break
+			}
 			for _, u := range *fr {
 				if u.UserId != "" && !seenUsers[u.UserId] {
 					seenUsers[u.UserId] = true
 					users = append(users, u.UserId)
 				}
+			}
+			if len(*fr) < 200 {
+				break
 			}
 		}
 		if gr, err := client.GetAllGroups(job.ctx); err == nil && gr != nil {

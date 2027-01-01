@@ -87,12 +87,32 @@ func (s *state) listFriends(w http.ResponseWriter, r *http.Request) {
 	}
 	// The local contact cache stores Zalo user IDs, which are not phone numbers.
 	// Ask Zalo profiles for the real phone number when privacy settings expose it.
-	if c != nil && c.GetOwnID() == account {
+	refresh := r.URL.Query().Get("refresh") == "1"
+	s.friendPhoneMu.Lock()
+	cachedReady := s.friendPhoneAcct == account && s.friendPhoneReady
+	var cachedPhones map[string]string
+	if cachedReady && !refresh {
+		cachedPhones = make(map[string]string, len(s.friendPhones))
+		for k, v := range s.friendPhones {
+			cachedPhones[k] = v
+		}
+	}
+	s.friendPhoneMu.Unlock()
+
+	if cachedPhones != nil {
+		for i := range out {
+			out[i].PhoneNumber = cachedPhones[out[i].UserID]
+		}
+	} else if c != nil && c.GetOwnID() == account {
 		byID := make(map[string]int, len(out))
 		for i := range out {
 			byID[out[i].UserID] = i
 		}
+		fetched := make(map[string]string, len(out))
 		for len(ids) > 0 {
+			if r.Context().Err() != nil {
+				break
+			}
 			n := min(50, len(ids))
 			batch := ids[:n]
 			ids = ids[n:]
@@ -101,10 +121,23 @@ func (s *state) listFriends(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			for id, profile := range profiles.ChangedProfiles {
+				phone := strings.TrimSpace(profile.PhoneNumber)
+				if phone != "" {
+					fetched[id] = phone
+				}
 				if i, ok := byID[id]; ok {
-					out[i].PhoneNumber = strings.TrimSpace(profile.PhoneNumber)
+					out[i].PhoneNumber = phone
 				}
 			}
+		}
+		if r.Context().Err() == nil {
+			s.friendPhoneMu.Lock()
+			if s.activeAccount() == account {
+				s.friendPhoneAcct = account
+				s.friendPhones = fetched
+				s.friendPhoneReady = true
+			}
+			s.friendPhoneMu.Unlock()
 		}
 	}
 	httpapi.WriteJSON(w, out)
@@ -299,6 +332,7 @@ func (s *state) friendAction(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Message string `json:"message"`
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		_, err = c.SendFriendRequest(r.Context(), in.Message, uid)
 	case "accept":

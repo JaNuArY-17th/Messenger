@@ -336,7 +336,8 @@ final class CallWebSession: NSObject, WKNavigationDelegate, WKUIDelegate, NSWind
             }
         }
         if phase == .opening, let (destination, kind) = pending {
-            if !adapter.matchesThread(url: url, destination: destination.url) {
+            if !adapter.matchesThread(url: url, destination: destination.url),
+               requestedAt.map({ Date().timeIntervalSince($0) <= 15 }) ?? true {
                 if !retriedDestinationNavigation, let requestedAt, Date().timeIntervalSince(requestedAt) > 2 {
                     retriedDestinationNavigation = true
                     callLog.info("Navigating from \(url.path, privacy: .public) to pending destination \(destination.url.path, privacy: .public)")

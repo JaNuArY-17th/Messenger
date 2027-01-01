@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -63,8 +64,18 @@ func registerHistoryRoutes(mux *http.ServeMux, state *messengerRuntime) {
 	mux.HandleFunc("POST /v1/history/reset", func(w http.ResponseWriter, r *http.Request) {
 		state.historyMu.Lock()
 		defer state.historyMu.Unlock()
+		state.mu.RLock()
+		userID := state.userID
+		state.mu.RUnlock()
+		if userID <= 0 {
+			http.Error(w, "not signed in", http.StatusUnauthorized)
+			return
+		}
 		if state.db != nil {
-			_ = clearHistoryAndBackfillState(r.Context(), state.db)
+			if _, err := state.db.ExecContext(r.Context(), `DELETE FROM backend_meta WHERE key=? OR key LIKE ?`, historyDeviceKey(userID), fmt.Sprintf("secure_history_backfill:%d:%%", userID)); err != nil {
+				http.Error(w, "history reset failed", http.StatusInternalServerError)
+				return
+			}
 		}
 		writeJSON(w, historyStatus{Available: true, Enrolled: false, State: "pin_required"})
 	})

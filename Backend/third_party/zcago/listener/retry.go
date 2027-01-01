@@ -33,7 +33,11 @@ func (ln *listener) scheduleReconnection(ctx context.Context, ci websocketx.Clos
 		}
 	}
 
-	time.AfterFunc(time.Duration(delay)*time.Millisecond, func() {
+	timer := time.AfterFunc(time.Duration(delay)*time.Millisecond, func() {
+		ln.mu.Lock()
+		ln.retryTimer = nil
+		ln.mu.Unlock()
+
 		select {
 		case <-ctx.Done():
 			return
@@ -47,6 +51,18 @@ func (ln *listener) scheduleReconnection(ctx context.Context, ci websocketx.Clos
 			}
 		}
 	})
+
+	ln.mu.Lock()
+	if ctx.Err() != nil {
+		ln.mu.Unlock()
+		timer.Stop()
+		return nil
+	}
+	if ln.retryTimer != nil {
+		ln.retryTimer.Stop()
+	}
+	ln.retryTimer = timer
+	ln.mu.Unlock()
 
 	return nil
 }

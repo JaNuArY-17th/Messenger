@@ -34,6 +34,7 @@ extension MessengerStore {
 
     func loadDraft(accountID: String, threadID: String, socketPath: String) {
         let key = draftKey(accountID: accountID, threadID: threadID)
+        guard !composerService.dirtyDraftKeys.contains(key) else { return }
         let revision = draftRevisionByKey[key, default: 0]
         Task { [weak self] in
             do {
@@ -42,6 +43,7 @@ extension MessengerStore {
                       self.nativeBackendSocketPath == socketPath,
                       BackendProcess.shared.activeAccountID == accountID,
                       self.selectedThreadID == threadID,
+                      !self.composerService.dirtyDraftKeys.contains(key),
                       self.draftRevisionByKey[key, default: 0] == revision else { return }
                 self.draftsByThread[key] = draft.body
             } catch {

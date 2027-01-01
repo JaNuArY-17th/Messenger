@@ -5,14 +5,14 @@ import Observation
 @MainActor @Observable
 final class CookieLoginDraft {
     enum Status {
-        case empty, missingText, incomplete, wrongPlatform, ready, submitting, rejected, retry
+        case empty, missingText, incomplete, wrongPlatform, ready, submitting, rejected, retry, backendUnavailable
     }
 
     private(set) var status: Status = .empty
     @ObservationIgnored private var cookies: [String: String] = [:]
     @ObservationIgnored private var submission: Task<Void, Never>?
 
-    var canSubmit: Bool { status == .ready || status == .retry }
+    var canSubmit: Bool { status == .ready || status == .retry || status == .backendUnavailable }
 
     func paste(_ text: String?, for provider: MessagingProviderID) {
         guard submission == nil else { return }
@@ -102,6 +102,9 @@ final class CookieLoginDraft {
                      InstagramError.invalidSession:
                     self.cookies.removeAll()
                     status = .rejected
+                case BackendAPIError.notReady,
+                     BackendError.helperMissing:
+                    status = .backendUnavailable
                 default:
                     // Never display raw backend errors or clipboard contents.
                     status = .retry
