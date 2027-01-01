@@ -129,6 +129,14 @@ extension ZaloStore {
             if !Task.isCancelled { isSearchingRemote = false }
         }
     }
+    func quickSwitchSearch(_ query: String) async -> [RemoteSearchResult] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2, let api else { return [] }
+        let users = (try? await api.search(trimmed)) ?? []
+        return users.enumerated().map {
+            RemoteSearchResult(index: $0.offset, title: $0.element.title, avatarURL: $0.element.avatarURL, nativeUserID: $0.element.userID)
+        }
+    }
     func selectNewChatRecipient(_ result: RemoteSearchResult) {
         guard let user = result.nativeUserID, user.allSatisfy(\.isNumber) else { return }
         let id = "u-" + user

@@ -32,8 +32,16 @@ struct SidebarView: View {
         store.activeProviderID == .zalo && store.selectedFolder == .contacts && store.zaloSession != nil
     }
 
+    private var isMessengerContactsMode: Bool {
+        store.activeProviderID == .messenger && store.selectedFolder == .contacts && store.messengerSession != nil
+    }
+
+    private var isContactsMode: Bool {
+        isZaloContactsMode || isMessengerContactsMode
+    }
+
     private var hasSelectedChat: Bool {
-        store.selectedThreadID != nil || store.activeHeader != nil || isZaloContactsMode
+        store.selectedThreadID != nil || store.activeHeader != nil || isContactsMode
     }
 
     var body: some View {
@@ -86,6 +94,7 @@ struct SidebarView: View {
                 }
 
                 // Squircle Liquid Glass Search Bar (14pt continuous)
+                if !isMessengerContactsMode {
                 if isSelecting {
                     HStack {
                         Text(store.l10n.inbox.selectedCount(selectedIDs.count))
@@ -193,7 +202,7 @@ struct SidebarView: View {
                         )
                     }
                     WhatsAppInboxFilterStrip(store: wa)
-                } else if !isZaloContactsMode {
+                } else if !isContactsMode {
                     HStack(spacing: 7) {
                         filterPill(title: store.l10n.filterAll, isSelected: !store.showUnreadOnly) {
                             store.setUnreadFilter(false)
@@ -211,6 +220,7 @@ struct SidebarView: View {
                                 .layoutPriority(1)
                         }
                     }
+                }
                 }
                 }
             }
@@ -251,6 +261,9 @@ struct SidebarView: View {
                 }
             } else if isZaloContactsMode, let zalo = store.zaloSession {
                 ZaloContactsSidebarList(store: zalo, accent: accent)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if isMessengerContactsMode, let messenger = store.messengerSession {
+                MessengerContactsSidebarList(store: messenger, accent: accent, l10n: store.l10n)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if filteredThreads.isEmpty && store.remoteSearchResults.isEmpty {
                 if store.isSearchingRemote {

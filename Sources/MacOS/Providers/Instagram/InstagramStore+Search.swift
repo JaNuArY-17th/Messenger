@@ -25,6 +25,14 @@ extension InstagramStore {
             }
         }
     }
+    func quickSwitchSearch(_ query: String) async -> [RemoteSearchResult] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2, let api else { return [] }
+        let users = (try? await api.search(trimmed)) ?? []
+        return users.enumerated().map {
+            RemoteSearchResult(index: $0.offset, title: $0.element.title, avatarURL: $0.element.avatarURL, nativeUserID: $0.element.userID)
+        }
+    }
     func searchNewChatRecipients(_ query: String) {
         searchTask?.cancel()
         newChatSearchHasCompleted = false
@@ -77,22 +85,31 @@ extension InstagramStore {
             } catch { groupCreateErrorMessage = error.localizedDescription }
         }
     }
+    func openDirectChat(userID: String, name: String, avatarURL: String?) {
+        resolveDirectChat(userID: userID, title: name, avatarURL: avatarURL, dismissNewChatSheet: false)
+    }
+
     private func resolveChat(_ result: RemoteSearchResult) {
-        guard let api, let user = result.nativeUserID else { return }
+        guard let user = result.nativeUserID else { return }
+        resolveDirectChat(userID: user, title: result.title, avatarURL: result.avatarURL, dismissNewChatSheet: true)
+    }
+
+    private func resolveDirectChat(userID: String, title: String, avatarURL: String?, dismissNewChatSheet: Bool) {
+        guard let api else { return }
         let current = generation
         Task {
             do {
-                let id = try await api.resolve(user)
+                let id = try await api.resolve(userID)
                 guard generation == current else { return }
                 let thread: Conversation
                 if let existing = threads.first(where: { $0.id == id }) {
                     thread = existing
                 } else {
-                    thread = Conversation(id: id, href: "", title: result.title, snippet: "", timestampText: "", avatarURL: result.avatarURL)
+                    thread = Conversation(id: id, href: "", title: title, snippet: "", timestampText: "", avatarURL: avatarURL)
                     threads.insert(thread, at: 0)
                     if id.hasPrefix("new-") { draftThreadIDs.insert(id) }
                 }
-                showNewChatSheet = false
+                if dismissNewChatSheet { showNewChatSheet = false }
                 selectThread(thread)
             } catch { groupCreateErrorMessage = error.localizedDescription; threadActionErrorMessage = error.localizedDescription }
         }

@@ -1074,6 +1074,10 @@ extension ZaloStore {
         }
     }
 
+    func openDirectChat(userID: String, name: String, avatarURL: String?) {
+        openZaloDirectChat(userID: userID, name: name, avatarURL: avatarURL)
+    }
+
     func openZaloDirectChat(userID: String, name: String, avatarURL: String?) {
         let clean = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, clean.allSatisfy(\.isNumber) else { return }

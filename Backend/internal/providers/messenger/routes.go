@@ -44,6 +44,7 @@ func registerRoutes(mux *http.ServeMux, state *messengerRuntime) {
 	registerNativeLoginRoute(mux, state, db)
 	registerCookieLoginRoute(mux, state, db)
 	registerUserSearchRoute(mux, state)
+	registerContactsRoute(mux, state, db)
 	registerOpenChatRoute(mux, state, db)
 	registerMediaDownloadRoute(mux, state, db)
 	registerMediaProxyRoute(mux, state)

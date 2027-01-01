@@ -1,5 +1,16 @@
 import Foundation
 
+struct QuickSwitchRemoteItem: Identifiable, Hashable, Sendable {
+    let provider: MessagingProviderID
+    let account: MessagingAccountID?
+    let result: RemoteSearchResult
+
+    var id: String {
+        let key = result.nativeThreadID ?? result.nativeUserID ?? "\(result.index)"
+        return "\(provider.rawValue):\(account?.value ?? ""):\(key)"
+    }
+}
+
 extension WorkspaceStore {
     var groupCreateErrorMessage: String? {
         get { session.groupCreateErrorMessage }

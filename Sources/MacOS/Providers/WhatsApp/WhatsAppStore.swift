@@ -1901,13 +1901,66 @@ final class WhatsAppStore: MessagingSession {
         }
     }
 
+    func openDirectChat(userID: String, name: String, avatarURL: String?) {
+        let cleanID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty else { return }
+        if let existing = threads.first(where: { $0.id == cleanID }) {
+            selectThread(existing)
+            return
+        }
+        for raw in rawThreadsByID.values where raw.isDirect {
+            if raw.id == cleanID || raw.resolvedJID == cleanID || raw.lid == cleanID {
+                selectThread(raw.conversation)
+                return
+            }
+        }
+        let thread = Conversation(
+            id: cleanID,
+            href: "whatsapp://chat/\(cleanID)",
+            title: name.isEmpty ? cleanID : name,
+            snippet: "",
+            timestampText: "",
+            avatarURL: avatarURL
+        )
+        threads.insert(thread, at: 0)
+        selectThread(thread)
+    }
+
     func selectNewChatRecipient(_ result: RemoteSearchResult) {
         if let tid = result.nativeThreadID, let thread = rawThreadsByID[tid] { selectThread(thread.conversation) }
         showNewChatSheet = false
     }
 
     func selectRemoteSearchResult(_ result: RemoteSearchResult) {
-        if let tid = result.nativeThreadID, let thread = rawThreadsByID[tid] { selectThread(thread.conversation) }
+        if let tid = result.nativeThreadID, let thread = rawThreadsByID[tid] {
+            selectThread(thread.conversation)
+            return
+        }
+        if let tid = result.nativeThreadID, !tid.isEmpty {
+            let fallback = threads.first(where: { $0.id == tid }) ?? Conversation(
+                id: tid,
+                href: "whatsapp://chat/\(tid)",
+                title: result.title.isEmpty ? tid : result.title,
+                snippet: "",
+                timestampText: "",
+                avatarURL: result.avatarURL
+            )
+            selectThread(fallback)
+            return
+        }
+        if let uid = result.nativeUserID, !uid.isEmpty {
+            openDirectChat(userID: uid, name: result.title, avatarURL: result.avatarURL)
+        }
+    }
+
+    func quickSwitchSearch(_ query: String) async -> [RemoteSearchResult] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, let api else { return [] }
+        guard let res = try? await api.search(query: q) else { return [] }
+        for t in res.threads ?? [] { rawThreadsByID[t.id] = t }
+        return (res.threads ?? []).enumerated().map { idx, t in
+            RemoteSearchResult(index: idx, title: t.resolvedTitle, avatarURL: t.avatarUrl, nativeThreadID: t.id, nativeUserID: t.isDirect ? t.resolvedJID : nil)
+        }
     }
 
     func toggleNewChatGroupSelection(_ result: RemoteSearchResult) {

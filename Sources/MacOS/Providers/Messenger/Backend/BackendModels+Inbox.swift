@@ -119,6 +119,34 @@ struct BackendMuteResult: Decodable, Sendable {
     let muted: Bool
 }
 
+public enum MessengerContactsSection: String, CaseIterable, Identifiable, Sendable {
+    case people
+    case groups
+
+    public var id: String { rawValue }
+}
+
+public struct MessengerContactItem: Decodable, Identifiable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let avatarURL: String
+    public let hasThread: Bool
+    public let lastActivityMs: Int64
+}
+
+public struct MessengerGroupItem: Decodable, Identifiable, Hashable, Sendable {
+    public let id: String
+    public let title: String
+    public let avatarURL: String
+    public let memberCount: Int
+    public let updatedAt: Int64
+}
+
+public struct MessengerContactsDirectory: Decodable, Sendable {
+    public let contacts: [MessengerContactItem]
+    public let groups: [MessengerGroupItem]
+}
+
 struct OpenChatResult: Decodable, Sendable {
     let threadID: String
 }

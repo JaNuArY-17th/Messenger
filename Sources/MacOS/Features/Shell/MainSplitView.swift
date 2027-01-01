@@ -89,15 +89,17 @@ struct MainSplitView: View {
                     GeometryReader { splitGeo in
                         let isUnified = store.route == .unified
                         let isZaloContacts = !isUnified && store.activeProviderID == .zalo && store.selectedFolder == .contacts
+                        let isMessengerContacts = !isUnified && store.activeProviderID == .messenger && store.selectedFolder == .contacts
+                        let isContacts = isZaloContacts || isMessengerContacts
                         let hasSelectedChat = store.selectedThreadID != nil || store.activeHeader != nil
-                        let showInfo = !isZaloContacts && store.showThreadInfo && hasSelectedChat
+                        let showInfo = !isContacts && store.showThreadInfo && hasSelectedChat
                         let _ = AppFontManager.shared.activeFontID
                         let activeHeaderTitle = isUnified
                             ? store.allInboxTitle
                             : store.l10n.folderTitle(store.selectedFolder)
                         let hasCollapseButton = isUnified
                             ? (store.selectedConversationID != nil)
-                            : (hasSelectedChat || isZaloContacts)
+                            : (hasSelectedChat || isContacts)
                         let minSidebarWidth = SidebarLayoutMetrics.minimumWidth(
                             title: activeHeaderTitle,
                             showsChevron: !isUnified,
@@ -187,6 +189,19 @@ struct MainSplitView: View {
                                     ZaloContactsDetailView(
                                         store: zalo,
                                         accent: store.accentTheme.color,
+                                        isChatListCollapsed: isChatListCollapsed,
+                                        onExpandChatList: {
+                                            animatePanelChange {
+                                                isChatListCollapsed = false
+                                            }
+                                        }
+                                    )
+                                    .platformSwitchMotion(store.activeProviderID, forward: store.providerMovingForward)
+                                } else if isMessengerContacts, let messenger = store.messengerSession {
+                                    MessengerContactsDetailView(
+                                        store: messenger,
+                                        accent: store.accentTheme.color,
+                                        l10n: store.l10n,
                                         isChatListCollapsed: isChatListCollapsed,
                                         onExpandChatList: {
                                             animatePanelChange {

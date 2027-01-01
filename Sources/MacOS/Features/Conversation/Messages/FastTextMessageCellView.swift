@@ -101,6 +101,8 @@ final class FastTextMessageCellView: NSTableCellView {
         avatarView.layer?.cornerRadius = 13
         avatarView.layer?.masksToBounds = true
         avatarView.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
+        let avatarTap = NSClickGestureRecognizer(target: self, action: #selector(handleAvatarTap))
+        avatarView.addGestureRecognizer(avatarTap)
         addSubview(avatarView)
 
         bubbleContainer.wantsLayer = true
@@ -213,13 +215,16 @@ final class FastTextMessageCellView: NSTableCellView {
             let url = message.senderAvatarURL ?? (config.isGroup ? nil : config.headerAvatarURL)
             let fallbackTitle = message.senderName.isEmpty ? config.headerTitle : message.senderName
             loadAvatarIfNeeded(urlString: url, fallbackTitle: fallbackTitle, fallbackColor: NSColor(config.accentColor))
+            avatarView.toolTip = isAvatarClickable ? (message.senderName.isEmpty ? nil : message.senderName) : nil
         } else {
             lastAvatarURL = nil
             lastAvatarOwner = nil
             avatarView.image = nil
+            avatarView.toolTip = nil
             avatarTask?.cancel()
             avatarTask = nil
         }
+        window?.invalidateCursorRects(for: self)
 
         let font = GoogleSansFont.nsFont(size: config.fontSize, weight: .regular)
         messageLabel.font = font
@@ -721,6 +726,31 @@ final class FastTextMessageCellView: NSTableCellView {
             return zaloShortTimeFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(ms) / 1000))
         }
         return message.timestampText
+    }
+
+    private var isAvatarClickable: Bool {
+        guard let msg = currentMessage,
+              let config = currentConfig,
+              !avatarView.isHidden,
+              config.isGroup,
+              !msg.isOutgoing,
+              let senderID = msg.senderID,
+              !senderID.isEmpty,
+              currentActions?.onOpenDirectChat != nil else { return false }
+        if let selfID = config.selfAccountID, senderID == selfID { return false }
+        return true
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if isAvatarClickable {
+            addCursorRect(avatarView.frame, cursor: .pointingHand)
+        }
+    }
+
+    @objc private func handleAvatarTap() {
+        guard isAvatarClickable, let msg = currentMessage else { return }
+        currentActions?.onOpenDirectChat?(msg)
     }
 
     @objc private func handleReactionTap() {

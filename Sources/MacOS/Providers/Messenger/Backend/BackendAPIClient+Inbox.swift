@@ -81,6 +81,10 @@ extension BackendAPIClient {
         return try await get("/v1/search/users?q=\(encoded)")
     }
 
+    func fetchContacts(refresh: Bool = false) async throws -> MessengerContactsDirectory {
+        try await get(refresh ? "/v1/contacts?refresh=1" : "/v1/contacts")
+    }
+
     func openChat(userID: String) async throws -> String {
         let payload = try JSONEncoder().encode(OpenChatRequest(userID: userID))
         let response: OpenChatResult = try await request("POST", path: "/v1/chats", body: payload)

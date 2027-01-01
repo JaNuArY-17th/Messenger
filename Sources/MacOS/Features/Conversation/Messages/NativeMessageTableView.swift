@@ -1093,7 +1093,9 @@ struct NativeMessageTableView: NSViewRepresentable {
                     onZaloSave: actions.onZaloSave.map { save in { save(msg) } },
                     onZaloPin: actions.onZaloPin.map { pin in { pin(msg) } },
                     onZaloModerateDelete: config.zaloCanModerate && !msg.isOutgoing
-                        ? actions.onZaloModerateDelete.map { delete in { delete(msg) } } : nil
+                        ? actions.onZaloModerateDelete.map { delete in { delete(msg) } } : nil,
+                    onTapAvatar: (config.isGroup && !msg.isOutgoing && !(msg.senderID ?? "").isEmpty && (config.selfAccountID == nil || msg.senderID != config.selfAccountID))
+                        ? actions.onOpenDirectChat.map { open in { open(msg) } } : nil
                 )
                 .padding(.horizontal, 16)
                 cell.configure(with: ChatCellMotionBridge(

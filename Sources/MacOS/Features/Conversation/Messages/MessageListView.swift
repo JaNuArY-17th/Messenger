@@ -251,7 +251,13 @@ struct MessageListView: View {
                 },
                 onZaloSave: store.activeProviderID == .zalo ? { store.zaloSession?.saveMessageLocally($0) } : nil,
                 onZaloPin: store.activeProviderID == .zalo ? { store.zaloSession?.pinMessageLocally($0) } : nil,
-                onZaloModerateDelete: store.activeProviderID == .zalo ? { store.zaloSession?.deleteMessageForGroup($0) } : nil
+                onZaloModerateDelete: store.activeProviderID == .zalo ? { store.zaloSession?.deleteMessageForGroup($0) } : nil,
+                onOpenDirectChat: store.activeThreadIsGroup ? { msg in
+                    guard !msg.isOutgoing, let senderID = msg.senderID, !senderID.isEmpty else { return }
+                    let selfID = store.accountID(for: store.activeProviderID)?.value
+                    guard selfID == nil || senderID != selfID else { return }
+                    store.openDirectChat(userID: senderID, name: msg.senderName, avatarURL: msg.senderAvatarURL)
+                } : nil
             )
 
             NativeMessageTableView(

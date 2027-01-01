@@ -177,6 +177,11 @@ extension WorkspaceStore {
     func selectThread(_ thread: Conversation) {
         session.selectThread(thread)
     }
+    func openDirectChat(userID: String, name: String, avatarURL: String?) {
+        let cleanID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty else { return }
+        session.openDirectChat(userID: cleanID, name: name, avatarURL: avatarURL)
+    }
     func toggleMuteActiveThread() {
         session.toggleMuteActiveThread()
     }

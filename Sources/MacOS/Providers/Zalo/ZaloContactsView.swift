@@ -10,51 +10,22 @@ struct ZaloContactsSidebarList: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        ScrollView {
+        CustomScrollView {
             VStack(spacing: 4) {
                 ForEach(ZaloContactsSection.allCases) { section in
-                    let isSelected = store.selectedContactsSection == section
-                    Button {
+                    ContactsSidebarNavRow(
+                        title: section.title,
+                        icon: section.icon,
+                        isSelected: store.selectedContactsSection == section,
+                        accent: accent
+                    ) {
                         store.selectedContactsSection = section
-                    } label: {
-                        HStack(spacing: 11) {
-                            SolarIcon(name: section.icon, size: 17)
-                                .foregroundStyle(isSelected ? accent : .secondary)
-                                .frame(width: 22)
-                            Text(section.title)
-                                .font(.googleSans(size: 13.5, weight: isSelected ? .semibold : .medium))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background {
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .fill(rowFill(isSelected: isSelected))
-                        }
-                        .overlay {
-                            if isSelected && liquidGlassEnabled {
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .strokeBorder(accent.opacity(colorScheme == .dark ? 0.35 : 0.25), lineWidth: 0.75)
-                            }
-                        }
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
         }
-    }
-
-    private func rowFill(isSelected: Bool) -> Color {
-        guard isSelected else { return .clear }
-        if liquidGlassEnabled {
-            return accent.opacity(colorScheme == .dark ? 0.22 : 0.14)
-        }
-        return accent.opacity(colorScheme == .dark ? 0.26 : 0.16)
     }
 }
 
@@ -157,23 +128,17 @@ struct ZaloContactsDetailView: View {
     var body: some View {
         VStack(spacing: 0) {
             headerBar
-            Divider().opacity(0.45)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+            CustomScrollView {
+                VStack(alignment: .leading, spacing: 18) {
                     if let errorMessage {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                            Text(errorMessage)
-                                .font(.googleSans(size: 12.5))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Thử lại") { Task { await loadCurrentSection(refresh: true) } }
-                                .buttonStyle(LiquidGlassCompactButtonStyle(accent: accent))
+                        ContactsErrorBanner(
+                            message: errorMessage,
+                            retryTitle: "Thử lại",
+                            accent: accent
+                        ) {
+                            Task { await loadCurrentSection(refresh: true) }
                         }
-                        .padding(12)
-                        .background(cardSurface(cornerRadius: 12))
                     }
 
                     switch store.selectedContactsSection {
@@ -224,61 +189,45 @@ struct ZaloContactsDetailView: View {
     // MARK: - Header
 
     private var headerBar: some View {
-        HStack(spacing: 10) {
-            if isChatListCollapsed, let onExpandChatList {
-                Button(action: onExpandChatList) {
-                    Image(systemName: "sidebar.left")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.primary.opacity(0.85))
-                        .frame(width: 32, height: 32)
-                        .background(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.07), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .help("Hiện danh sách")
-            }
-
-            SolarIcon(name: store.selectedContactsSection.icon, size: 18)
-                .foregroundStyle(accent)
-
-            Text(store.selectedContactsSection.title)
-                .font(.googleSans(size: 16, weight: .semibold))
-                .lineLimit(1)
-
-            Spacer()
-
+        ContactsHeaderBar(
+            title: store.selectedContactsSection.title,
+            icon: store.selectedContactsSection.icon,
+            accent: accent,
+            isChatListCollapsed: isChatListCollapsed,
+            showSidebarTooltip: "Hiện danh sách",
+            onExpandChatList: onExpandChatList
+        ) {
             if isLoading {
                 ProgressView()
                     .controlSize(.small)
             }
 
-            Button {
+            ContactsActionButton(
+                title: "Thêm bạn",
+                systemImage: "person.badge.plus",
+                style: .primary,
+                accent: accent
+            ) {
                 store.showContactsAddFriendSheet = true
-            } label: {
-                Label("Thêm bạn", systemImage: "person.badge.plus")
-                    .font(.googleSans(size: 12.5, weight: .medium))
             }
-            .buttonStyle(LiquidGlassCompactButtonStyle(accent: accent))
 
-            Button {
+            ContactsActionButton(
+                title: "Tạo nhóm",
+                systemImage: "person.2.badge.plus",
+                style: .tinted,
+                accent: accent
+            ) {
                 store.openNewChat()
-            } label: {
-                Label("Tạo nhóm", systemImage: "person.2.badge.plus")
-                    .font(.googleSans(size: 12.5, weight: .medium))
             }
-            .buttonStyle(LiquidGlassCompactButtonStyle(accent: accent))
 
-            Button {
+            ContactsIconButton(
+                systemName: "arrow.clockwise",
+                tooltip: "Làm mới",
+                isDisabled: isLoading
+            ) {
                 Task { await loadCurrentSection(refresh: true) }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 13, weight: .medium))
-                    .frame(width: 28, height: 28)
             }
-            .buttonStyle(LiquidGlassCompactButtonStyle())
-            .help("Làm mới")
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
     }
 
     // MARK: - Tab 1: Friends List
@@ -321,15 +270,17 @@ struct ZaloContactsDetailView: View {
 
     private var friendsSectionView: some View {
         let items = filteredFriends
-        return VStack(alignment: .leading, spacing: 12) {
-            Text("Bạn bè (\(items.count))")
-                .font(.googleSans(size: 13.5, weight: .semibold))
+        return VStack(alignment: .leading, spacing: 14) {
+            ContactsSectionHeader(title: "Bạn bè (\(items.count))")
 
-            VStack(spacing: 0) {
-                toolbarRow(
-                    searchPlaceholder: "Tìm bạn",
-                    query: $friendQuery,
-                    sortMenu: {
+            ContactsCard {
+                VStack(spacing: 0) {
+                    HStack(spacing: 10) {
+                        ContactsSearchField(
+                            text: $friendQuery,
+                            placeholder: "Tìm bạn...",
+                            accent: accent
+                        )
                         Menu {
                             Button { friendSortAscending = true } label: {
                                 Label("Tên (A-Z)", systemImage: friendSortAscending ? "checkmark" : "")
@@ -338,12 +289,11 @@ struct ZaloContactsDetailView: View {
                                 Label("Tên (Z-A)", systemImage: !friendSortAscending ? "checkmark" : "")
                             }
                         } label: {
-                            toolbarMenuLabel(icon: "arrow.up.arrow.down", text: friendSortAscending ? "Tên (A-Z)" : "Tên (Z-A)")
+                            ContactsMenuPill(icon: "arrow.up.arrow.down", text: friendSortAscending ? "Tên (A-Z)" : "Tên (Z-A)")
                         }
                         .menuStyle(.borderlessButton)
                         .fixedSize()
-                    },
-                    filterMenu: {
+
                         Menu {
                             Button { friendCategoryID = nil } label: {
                                 Label("Tất cả", systemImage: friendCategoryID == nil ? "checkmark" : "")
@@ -358,83 +308,75 @@ struct ZaloContactsDetailView: View {
                             }
                         } label: {
                             let label = store.categories.first(where: { $0.id == friendCategoryID })?.name ?? "Tất cả"
-                            toolbarMenuLabel(icon: "line.3.horizontal.decrease", text: label)
+                            ContactsMenuPill(icon: "line.3.horizontal.decrease", text: label)
                         }
                         .menuStyle(.borderlessButton)
                         .fixedSize()
                     }
-                )
-                .padding(14)
+                    .padding(14)
 
-                if items.isEmpty && !isLoading {
-                    emptyCardMessage("Không tìm thấy bạn bè phù hợp")
-                } else {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(sectionedFriends, id: \.letter) { section in
-                            Text(section.letter)
-                                .font(.googleSans(size: 12.5, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 16)
-                                .padding(.top, 10)
-                                .padding(.bottom, 4)
+                    if items.isEmpty && !isLoading {
+                        ContactsEmptyState(icon: .userID, message: "Không tìm thấy bạn bè phù hợp")
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(sectionedFriends, id: \.letter) { section in
+                                ContactsAlphabetHeader(letter: section.letter)
 
-                            ForEach(section.items) { friend in
-                                friendRow(friend)
-                                Divider().opacity(0.25).padding(.leading, 68)
+                                ForEach(section.items) { friend in
+                                    friendRow(friend)
+                                    Divider().opacity(0.22).padding(.leading, 70)
+                                }
                             }
                         }
+                        .padding(.bottom, 8)
                     }
-                    .padding(.bottom, 8)
                 }
             }
-            .background(cardSurface(cornerRadius: 12))
         }
     }
 
     private func friendRow(_ friend: ZaloContactChoice) -> some View {
-        HStack(spacing: 12) {
-            CachedAvatarView(
-                urlString: friend.avatarURL.isEmpty ? nil : friend.avatarURL,
-                title: friend.title,
-                size: 40
-            )
-            VStack(alignment: .leading, spacing: 2) {
-                Text(friend.title)
-                    .font(.googleSans(size: 14, weight: .medium))
-                    .lineLimit(1)
-                if let cats = friend.categories, !cats.isEmpty {
-                    HStack(spacing: 4) {
-                        ForEach(cats.prefix(3)) { cat in
-                            Text(cat.name)
-                                .font(.googleSans(size: 10.5, weight: .medium))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color(hex: cat.color)?.opacity(0.18) ?? accent.opacity(0.15),
-                                            in: Capsule())
+        ContactsListRow(onTap: {
+            store.openDirectThread(userID: friend.userID, title: friend.title, avatarURL: friend.avatarURL)
+        }) {
+            HStack(spacing: 12) {
+                CachedAvatarView(
+                    urlString: friend.avatarURL.isEmpty ? nil : friend.avatarURL,
+                    title: friend.title,
+                    size: 40
+                )
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(friend.title)
+                        .font(.googleSans(size: 14, weight: .medium))
+                        .lineLimit(1)
+                    if let cats = friend.categories, !cats.isEmpty {
+                        HStack(spacing: 4) {
+                            ForEach(cats.prefix(3)) { cat in
+                                Text(cat.name)
+                                    .font(.googleSans(size: 10.5, weight: .medium))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color(hex: cat.color)?.opacity(0.18) ?? accent.opacity(0.15),
+                                                in: Capsule())
+                            }
                         }
                     }
                 }
+                Spacer()
+                ContactsOverflowMenuButton { point in
+                    actionMenu.show(at: point, actions: [
+                        AppMenuAction(title: "Nhắn tin", icon: .chatRound) {
+                            store.openDirectThread(userID: friend.userID, title: friend.title, avatarURL: friend.avatarURL)
+                        },
+                        AppMenuAction(title: "Xóa bạn", icon: .trash, destructive: true) {
+                            pendingConfirm = .removeFriend(friend)
+                        },
+                        AppMenuAction(title: "Chặn người này", icon: .shield, destructive: true) {
+                            pendingConfirm = .blockFriend(friend)
+                        },
+                    ], width: 190)
+                }
             }
-            Spacer()
-            ZaloRowMenuButton { point in
-                actionMenu.show(at: point, actions: [
-                    AppMenuAction(title: "Nhắn tin", icon: .chatRound) {
-                        store.openDirectThread(userID: friend.userID, title: friend.title, avatarURL: friend.avatarURL)
-                    },
-                    AppMenuAction(title: "Xóa bạn", icon: .trash, destructive: true) {
-                        pendingConfirm = .removeFriend(friend)
-                    },
-                    AppMenuAction(title: "Chặn người này", icon: .shield, destructive: true) {
-                        pendingConfirm = .blockFriend(friend)
-                    },
-                ], width: 190)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            store.openDirectThread(userID: friend.userID, title: friend.title, avatarURL: friend.avatarURL)
         }
     }
 
@@ -473,15 +415,17 @@ struct ZaloContactsDetailView: View {
 
     private var groupsSectionView: some View {
         let items = filteredGroups
-        return VStack(alignment: .leading, spacing: 12) {
-            Text("Nhóm và cộng đồng (\(items.count))")
-                .font(.googleSans(size: 13.5, weight: .semibold))
+        return VStack(alignment: .leading, spacing: 14) {
+            ContactsSectionHeader(title: "Nhóm và cộng đồng (\(items.count))")
 
-            VStack(spacing: 0) {
-                toolbarRow(
-                    searchPlaceholder: "Tìm kiếm...",
-                    query: $groupQuery,
-                    sortMenu: {
+            ContactsCard {
+                VStack(spacing: 0) {
+                    HStack(spacing: 10) {
+                        ContactsSearchField(
+                            text: $groupQuery,
+                            placeholder: "Tìm kiếm nhóm...",
+                            accent: accent
+                        )
                         Menu {
                             ForEach(GroupSortOrder.allCases) { option in
                                 Button { groupSort = option } label: {
@@ -489,12 +433,11 @@ struct ZaloContactsDetailView: View {
                                 }
                             }
                         } label: {
-                            toolbarMenuLabel(icon: "arrow.up.arrow.down", text: groupSort.rawValue)
+                            ContactsMenuPill(icon: "arrow.up.arrow.down", text: groupSort.rawValue)
                         }
                         .menuStyle(.borderlessButton)
                         .fixedSize()
-                    },
-                    filterMenu: {
+
                         Menu {
                             Button { groupFilter = .all } label: {
                                 Label("Tất cả", systemImage: groupFilter == .all ? "checkmark" : "")
@@ -516,69 +459,31 @@ struct ZaloContactsDetailView: View {
                             case .managedByMe: "Nhóm tôi quản lý"
                             case .category(let id): store.categories.first(where: { $0.id == id })?.name ?? "Phân loại"
                             }
-                            toolbarMenuLabel(icon: "line.3.horizontal.decrease", text: label)
+                            ContactsMenuPill(icon: "line.3.horizontal.decrease", text: label)
                         }
                         .menuStyle(.borderlessButton)
                         .fixedSize()
                     }
-                )
-                .padding(14)
+                    .padding(14)
 
-                if items.isEmpty && !isLoading {
-                    emptyCardMessage("Không có nhóm hoặc cộng đồng nào")
-                } else {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(items) { group in
-                            groupRow(group)
-                            Divider().opacity(0.25).padding(.leading, 72)
+                    if items.isEmpty && !isLoading {
+                        ContactsEmptyState(icon: .usersGroupRounded, message: "Không có nhóm hoặc cộng đồng nào")
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(items) { group in
+                                groupRow(group)
+                                Divider().opacity(0.22).padding(.leading, 74)
+                            }
                         }
+                        .padding(.bottom, 8)
                     }
-                    .padding(.bottom, 8)
                 }
             }
-            .background(cardSurface(cornerRadius: 12))
         }
     }
 
     private func groupRow(_ group: ZaloGroupDirectoryItem) -> some View {
-        HStack(spacing: 12) {
-            ConversationAvatarView(
-                urlString: group.avatarURL.isEmpty ? nil : group.avatarURL,
-                title: group.title,
-                members: group.members,
-                size: 44,
-                memberCount: group.memberCount
-            )
-            VStack(alignment: .leading, spacing: 3) {
-                Text(group.title)
-                    .font(.googleSans(size: 14, weight: .medium))
-                    .lineLimit(1)
-                Text("\(max(group.memberCount, group.members?.count ?? 0)) thành viên")
-                    .font(.googleSans(size: 12))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            ZaloRowMenuButton { point in
-                actionMenu.show(at: point, actions: [
-                    AppMenuAction(title: "Nhắn tin", icon: .chatRound) {
-                        store.openGroupThread(
-                            groupID: group.groupID,
-                            title: group.title,
-                            avatarURL: group.avatarURL,
-                            memberCount: group.memberCount,
-                            members: group.members
-                        )
-                    },
-                    AppMenuAction(title: "Rời nhóm", icon: .trash, destructive: true) {
-                        pendingConfirm = .leaveGroup(group)
-                    },
-                ], width: 180)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 9)
-        .contentShape(Rectangle())
-        .onTapGesture {
+        ContactsListRow(onTap: {
             store.openGroupThread(
                 groupID: group.groupID,
                 title: group.title,
@@ -586,6 +491,41 @@ struct ZaloContactsDetailView: View {
                 memberCount: group.memberCount,
                 members: group.members
             )
+        }) {
+            HStack(spacing: 12) {
+                ConversationAvatarView(
+                    urlString: group.avatarURL.isEmpty ? nil : group.avatarURL,
+                    title: group.title,
+                    members: group.members,
+                    size: 44,
+                    memberCount: group.memberCount
+                )
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(group.title)
+                        .font(.googleSans(size: 14, weight: .medium))
+                        .lineLimit(1)
+                    Text("\(max(group.memberCount, group.members?.count ?? 0)) thành viên")
+                        .font(.googleSans(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                ContactsOverflowMenuButton { point in
+                    actionMenu.show(at: point, actions: [
+                        AppMenuAction(title: "Nhắn tin", icon: .chatRound) {
+                            store.openGroupThread(
+                                groupID: group.groupID,
+                                title: group.title,
+                                avatarURL: group.avatarURL,
+                                memberCount: group.memberCount,
+                                members: group.members
+                            )
+                        },
+                        AppMenuAction(title: "Rời nhóm", icon: .trash, destructive: true) {
+                            pendingConfirm = .leaveGroup(group)
+                        },
+                    ], width: 180)
+                }
+            }
         }
     }
 
@@ -653,177 +593,163 @@ struct ZaloContactsDetailView: View {
     }
 
     private func receivedRequestCard(_ req: ZaloFriendRequestUser) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                CachedAvatarView(urlString: req.avatar, title: req.title, size: 42)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(req.title)
-                        .font(.googleSans(size: 13.5, weight: .semibold))
-                        .lineLimit(1)
-                    if let time = req.time, time > 0 {
-                        Text(relativeTimeText(time))
-                            .font(.googleSans(size: 11.5))
+        ContactsSubCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    CachedAvatarView(urlString: req.avatar, title: req.title, size: 42)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(req.title)
+                            .font(.googleSans(size: 13.5, weight: .semibold))
+                            .lineLimit(1)
+                        if let time = req.time, time > 0 {
+                            Text(relativeTimeText(time))
+                                .font(.googleSans(size: 11.5))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Button {
+                        if let uid = req.userId {
+                            store.openDirectThread(userID: uid, title: req.title, avatarURL: req.avatar)
+                        }
+                    } label: {
+                        SolarIcon(name: .chatRoundDots, size: 16)
                             .foregroundStyle(.secondary)
                     }
+                    .buttonStyle(.plain)
                 }
-                Spacer()
-                Button {
-                    if let uid = req.userId {
-                        store.openDirectThread(userID: uid, title: req.title, avatarURL: req.avatar)
-                    }
-                } label: {
-                    SolarIcon(name: .chatRoundDots, size: 16)
+                if let message = req.message, !message.isEmpty {
+                    Text(message)
+                        .font(.googleSans(size: 12))
                         .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.04),
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
-                .buttonStyle(.plain)
-            }
-            if let message = req.message, !message.isEmpty {
-                Text(message)
-                    .font(.googleSans(size: 12))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.04),
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
-            HStack(spacing: 8) {
-                Button("Từ chối") {
-                    if let uid = req.userId { Task { await performFriendAction(uid, action: "reject") } }
-                }
-                .frame(maxWidth: .infinity)
-                .buttonStyle(LiquidGlassCompactButtonStyle())
+                HStack(spacing: 8) {
+                    ContactsActionButton(title: "Từ chối", style: .secondary, accent: accent) {
+                        if let uid = req.userId { Task { await performFriendAction(uid, action: "reject") } }
+                    }
+                    .frame(maxWidth: .infinity)
 
-                Button("Đồng ý") {
-                    if let uid = req.userId { Task { await performFriendAction(uid, action: "accept") } }
+                    ContactsActionButton(title: "Đồng ý", style: .primary, accent: accent) {
+                        if let uid = req.userId { Task { await performFriendAction(uid, action: "accept") } }
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
-                .buttonStyle(LiquidGlassCompactButtonStyle(accent: accent))
             }
+            .padding(14)
         }
-        .padding(14)
-        .background(cardSurface(cornerRadius: 12))
     }
 
     private func sentRequestCard(_ req: ZaloFriendRequestUser) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                CachedAvatarView(urlString: req.avatar, title: req.title, size: 42)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(req.title)
-                        .font(.googleSans(size: 13.5, weight: .semibold))
-                        .lineLimit(1)
-                    if let time = req.time, time > 0 {
-                        Text(relativeTimeText(time))
-                            .font(.googleSans(size: 11.5))
+        ContactsSubCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    CachedAvatarView(urlString: req.avatar, title: req.title, size: 42)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(req.title)
+                            .font(.googleSans(size: 13.5, weight: .semibold))
+                            .lineLimit(1)
+                        if let time = req.time, time > 0 {
+                            Text(relativeTimeText(time))
+                                .font(.googleSans(size: 11.5))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Button {
+                        if let uid = req.userId {
+                            store.openDirectThread(userID: uid, title: req.title, avatarURL: req.avatar)
+                        }
+                    } label: {
+                        SolarIcon(name: .chatRoundDots, size: 16)
                             .foregroundStyle(.secondary)
                     }
+                    .buttonStyle(.plain)
                 }
-                Spacer()
-                Button {
-                    if let uid = req.userId {
-                        store.openDirectThread(userID: uid, title: req.title, avatarURL: req.avatar)
-                    }
-                } label: {
-                    SolarIcon(name: .chatRoundDots, size: 16)
-                        .foregroundStyle(.secondary)
+                ContactsActionButton(title: "Thu hồi lời mời", style: .secondary, accent: accent) {
+                    if let uid = req.userId { Task { await performFriendAction(uid, action: "undo") } }
                 }
-                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity)
             }
-            Button {
-                if let uid = req.userId { Task { await performFriendAction(uid, action: "undo") } }
-            } label: {
-                Text("Thu hồi lời mời")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(LiquidGlassCompactButtonStyle())
+            .padding(14)
         }
-        .padding(14)
-        .background(cardSurface(cornerRadius: 12))
     }
 
     private func suggestionCard(_ item: ZaloFriendRequestUser) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                CachedAvatarView(urlString: item.avatar, title: item.title, size: 42)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.title)
-                        .font(.googleSans(size: 13.5, weight: .semibold))
-                        .lineLimit(1)
-                    Text("Gợi ý kết bạn")
-                        .font(.googleSans(size: 11.5))
-                        .foregroundStyle(.secondary)
+        ContactsSubCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    CachedAvatarView(urlString: item.avatar, title: item.title, size: 42)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.title)
+                            .font(.googleSans(size: 13.5, weight: .semibold))
+                            .lineLimit(1)
+                        Text("Gợi ý kết bạn")
+                            .font(.googleSans(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
                 }
-                Spacer()
-            }
-            HStack(spacing: 8) {
-                Button("Bỏ qua") {
-                    dismissedSuggestions.insert(item.id)
-                }
-                .frame(maxWidth: .infinity)
-                .buttonStyle(LiquidGlassCompactButtonStyle())
+                HStack(spacing: 8) {
+                    ContactsActionButton(title: "Bỏ qua", style: .secondary, accent: accent) {
+                        dismissedSuggestions.insert(item.id)
+                    }
+                    .frame(maxWidth: .infinity)
 
-                Button("Kết bạn") {
-                    if let uid = item.userId { Task { await performFriendAction(uid, action: "send") } }
+                    ContactsActionButton(title: "Kết bạn", style: .primary, accent: accent) {
+                        if let uid = item.userId { Task { await performFriendAction(uid, action: "send") } }
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
-                .buttonStyle(LiquidGlassCompactButtonStyle(accent: accent))
             }
+            .padding(14)
         }
-        .padding(14)
-        .background(cardSurface(cornerRadius: 12))
     }
 
     // MARK: - Tab 4: Group Invitations
 
     private var groupInvitationsSectionView: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Lời mời vào nhóm và cộng đồng (\(groupInvitations.count))")
-                .font(.googleSans(size: 13.5, weight: .semibold))
+        VStack(alignment: .leading, spacing: 14) {
+            ContactsSectionHeader(title: "Lời mời vào nhóm và cộng đồng (\(groupInvitations.count))")
 
             if groupInvitations.isEmpty && !isLoading {
-                VStack(spacing: 10) {
-                    Image(systemName: "person.3")
-                        .font(.system(size: 36, weight: .light))
-                        .foregroundStyle(.secondary.opacity(0.6))
-                    Text("Chưa có lời mời vào nhóm nào")
-                        .font(.googleSans(size: 13.5))
-                        .foregroundStyle(.secondary)
+                ContactsCard {
+                    ContactsEmptyState(icon: .usersGroupRounded, message: "Chưa có lời mời vào nhóm nào")
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 40)
-                .background(cardSurface(cornerRadius: 12))
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 260, maximum: 360), spacing: 12)], spacing: 12) {
                     ForEach(groupInvitations) { item in
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack(spacing: 10) {
-                                CachedAvatarView(
-                                    urlString: item.avatar.isEmpty ? nil : item.avatar,
-                                    title: item.title,
-                                    size: 42
-                                )
-                                Text(item.title)
-                                    .font(.googleSans(size: 13.5, weight: .semibold))
-                                    .lineLimit(2)
-                                Spacer()
-                            }
-                            HStack(spacing: 8) {
-                                Button("Từ chối") {
-                                    Task { await rejectGroupInvite(item) }
+                        ContactsSubCard {
+                            VStack(alignment: .leading, spacing: 12) {
+                                HStack(spacing: 10) {
+                                    CachedAvatarView(
+                                        urlString: item.avatar.isEmpty ? nil : item.avatar,
+                                        title: item.title,
+                                        size: 42
+                                    )
+                                    Text(item.title)
+                                        .font(.googleSans(size: 13.5, weight: .semibold))
+                                        .lineLimit(2)
+                                    Spacer()
                                 }
-                                .frame(maxWidth: .infinity)
-                                .buttonStyle(LiquidGlassCompactButtonStyle())
+                                HStack(spacing: 8) {
+                                    ContactsActionButton(title: "Từ chối", style: .secondary, accent: accent) {
+                                        Task { await rejectGroupInvite(item) }
+                                    }
+                                    .frame(maxWidth: .infinity)
 
-                                Button("Tham gia") {
-                                    Task { await joinGroupInvite(item) }
+                                    ContactsActionButton(title: "Tham gia", style: .primary, accent: accent) {
+                                        Task { await joinGroupInvite(item) }
+                                    }
+                                    .frame(maxWidth: .infinity)
                                 }
-                                .frame(maxWidth: .infinity)
-                                .buttonStyle(LiquidGlassCompactButtonStyle(accent: accent))
                             }
+                            .padding(14)
                         }
-                        .padding(14)
-                        .background(cardSurface(cornerRadius: 12))
                     }
                 }
             }
@@ -831,86 +757,6 @@ struct ZaloContactsDetailView: View {
     }
 
     // MARK: - Shared UI Helpers
-
-    @ViewBuilder
-    private func cardSurface(cornerRadius: CGFloat) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        if liquidGlassEnabled {
-            Color.clear
-                .nativeGlass(in: shape)
-                .overlay {
-                    shape.strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08), lineWidth: 0.75)
-                }
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.22 : 0.06), radius: 6, y: 2)
-        } else {
-            shape
-                .fill(colorScheme == .dark ? Color(white: 0.185) : Color.white)
-                .overlay {
-                    shape.strokeBorder(
-                        colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.08),
-                        lineWidth: 0.75
-                    )
-                }
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.18 : 0.05), radius: 4, y: 1)
-        }
-    }
-
-    private func toolbarRow<SortMenu: View, FilterMenu: View>(
-        searchPlaceholder: String,
-        query: Binding<String>,
-        @ViewBuilder sortMenu: () -> SortMenu,
-        @ViewBuilder filterMenu: () -> FilterMenu
-    ) -> some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 6) {
-                SolarIcon(name: .magnifier, size: 13)
-                    .foregroundStyle(.secondary)
-                TextField(searchPlaceholder, text: query)
-                    .textFieldStyle(.plain)
-                    .font(.googleSans(size: 12.5))
-                if !query.wrappedValue.isEmpty {
-                    Button { query.wrappedValue = "" } label: {
-                        SolarIcon(name: .closeCircle, size: 13)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 10)
-            .liquidGlassSingleLineInput(cornerRadius: 10, isFocused: false, accent: accent)
-
-            sortMenu()
-            filterMenu()
-        }
-    }
-
-    private func toolbarMenuLabel(icon: String, text: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.secondary)
-            Text(text)
-                .font(.googleSans(size: 12.5, weight: .medium))
-                .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 32)
-        .background(
-            Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06),
-            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-        )
-    }
-
-    private func emptyCardMessage(_ text: String) -> some View {
-        Text(text)
-            .font(.googleSans(size: 13))
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 36)
-    }
 
     private static let relativeDateFormatter: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
@@ -1021,32 +867,6 @@ struct ZaloContactsDetailView: View {
 }
 
 // MARK: - Helper Views
-
-private struct ZaloRowMenuButton: View {
-    let onOpen: (CGPoint) -> Void
-    @State private var anchor = CGRect.zero
-
-    var body: some View {
-        Button {
-            onOpen(CGPoint(x: anchor.maxX - 180, y: anchor.maxY + 4))
-        } label: {
-            SolarIcon(name: .menuDots, size: 15)
-                .foregroundStyle(.secondary)
-                .frame(width: 28, height: 28)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .background {
-            GeometryReader { geo in
-                let frame = geo.frame(in: .global)
-                Color.clear
-                    .onAppear { anchor = frame }
-                    .onChange(of: frame) { _, newValue in anchor = newValue }
-            }
-            .allowsHitTesting(false)
-        }
-    }
-}
 
 private struct ZaloAddFriendSheet: View {
     let api: ZaloAPI

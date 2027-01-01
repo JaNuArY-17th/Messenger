@@ -41,6 +41,7 @@ protocol ConversationSession: AnyObject {
     func loadMessagesAround(threadID: String, messageID: String, timestampMs: Int64) async -> Bool
     func loadThreadParticipants()
     func messageGroupingInfo(for messageID: String) -> MessageGroupInfo
+    func openDirectChat(userID: String, name: String, avatarURL: String?)
     func openReactionDetails(for message: Message)
     func react(to message: Message, emoji: String)
     func setReadVisibility(threadID: String?, messageID: String?, timestamp: Int64)
@@ -65,6 +66,7 @@ extension ConversationSession {
     func setThreadNickname(_ nickname: String, contactID: String, threadID: String) async throws { throw CocoaError(.featureUnsupported) }
     func setThreadEmoji(_ emoji: String, threadID: String) async throws { throw CocoaError(.featureUnsupported) }
     func setReadVisibility(threadID: String?, messageID: String?, timestamp: Int64) {}
+    func openDirectChat(userID: String, name: String, avatarURL: String?) {}
     var typingSenders: [TypingSender] {
         get { [] }
         set {}

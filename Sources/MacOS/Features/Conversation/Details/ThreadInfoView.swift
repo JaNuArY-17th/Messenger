@@ -536,11 +536,29 @@ struct ThreadInfoView: View {
             }
             ForEach(store.threadParticipants) { participant in
                 HStack(spacing: 8) {
-                    CachedAvatarView(
-                        urlString: participant.avatarURL.isEmpty ? nil : participant.avatarURL,
-                        title: participant.primaryName,
-                        size: 36
-                    )
+                    if participant.isSelf {
+                        CachedAvatarView(
+                            urlString: participant.avatarURL.isEmpty ? nil : participant.avatarURL,
+                            title: participant.primaryName,
+                            size: 36
+                        )
+                    } else {
+                        Button {
+                            store.openDirectChat(
+                                userID: participant.contactID,
+                                name: participant.primaryName,
+                                avatarURL: participant.avatarURL.isEmpty ? nil : participant.avatarURL
+                            )
+                        } label: {
+                            CachedAvatarView(
+                                urlString: participant.avatarURL.isEmpty ? nil : participant.avatarURL,
+                                title: participant.primaryName,
+                                size: 36
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help(participant.primaryName)
+                    }
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 3) {
                             Text(participant.primaryName).font(.googleSans(size: 12, weight: .medium)).lineLimit(1)

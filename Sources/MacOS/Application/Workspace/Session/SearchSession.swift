@@ -25,4 +25,9 @@ protocol SearchSession: AnyObject {
     func selectRemoteSearchResult(_ result: RemoteSearchResult)
     func toggleNewChatGroupSelection(_ result: RemoteSearchResult)
     func triggerRemoteSearch()
+    func quickSwitchSearch(_ query: String) async -> [RemoteSearchResult]
+}
+
+extension SearchSession {
+    func quickSwitchSearch(_ query: String) async -> [RemoteSearchResult] { [] }
 }

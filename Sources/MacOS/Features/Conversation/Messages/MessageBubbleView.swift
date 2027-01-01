@@ -44,6 +44,7 @@ struct MessageBubbleView: View, @MainActor Equatable {
     var onZaloSave: (() -> Void)? = nil
     var onZaloPin: (() -> Void)? = nil
     var onZaloModerateDelete: (() -> Void)? = nil
+    var onTapAvatar: (() -> Void)? = nil
 
     static func == (lhs: MessageBubbleView, rhs: MessageBubbleView) -> Bool {
         lhs.capabilities == rhs.capabilities &&
@@ -72,7 +73,8 @@ struct MessageBubbleView: View, @MainActor Equatable {
         lhs.isCompact == rhs.isCompact &&
         lhs.l10n.isVietnamese == rhs.l10n.isVietnamese &&
         (lhs.onRetry != nil) == (rhs.onRetry != nil) &&
-        (lhs.onDelete != nil) == (rhs.onDelete != nil)
+        (lhs.onDelete != nil) == (rhs.onDelete != nil) &&
+        (lhs.onTapAvatar != nil) == (rhs.onTapAvatar != nil)
     }
 
     @State var replyOverlap: CGFloat = 0
@@ -158,11 +160,20 @@ struct MessageBubbleView: View, @MainActor Equatable {
             HStack(alignment: .bottom, spacing: 8) {
                 if !message.isOutgoing {
                     if groupPosition == .single || groupPosition == .bottom {
-                        CachedAvatarView(
+                        let avatar = CachedAvatarView(
                             urlString: message.senderAvatarURL ?? incomingAvatarURL,
                             title: message.senderName.isEmpty ? incomingTitle : message.senderName,
                             size: 26
                         )
+                        if let onTapAvatar {
+                            Button(action: onTapAvatar) {
+                                avatar
+                            }
+                            .buttonStyle(.plain)
+                            .help(message.senderName.isEmpty ? incomingTitle : message.senderName)
+                        } else {
+                            avatar
+                        }
                     } else {
                         Color.clear.frame(width: 26, height: 1)
                     }

@@ -215,9 +215,24 @@ extension MessengerStore {
         remoteSearchResults = []
         replyingToMessage = nil
         composerFocusTrigger += 1
-        if let threadID = result.nativeThreadID,
-           let thread = threads.first(where: { $0.id == threadID }) {
+        if selectedFolder == .contacts {
+            selectedFolder = .chats
+            threadPageFolder = .chats
+        }
+        if let threadID = result.nativeThreadID, !threadID.isEmpty {
+            let thread = threads.first(where: { $0.id == threadID }) ?? Conversation(
+                id: threadID,
+                href: "/t/\(threadID)",
+                title: result.title.isEmpty ? threadID : result.title,
+                snippet: "",
+                timestampText: "",
+                avatarURL: result.avatarURL
+            )
             selectThread(thread)
+            return
+        }
+        if let userID = result.nativeUserID, !userID.isEmpty {
+            openDirectChat(userID: userID, name: result.title, avatarURL: result.avatarURL)
             return
         }
         fileSendErrorMessage = "This search result cannot be opened because it has no native thread identifier."
@@ -225,6 +240,10 @@ extension MessengerStore {
 
     public func switchFolder(_ folder: InboxFolder) {
         selectedFolder = folder
+        if folder == .contacts {
+            loadMessengerContacts(refresh: false)
+            return
+        }
         threads = []
         threadGeneration &+= 1
         threadPageFolder = folder
@@ -239,6 +258,59 @@ extension MessengerStore {
             } catch {
                 self?.fileSendErrorMessage = error.localizedDescription
             }
+        }
+    }
+
+    public func loadMessengerContacts(refresh: Bool = false) {
+        guard let socketPath = nativeBackendSocketPath else {
+            contactsErrorMessage = nil
+            return
+        }
+        isLoadingContacts = true
+        contactsErrorMessage = nil
+        Task { [weak self] in
+            defer { Task { @MainActor in self?.isLoadingContacts = false } }
+            do {
+                let directory = try await BackendAPIClient(socketPath: socketPath).fetchContacts(refresh: refresh)
+                await MainActor.run {
+                    guard let self else { return }
+                    self.messengerContacts = directory.contacts
+                    self.messengerContactGroups = directory.groups
+                    self.contactsErrorMessage = nil
+                }
+            } catch {
+                await MainActor.run {
+                    self?.contactsErrorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    public func openGroupFromContacts(_ group: MessengerGroupItem) {
+        if selectedFolder != .chats {
+            selectedFolder = .chats
+            threadPageFolder = .chats
+        }
+        if let existing = threads.first(where: { $0.id == group.id }) {
+            selectThread(existing)
+            return
+        }
+        let fallback = Conversation(
+            id: group.id,
+            href: "/t/\(group.id)",
+            title: group.title,
+            snippet: "",
+            timestampText: "",
+            avatarURL: group.avatarURL.isEmpty ? nil : group.avatarURL,
+            memberCount: group.memberCount > 0 ? group.memberCount : nil,
+            lastActivityTimestampMs: group.updatedAt > 0 ? group.updatedAt : nil
+        )
+        threadIsGroupByID[group.id] = true
+        threads.insert(fallback, at: 0)
+        selectThread(fallback)
+        guard let socketPath = nativeBackendSocketPath else { return }
+        Task { [weak self] in
+            try? await self?.loadNativeThreads(socketPath: socketPath)
         }
     }
 
@@ -617,25 +689,55 @@ extension MessengerStore {
             }
             isSearchingRemote = true
             Task { [weak self] in
-                do {
-                    let rows = try await BackendAPIClient(socketPath: socketPath).searchThreads(query)
-                    guard let self, self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == query else { return }
-                    self.isSearchingRemote = false
-                    self.remoteSearchResults = rows.enumerated().map { index, row in
-                        RemoteSearchResult(index: index, title: row.title, avatarURL: row.avatarURL, nativeThreadID: row.threadID)
-                    }
-                } catch {
-                    if let self, self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == query {
-                        self.isSearchingRemote = false
-                        self.remoteSearchResults = []
-                    }
-                }
+                guard let self else { return }
+                let results = await self.performMessengerSearch(query: query, socketPath: socketPath)
+                guard self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == query else { return }
+                self.isSearchingRemote = false
+                self.remoteSearchResults = results
             }
             return
         }
         isSearchingRemote = false
         remoteSearchResults = []
         fileSendErrorMessage = "The local Messenger backend is not connected."
+    }
+
+    public func quickSwitchSearch(_ query: String) async -> [RemoteSearchResult] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let socketPath = nativeBackendSocketPath else { return [] }
+        return await performMessengerSearch(query: trimmed, socketPath: socketPath)
+    }
+
+    private func performMessengerSearch(query: String, socketPath: String) async -> [RemoteSearchResult] {
+        let api = BackendAPIClient(socketPath: socketPath)
+        async let threadRows = (try? await api.searchThreads(query)) ?? []
+        async let userRows: [BackendUserSearchResult] = query.count >= 2
+            ? ((try? await api.searchUsers(query)) ?? [])
+            : []
+        let threadsFound = await threadRows
+        let usersFound = await userRows
+
+        var results: [RemoteSearchResult] = []
+        var seenIDs: Set<String> = []
+        for row in threadsFound {
+            guard seenIDs.insert(row.threadID).inserted else { continue }
+            results.append(RemoteSearchResult(
+                index: results.count,
+                title: row.title,
+                avatarURL: row.avatarURL,
+                nativeThreadID: row.threadID
+            ))
+        }
+        for user in usersFound {
+            guard !user.userID.isEmpty, seenIDs.insert(user.userID).inserted else { continue }
+            results.append(RemoteSearchResult(
+                index: results.count,
+                title: user.title,
+                avatarURL: user.avatarURL,
+                nativeUserID: user.userID
+            ))
+        }
+        return results
     }
 
     public func openReactionDetails(for message: Message) {
@@ -796,14 +898,76 @@ extension MessengerStore {
         }
     }
 
+    public func openDirectChat(userID: String, name: String, avatarURL: String?) {
+        let cleanID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty else { return }
+        if selectedFolder == .contacts {
+            selectedFolder = .chats
+            threadPageFolder = .chats
+        }
+        if let existing = threads.first(where: { $0.id == cleanID && !(threadIsGroupByID[$0.id] ?? false) }) {
+            selectThread(existing)
+            return
+        }
+        let contactMatch = messengerContacts.first(where: { $0.id == cleanID })
+        let participantMatch = threadParticipants.first(where: { $0.contactID == cleanID })
+        let resolvedTitle = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? name
+            : (contactMatch?.name ?? participantMatch?.primaryName ?? cleanID)
+        let resolvedAvatar = (avatarURL?.isEmpty == false ? avatarURL : nil)
+            ?? (contactMatch?.avatarURL.isEmpty == false ? contactMatch?.avatarURL : nil)
+            ?? (participantMatch?.avatarURL.isEmpty == false ? participantMatch?.avatarURL : nil)
+
+        guard let socketPath = nativeBackendSocketPath else {
+            let fallback = Conversation(
+                id: cleanID,
+                href: "/t/\(cleanID)",
+                title: resolvedTitle,
+                snippet: "",
+                timestampText: "",
+                avatarURL: resolvedAvatar
+            )
+            threadIsGroupByID[cleanID] = false
+            selectThread(fallback)
+            return
+        }
+        Task { [weak self] in
+            do {
+                let api = BackendAPIClient(socketPath: socketPath)
+                let threadID = try await api.openChat(userID: cleanID)
+                guard let self else { return }
+                let thread = self.threads.first(where: { $0.id == threadID }) ?? Conversation(
+                    id: threadID,
+                    href: "/t/\(threadID)",
+                    title: resolvedTitle,
+                    snippet: "",
+                    timestampText: "",
+                    avatarURL: resolvedAvatar
+                )
+                self.threadIsGroupByID[threadID] = false
+                self.selectThread(thread)
+            } catch {
+                self?.fileSendErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
     public func selectNewChatRecipient(_ result: RemoteSearchResult) {
         if let socketPath = nativeBackendSocketPath, let userID = result.nativeUserID {
             Task { [weak self] in
                 do {
                     let api = BackendAPIClient(socketPath: socketPath)
                     let threadID = try await api.openChat(userID: userID)
-                    try await self?.loadNativeThreads(socketPath: socketPath)
-                    guard let self, let thread = self.threads.first(where: { $0.id == threadID }) else { return }
+                    guard let self else { return }
+                    let thread = self.threads.first(where: { $0.id == threadID }) ?? Conversation(
+                        id: threadID,
+                        href: "/t/\(threadID)",
+                        title: result.title.isEmpty ? threadID : result.title,
+                        snippet: "",
+                        timestampText: "",
+                        avatarURL: result.avatarURL
+                    )
+                    self.threadIsGroupByID[threadID] = false
                     self.selectThread(thread)
                     self.showNewChatSheet = false
                     self.isNewChatSearchActive = false

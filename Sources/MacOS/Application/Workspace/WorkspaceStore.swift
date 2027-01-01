@@ -121,6 +121,7 @@ final class WorkspaceStore {
 
     private var activeProvider: any MessagingProvider { providers[activeProviderID]! }
     var session: any MessagingSession { activeProvider.session }
+    var messengerSession: MessengerStore? { providers[.messenger]?.session as? MessengerStore }
     var zaloSession: ZaloStore? { (providers[.zalo] as? ZaloAdapter)?.store }
     var zaloAdapter: ZaloAdapter? { providers[.zalo] as? ZaloAdapter }
     var availableProviders: [MessagingProviderID] {
@@ -451,6 +452,66 @@ final class WorkspaceStore {
             provider.session.selectThread(item.conversation)
         } else {
             selectConversation(item)
+        }
+    }
+
+    func quickSwitchRemoteSearch(_ query: String) async -> [QuickSwitchRemoteItem] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return [] }
+
+        let targetProviders: [MessagingProviderID]
+        if case .provider(let id) = route {
+            targetProviders = [id]
+        } else {
+            targetProviders = connectedProviders
+        }
+
+        var collected: [QuickSwitchRemoteItem] = []
+        var seen: Set<String> = []
+        for providerID in targetProviders {
+            if Task.isCancelled { return [] }
+            if providerID == .zalo, let zalo = zaloAdapter {
+                for accountStore in zalo.connectedStores {
+                    if Task.isCancelled { return [] }
+                    let account = accountStore.account.map { MessagingAccountID(provider: .zalo, value: $0) }
+                    let rows = await accountStore.quickSwitchSearch(trimmed)
+                    for row in rows {
+                        let item = QuickSwitchRemoteItem(provider: .zalo, account: account, result: row)
+                        if seen.insert(item.id).inserted { collected.append(item) }
+                    }
+                }
+            } else if let provider = providers[providerID], provider.accountID != nil {
+                let account = provider.accountID
+                let rows = await provider.session.quickSwitchSearch(trimmed)
+                for row in rows {
+                    let item = QuickSwitchRemoteItem(provider: providerID, account: account, result: row)
+                    if seen.insert(item.id).inserted { collected.append(item) }
+                }
+            }
+        }
+        return collected
+    }
+
+    func selectQuickSwitchRemoteItem(_ item: QuickSwitchRemoteItem) {
+        if route != .unified {
+            route = .provider(item.provider)
+        }
+        activeProviderID = item.provider
+        if item.provider == .zalo, let zalo = zaloAdapter {
+            if let accValue = item.account?.value,
+               let accountStore = zalo.connectedStores.first(where: { $0.account == accValue }) {
+                zalo.selectAccount(accValue)
+                accountStore.selectRemoteSearchResult(item.result)
+                return
+            }
+            zalo.store.selectRemoteSearchResult(item.result)
+            return
+        }
+        guard let provider = providers[item.provider] else { return }
+        if item.result.nativeThreadID == nil, let userID = item.result.nativeUserID, !userID.isEmpty {
+            provider.session.openDirectChat(userID: userID, name: item.result.title, avatarURL: item.result.avatarURL)
+        } else {
+            provider.session.selectRemoteSearchResult(item.result)
         }
     }
 

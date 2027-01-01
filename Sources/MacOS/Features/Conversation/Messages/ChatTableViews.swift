@@ -74,6 +74,7 @@ struct ChatTableActions {
     var onZaloSave: ((Message) -> Void)? = nil
     var onZaloPin: ((Message) -> Void)? = nil
     var onZaloModerateDelete: ((Message) -> Void)? = nil
+    var onOpenDirectChat: ((Message) -> Void)? = nil
 }
 
 // MARK: - AppKit Views

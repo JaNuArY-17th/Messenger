@@ -42,4 +42,9 @@ final class InboxService {
     var pollSendErrorMessage: String?
     var searchQuery = ""
     var showUnreadOnly = false
+    var selectedContactsSection: MessengerContactsSection = .people
+    var messengerContacts: [MessengerContactItem] = []
+    var messengerContactGroups: [MessengerGroupItem] = []
+    var isLoadingContacts = false
+    var contactsErrorMessage: String?
 }

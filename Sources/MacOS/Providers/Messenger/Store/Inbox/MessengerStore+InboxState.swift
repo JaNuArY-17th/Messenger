@@ -71,6 +71,31 @@ extension MessengerStore {
         set { inboxService.selectedFolder = newValue }
         _modify { yield &inboxService.selectedFolder }
     }
+    public var selectedContactsSection: MessengerContactsSection {
+        get { inboxService.selectedContactsSection }
+        set { inboxService.selectedContactsSection = newValue }
+        _modify { yield &inboxService.selectedContactsSection }
+    }
+    public internal(set) var messengerContacts: [MessengerContactItem] {
+        get { inboxService.messengerContacts }
+        set { inboxService.messengerContacts = newValue }
+        _modify { yield &inboxService.messengerContacts }
+    }
+    public internal(set) var messengerContactGroups: [MessengerGroupItem] {
+        get { inboxService.messengerContactGroups }
+        set { inboxService.messengerContactGroups = newValue }
+        _modify { yield &inboxService.messengerContactGroups }
+    }
+    public internal(set) var isLoadingContacts: Bool {
+        get { inboxService.isLoadingContacts }
+        set { inboxService.isLoadingContacts = newValue }
+        _modify { yield &inboxService.isLoadingContacts }
+    }
+    public internal(set) var contactsErrorMessage: String? {
+        get { inboxService.contactsErrorMessage }
+        set { inboxService.contactsErrorMessage = newValue }
+        _modify { yield &inboxService.contactsErrorMessage }
+    }
     public var messengerProfile: MessagingProfile? {
         get { inboxService.messengerProfile }
         set { inboxService.messengerProfile = newValue }
